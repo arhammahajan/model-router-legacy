@@ -48,10 +48,18 @@ func g2rCheckRole(content map[string]json.RawMessage) *RouterError {
 // signature, media, executable-code, server-tool and function-response
 // members that have no Responses mapping.
 func g2rCheckPartPayloads(part map[string]json.RawMessage, pi int, prefix string) *RouterError {
+	return checkGeminiPartPayloads(part, pi, prefix, "Responses")
+}
+
+// checkGeminiPartPayloads is the destination-neutral Part validator shared
+// by the Gemini response bridges. dest names the downstream representation
+// in value-free diagnostics ("Responses" or "Anthropic"). The Responses
+// wrapper above preserves the exact existing behavior and messages.
+func checkGeminiPartPayloads(part map[string]json.RawMessage, pi int, prefix, dest string) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
+			Msg: fmt.Sprintf("Upstream response feature %q has no "+dest+" representation", what)}
 	}
 	payloads := 0
 	for _, k := range []string{"text", "inlineData", "fileData", "functionCall",
@@ -87,12 +95,25 @@ func g2rCheckPartPayloads(part map[string]json.RawMessage, pi int, prefix string
 // default to the empty object. The returned id is "" when the provider
 // omitted it; callers mint response/stream-scoped compatibility ids.
 func g2rParseFunctionCall(raw json.RawMessage, pi int, lim Limits, prefix string) (name, id string, hasID bool, args json.RawMessage, rerr *RouterError) {
+	return parseGeminiFunctionCall(raw, pi, lim, prefix, "Responses")
+}
+
+// parseGeminiFunctionCall is the destination-neutral functionCall validator
+// shared by the Gemini response bridges. dest names the downstream
+// representation in value-free diagnostics and selects the matching strict
+// object validator (identical behavior, destination-appropriate wording).
+// The Responses wrapper above preserves the exact existing behavior.
+func parseGeminiFunctionCall(raw json.RawMessage, pi int, lim Limits, prefix, dest string) (name, id string, hasID bool, args json.RawMessage, rerr *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
+			Msg: fmt.Sprintf("Upstream response feature %q has no "+dest+" representation", what)}
 	}
-	fc, rerr := responsesStrictObject(raw, map[string]bool{
+	strict := responsesStrictObject
+	if dest != "Responses" {
+		strict = r2aStrictObject
+	}
+	fc, rerr := strict(raw, map[string]bool{
 		"name": true, "args": true, "id": true,
 		"partialArgs": true, "willContinue": true, "thoughtSignature": true,
 	}, fmt.Sprintf("%s.parts[%d].functionCall", prefix, pi))
