@@ -122,6 +122,8 @@ func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
 	switch e := ev.(type) {
 	case ResponseStart:
 		return l.observeStart(e)
+	case ResponseModelEvent:
+		return l.observeModel(e)
 	case BlockOpen:
 		return l.observeBlockOpen(e)
 	case TextFragment:
@@ -182,14 +184,17 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	// An empty Model is valid only for sources whose wire omits it:
-	// Gemini (absent modelVersion) and Anthropic streaming (the minimal
+	// Gemini (absent modelVersion), Anthropic streaming (the minimal
 	// legacy message_start.message carries id+usage only, with absence
 	// preserved as "" by the source decoder; see chat_sse_text.json and
-	// response_anthropic_stream_decode.go). A supplied-empty model
-	// string is rejected at source decode, so "" here always means the
-	// member was omitted or null. Chat and Responses sources still
-	// require a model.
-	if e.Model == "" && e.Source != DialectGemini && e.Source != DialectAnthropic {
+	// response_anthropic_stream_decode.go), and Responses streaming
+	// (response.created may omit model while the provider reports it
+	// later in a progress envelope or the actual terminal response
+	// object via ResponseModelEvent; see response_responses_stream_decode.go).
+	// A supplied-empty model string is rejected at source decode, so ""
+	// here always means the member was omitted or null. Chat still
+	// requires a model.
+	if e.Model == "" && e.Source != DialectGemini && e.Source != DialectAnthropic && e.Source != DialectResponses {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	// Source provenance must agree with the configured source: a decoder
@@ -203,6 +208,33 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	}
 	l.sawStart = true
 	l.respID, l.model = e.ID, e.Model
+	return nil
+}
+
+// observeModel records the provider model when a source that started
+// without one later reports it. It is metadata-only: no downstream
+// frame, no identity rewrite. Rules: start must come first (meta
+// before start is a static order failure), the reported model must be
+// nonempty (supplied-empty is rejected at source decode, so "" here
+// is always a bug), the model is immutable once known (a different
+// reported model fails value-free, never echoed), and the retained
+// Result.Model is updated. A repeated identical report is a no-op, so
+// decoders emit the event only on the first report. After completion
+// no event is accepted (Observe already rejects post-terminal events).
+func (l *ResponseLifecycle) observeModel(e ResponseModelEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if strings.TrimSpace(e.Model) == "" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if l.model == "" {
+		l.model = e.Model
+		return nil
+	}
+	if l.model != e.Model {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"}
+	}
 	return nil
 }
 

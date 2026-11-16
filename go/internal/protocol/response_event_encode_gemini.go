@@ -132,6 +132,8 @@ func (e *GeminiEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent)
 		}
 		e.respID, e.hasID, e.model, e.source = string(v.ID), true, v.Model, v.Source
 		return nil
+	case ResponseModelEvent:
+		return e.encodeModel(v)
 	case BlockOpen:
 		return e.onBlockOpen(v)
 	case TextFragment:
@@ -164,6 +166,30 @@ func (e *GeminiEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent)
 	default:
 		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent an unknown response event"})
 	}
+}
+
+// encodeModel consumes the typed provider-model report metadata-only:
+// it updates the actual upstream model for the terminal policy
+// summary and writes zero downstream bytes, leaving the echoed
+// responseId and the public modelVersion alias untouched.
+func (e *GeminiEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
+	if !e.hasID {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"})
+	}
+	if e.done {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"})
+	}
+	if v.Model == "" {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"})
+	}
+	if e.model == "" {
+		e.model = v.Model
+		return nil
+	}
+	if e.model != v.Model {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"})
+	}
+	return nil
 }
 
 func (e *GeminiEventEncoder) onBlockOpen(v BlockOpen) *EncodeError {

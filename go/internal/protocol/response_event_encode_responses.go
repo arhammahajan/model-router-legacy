@@ -52,6 +52,7 @@ type ResponsesEventEncoder struct {
 	upstream      ResponseID
 	upstreamModel string
 	hasStart      bool
+	done          bool
 
 	usage     *ResponseUsage
 	malformed int
@@ -89,6 +90,8 @@ func (e *ResponsesEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEve
 	switch v := ev.(type) {
 	case ResponseStart:
 		return e.encodeStart(v)
+	case ResponseModelEvent:
+		return e.encodeModel(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -153,12 +156,39 @@ func (e *ResponsesEventEncoder) Abort(w io.Writer, flush func()) {
 }
 
 func (e *ResponsesEventEncoder) encodeStart(v ResponseStart) *EncodeError {
+	if e.hasStart {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}, WriteFailed: false}
+	}
 	e.source = v.Source
 	e.upstream = v.ID
 	e.upstreamModel = v.Model
 	e.hasStart = true
 	e.respID = newResponsesID("resp")
 	e.createdAt = responsesNowUnix()
+	return nil
+}
+
+// encodeModel consumes the typed provider-model report metadata-only:
+// it updates the actual upstream model for the terminal policy
+// summary and writes zero downstream bytes, leaving the minted
+// response wrapper IDs and the public alias untouched.
+func (e *ResponsesEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
+	if !e.hasStart {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"}, WriteFailed: false}
+	}
+	if e.done {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}, WriteFailed: false}
+	}
+	if v.Model == "" {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+	}
+	if e.upstreamModel == "" {
+		e.upstreamModel = v.Model
+		return nil
+	}
+	if e.upstreamModel != v.Model {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"}, WriteFailed: false}
+	}
 	return nil
 }
 
@@ -294,6 +324,12 @@ func (e *ResponsesEventEncoder) encodeUsage(v UsageEvent) *EncodeError {
 }
 
 func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v CompletionEvent) *EncodeError {
+	if !e.hasStart {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"}, WriteFailed: false}
+	}
+	if e.done {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}, WriteFailed: false}
+	}
 	if e.usage == nil {
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
 	}
@@ -425,9 +461,13 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 	if status == "incomplete" {
 		terminal = "response.incomplete"
 	}
-	return e.writeEvent(w, flush, terminal, map[string]any{
+	if eerr := e.writeEvent(w, flush, terminal, map[string]any{
 		"response": e.skeleton(status, incompleteReason, output, usage),
-	})
+	}); eerr != nil {
+		return eerr
+	}
+	e.done = true
+	return nil
 }
 
 // assembleResponse builds the canonical Response for the

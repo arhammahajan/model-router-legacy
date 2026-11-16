@@ -78,6 +78,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -168,6 +169,8 @@ func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *
 	switch v := ev.(type) {
 	case ResponseStart:
 		return e.encodeStart(w, flush, v)
+	case ResponseModelEvent:
+		return e.encodeModel(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -197,7 +200,11 @@ func (e *ChatEventEncoder) encodeStart(w io.Writer, flush func(), v ResponseStar
 	if v.Source == "" || string(v.ID) == "" {
 		return chatEncodeSemantic("Upstream returned an invalid response")
 	}
-	if v.Source != DialectGemini && v.Source != DialectAnthropic && v.Model == "" {
+	// Chat still requires a model at start; Responses may truthfully
+	// start without one (provider reports it later via
+	// ResponseModelEvent), like the accepted Anthropic/Gemini absence
+	// seam. No fake fallback is invented here.
+	if v.Source != DialectGemini && v.Source != DialectAnthropic && v.Source != DialectResponses && v.Model == "" {
 		return chatEncodeSemantic("Upstream returned an invalid response")
 	}
 	e.source = v.Source
@@ -213,6 +220,32 @@ func (e *ChatEventEncoder) encodeStart(w io.Writer, flush func(), v ResponseStar
 		}
 	}
 	return e.ensureStarted(w, flush)
+}
+
+// encodeModel consumes the typed provider-model report metadata-only:
+// it updates the actual upstream model for the terminal policy
+// summary and writes zero downstream bytes, leaving emitted wrapper
+// IDs and the public alias untouched. Ordering and drift are enforced
+// value-free: meta before start, empty reports, drift after the model
+// is known, and reports after completion all fail.
+func (e *ChatEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
+	if !e.hasStart {
+		return chatEncodeSemantic("Upstream sent content before the response start")
+	}
+	if e.done {
+		return chatEncodeSemantic("Upstream sent events after completion")
+	}
+	if v.Model == "" || strings.TrimSpace(v.Model) == "" {
+		return chatEncodeSemantic("Upstream returned an invalid response")
+	}
+	if e.model == "" {
+		e.model = v.Model
+		return nil
+	}
+	if e.model != v.Model {
+		return chatEncodeSemantic("Upstream stream changed its response identity")
+	}
+	return nil
 }
 
 func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpen) *EncodeError {

@@ -24,10 +24,14 @@
 //     event-only frames have no Responses keepalive contract and fail the
 //     same way.
 //   - response.created is the required first event and emits ResponseStart.
-//     The created response object must carry the actual source id AND model
-//     (no fake model/id: ResponseStart needs real provenance and the
-//     lifecycle forbids empty models). response.in_progress/response.queued
-//     are validated lifecycle no-ops with id/model stability checks.
+//     The created response object must carry the actual source id; model
+//     may be omitted or null (absence preserved truthfully as "" for the
+//     later provider report via ResponseModelEvent, like the accepted
+//     Anthropic/Gemini absence seam). A supplied empty or non-string
+//     model remains a 502. The first real model on a later
+//     response.in_progress/queued envelope or on the actual terminal
+//     response object emits a typed ResponseModelEvent BEFORE the
+//     terminal UsageEvent plus CompletionEvent.
 //   - sequence_number is exact JSON-integer coherence when present
 //     (strictly increasing); absent/null is allowed per the existing
 //     contracts. It never drives ordering.
@@ -61,14 +65,16 @@
 //     Scalar accounting (reasoning_tokens, cached/cached-write shares)
 //     travels in the terminal usage buckets with presence/provenance so
 //     the destination gate decides.
-//   - The terminal response.completed/incomplete reuses the shared
+//   - terminal response.completed/incomplete reuses the shared
 //     DecodeResponsesResponse validator on its embedded response object:
 //     that envelope IS the actual source wire (not an intermediate), so
 //     output, usage, and finish validation stay single-sourced. The decoder
 //     additionally proves the terminal agrees with the stream (id/model
-//     stability, per-block hash/identity/args agreement, malformed counts,
-//     unfinished-block refusal). Usage arrives only in the terminal, so
-//     exactly one terminal UsageEvent precedes CompletionEvent.
+//     stability with absent-to-actual model promotion, per-block hash/
+//     identity/args agreement, malformed counts, unfinished-block refusal).
+//     Usage arrives only in the terminal, so the first-reported model (if
+//     not already known) emits ResponseModelEvent first, then exactly one
+//     terminal UsageEvent precedes CompletionEvent.
 //   - response.failed and error events are 502 failures, never success.
 //     FailureEvent is never emitted (source failures are *RouterError for
 //     the pipeline; post-commit failure output belongs to the encoder).
@@ -294,7 +300,7 @@ func (d *ResponsesStreamDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *Rou
 	case "response.created":
 		return d.onCreated(body)
 	case "response.in_progress", "response.queued":
-		return nil, d.onProgress(body)
+		return d.onProgress(body)
 	case "response.output_item.added":
 		return d.onItemAdded(body)
 	case "response.content_part.added":
@@ -446,8 +452,10 @@ func (d *ResponsesStreamDecoder) streamResponseEnvelope(raw json.RawMessage, wha
 // decoder will see it later. Terminal-only members (output/usage/
 // incomplete_details) must be absent/null/empty at created/progress:
 // any populated terminal state before the terminal contradicts the
-// source phase. No defaults are invented: missing id/model still fail
-// at response.created via the caller's presence check.
+// source phase. No defaults are invented: a missing id still fails
+// at response.created via the caller's presence check, and a missing
+// model there is truthful absence promoted later via ResponseModelEvent
+// (supplied-empty/non-string models fail in streamResponseEnvelope).
 func validateStreamResponseCore(top map[string]json.RawMessage, what string) *RouterError {
 	phase := "stream"
 	if what == "response.created" || what == "response.in_progress" || what == "response.queued" {
@@ -535,17 +543,19 @@ func (d *ResponsesStreamDecoder) onCreated(body map[string]json.RawMessage) ([]R
 	if _, rerr := d.streamResponseEnvelope(rawResp, "response.created"); rerr != nil {
 		return nil, rerr
 	}
-	// ResponseStart needs the actual source identity AND model: the
-	// terminal never revisits the start, so a missing model here cannot
-	// be repaired later without fabricating provenance.
-	if d.respID == "" || d.model == "" {
+	// ResponseStart needs the actual source identity; the model may be
+	// absent (omitted/null) when the provider reports it later. The
+	// terminal never revisits the start, so a later first report arrives
+	// as a typed ResponseModelEvent on progress or at the terminal,
+	// never as a fabricated start model.
+	if d.respID == "" {
 		return nil, rsBad()
 	}
 	d.started = true
 	return []ResponseEvent{ResponseStart{ID: ResponseID(d.respID), Model: d.model, Source: DialectResponses}}, nil
 }
 
-func (d *ResponsesStreamDecoder) onProgress(body map[string]json.RawMessage) *RouterError {
+func (d *ResponsesStreamDecoder) onProgress(body map[string]json.RawMessage) ([]ResponseEvent, *RouterError) {
 	typ := "response.in_progress"
 	if rawT, ok := body["type"]; ok && !isNull(rawT) {
 		_ = json.Unmarshal(rawT, &typ)
@@ -553,17 +563,25 @@ func (d *ResponsesStreamDecoder) onProgress(body map[string]json.RawMessage) *Ro
 	if _, rerr := responsesStreamObject(mustRaw(body), map[string]bool{
 		"type": true, "sequence_number": true, "response": true,
 	}, typ); rerr != nil {
-		return rerr
+		return nil, rerr
 	}
 	if rerr := d.checkSequence(body); rerr != nil {
-		return rerr
+		return nil, rerr
 	}
+	hadModel := d.model != ""
 	if rawResp, ok := body["response"]; ok && !isNull(rawResp) {
 		if _, rerr := d.streamResponseEnvelope(rawResp, typ); rerr != nil {
-			return rerr
+			return nil, rerr
 		}
 	}
-	return nil
+	// First provider report of a previously absent model is a typed
+	// metadata event, emitted immediately in wire order (no whole-
+	// generation buffering). A repeated identical model emits nothing;
+	// drift already failed inside streamResponseEnvelope.
+	if !hadModel && d.model != "" {
+		return []ResponseEvent{ResponseModelEvent{Model: d.model}}, nil
+	}
+	return nil, nil
 }
 
 // slotFor resolves the block for an output_index/item_id pair, enforcing

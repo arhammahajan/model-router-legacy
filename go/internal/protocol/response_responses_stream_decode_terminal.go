@@ -368,7 +368,24 @@ func (d *ResponsesStreamDecoder) onTerminal(body map[string]json.RawMessage, kin
 	if rerr != nil {
 		return nil, rerr
 	}
-	if string(resp.ID) != d.respID || resp.Model != d.model {
+	// Source identity is immutable; the provider model may be reported
+	// for the first time here when created (and all progress envelopes)
+	// omitted it. That absent-to-actual promotion emits a typed
+	// ResponseModelEvent BEFORE UsageEvent plus CompletionEvent so the
+	// lifecycle retains the actual terminal model and encoders see it
+	// before their completion validation. Drift after the model is
+	// known stays a value-free 502, identical to the progress path.
+	if string(resp.ID) != d.respID {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream changed its response identity"}
+	}
+	var evs []ResponseEvent
+	if d.model == "" {
+		// The terminal validator requires an actual model, so resp.Model
+		// is nonempty here by construction.
+		d.model = resp.Model
+		evs = append(evs, ResponseModelEvent{Model: resp.Model})
+	} else if resp.Model != d.model {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream changed its response identity"}
 	}
@@ -381,7 +398,6 @@ func (d *ResponsesStreamDecoder) onTerminal(body map[string]json.RawMessage, kin
 	if rerr := d.checkTerminalOutput(resp); rerr != nil {
 		return nil, rerr
 	}
-	var evs []ResponseEvent
 	evs = append(evs, UsageEvent{Usage: resp.Usage})
 	complete, rerr := NewCompletionEvent(resp.Finish)
 	if rerr != nil {

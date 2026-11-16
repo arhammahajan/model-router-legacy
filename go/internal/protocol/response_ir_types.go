@@ -347,14 +347,17 @@ type ResponseEvent interface {
 }
 
 // ResponseStart opens a generation. Exactly one per stream, always
-// first. Model is the upstream model name; the Anthropic streaming
-// source preserves a wire-omitted model as "" (never a fake provider
-// string), exactly like the Gemini absent-model case. Source names the
-// dialect being decoded. InitialUsage is optional start-time accounting
-// for future sources that report it: nil means absent (Chat never reports
-// start accounting; the Anthropic target renders its zero placeholder).
-// When present it is preserved verbatim by target encoders via the
-// shared usage accounting (never fabricated when nil).
+// first. Model is the upstream model name; the Anthropic and Gemini
+// streaming sources preserve a wire-omitted model as "" (never a fake
+// provider string), exactly like the Responses streaming source when
+// the provider omits model at response.created and reports it later
+// via ResponseModelEvent. Chat still requires a model at start.
+// Source names the dialect being decoded. InitialUsage is optional
+// start-time accounting for future sources that report it: nil means
+// absent (Chat never reports start accounting; the Anthropic target
+// renders its zero placeholder). When present it is preserved verbatim
+// by target encoders via the shared usage accounting (never fabricated
+// when nil).
 type ResponseStart struct {
 	ID     ResponseID
 	Model  string
@@ -365,6 +368,24 @@ type ResponseStart struct {
 }
 
 func (ResponseStart) responseEvent() {}
+
+// ResponseModelEvent reports the provider model when a source that
+// truthfully started without one (Responses created without model,
+// like the accepted Anthropic/Gemini absence seam) later reports it
+// in a progress envelope or the actual terminal response object. It is
+// the ONLY model-reporting event: no arbitrary map, no guessed IDs or
+// source, and no silent default. The lifecycle validates it (started,
+// nonempty, immutable once known with a value-free drift failure) and
+// retains it in Result.Model so the terminal summary carries the
+// actual provider model before CompletionEvent. Target encoders
+// consume it metadata-only: they update their upstream-model record
+// for policy/terminal summaries and write zero downstream bytes,
+// leaving emitted wrapper IDs and the public alias untouched.
+type ResponseModelEvent struct {
+	Model string
+}
+
+func (ResponseModelEvent) responseEvent() {}
 
 // BlockOpen opens one ordered content block identified by its ItemID.
 // Blocks open in arrival order; there is deliberately no dense integer

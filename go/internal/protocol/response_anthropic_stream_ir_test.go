@@ -309,13 +309,16 @@ func TestAnthropicStreamSeamVsCompleteBoundary(t *testing.T) {
 }
 
 func TestAnthropicStreamLifecycleModelSeam(t *testing.T) {
-	for _, source := range []Dialect{DialectAnthropic, DialectGemini} {
+	for _, source := range []Dialect{DialectAnthropic, DialectGemini, DialectResponses} {
 		lc := NewResponseLifecycle(DefaultLimits(), source)
 		if rerr := lc.Observe(ResponseStart{ID: "r1", Model: "", Source: source}); rerr != nil {
 			t.Fatalf("Observe empty model (%s): %v", source, rerr)
 		}
 	}
-	for _, source := range []Dialect{DialectChat, DialectResponses} {
+	// Chat still requires a model at start; Responses streams start
+	// empty and promote via ResponseModelEvent (terminal still
+	// requires the actual model through DecodeResponsesResponse).
+	for _, source := range []Dialect{DialectChat} {
 		lc := NewResponseLifecycle(DefaultLimits(), source)
 		if rerr := lc.Observe(ResponseStart{ID: "r1", Model: "", Source: source}); rerr == nil {
 			t.Fatalf("Observe empty model (%s) must fail", source)

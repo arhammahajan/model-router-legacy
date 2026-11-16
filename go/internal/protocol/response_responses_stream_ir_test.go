@@ -428,10 +428,34 @@ func TestResponsesStreamIRStartFirst(t *testing.T) {
 	if !strings.Contains(rerr.Msg, "duplicate") {
 		t.Fatalf("duplicate created error = %q", rerr.Msg)
 	}
-	// Created without a model carries no ResponseStart provenance.
-	rsMustFailAt(t, []Frame{
-		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "")),
-	}, 0)
+	// Created without a model preserves truthful absence (like the
+	// accepted Anthropic/Gemini seam): the provider omits model at
+	// created and reports it later in a progress envelope or the actual
+	// terminal response object via ResponseModelEvent. Rationale: prior
+	// review (r2cCreated/r2gCreated wire evidence: created carries only
+	// id+status/id) proves real Responses senders omit model at start,
+	// and a start-time model requirement forced either fixture
+	// fabrication or a whole-generation buffer. Supplied-empty or
+	// non-string models still fail at the created frame below.
+	decAbs := NewResponsesStreamDecoder(DefaultLimits())
+	evs, rerr := decAbs.DecodeFrame(rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "")))
+	if rerr != nil {
+		t.Fatalf("absent created model must start truthfully, got %v", rerr)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("absent created model events = %d, want 1", len(evs))
+	}
+	start, ok := evs[0].(ResponseStart)
+	if !ok || start.Model != "" || string(start.ID) != "resp_7" {
+		t.Fatalf("absent created start = %#v, want empty-model ResponseStart", evs[0])
+	}
+	// Supplied-empty model (present member, empty string) stays a 502:
+	// "" here is a wire value, not omission.
+	decEmpty := NewResponsesStreamDecoder(DefaultLimits())
+	createdEmpty := strings.Replace(rsCreatedRaw(t, 0, "resp_7", "x"), `"model":"x"`, `"model":""`, 1)
+	if _, rerr := decEmpty.DecodeFrame(rsF("response.created", createdEmpty)); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("supplied-empty created model must fail with 502, got %v", rerr)
+	}
 }
 
 // --- Named event / data.type coherence, data-only support -----------

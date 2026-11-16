@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"io"
 	"sort"
+	"strings"
 )
 
 // AnthropicEventEncoder encodes semantic stream events as Anthropic
@@ -60,6 +61,11 @@ type AnthropicEventEncoder struct {
 	respID  ResponseID
 	model   string
 	initial *ResponseUsage
+	// hasStart tracks the upstream ResponseStart independently of the
+	// downstream commitment flag (started); done latches the terminal
+	// so a late metadata report fails instead of rewriting history.
+	hasStart bool
+	done     bool
 
 	nextIndex int
 	anthIdx   map[ItemID]int
@@ -131,7 +137,10 @@ func (e *AnthropicEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEve
 		e.respID = v.ID
 		e.model = v.Model
 		e.initial = v.InitialUsage
+		e.hasStart = true
 		return nil
+	case ResponseModelEvent:
+		return e.encodeModel(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -323,6 +332,30 @@ func (e *AnthropicEventEncoder) encodeBlockStop(w io.Writer, flush func(), close
 	})
 }
 
+// encodeModel consumes the typed provider-model report metadata-only:
+// it updates the actual upstream model for the terminal policy
+// summary and writes zero downstream bytes. Ordering and drift are
+// enforced value-free.
+func (e *AnthropicEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
+	if !e.hasStart {
+		return anthropicEncodeFail("Upstream sent content before the response start")
+	}
+	if e.done {
+		return anthropicEncodeFail("Upstream sent events after completion")
+	}
+	if v.Model == "" || strings.TrimSpace(v.Model) == "" {
+		return anthropicEncodeFail("Upstream returned an invalid response")
+	}
+	if e.model == "" {
+		e.model = v.Model
+		return nil
+	}
+	if e.model != v.Model {
+		return anthropicEncodeFail("Upstream stream changed its response identity")
+	}
+	return nil
+}
+
 // encodeCompletion validates the truthful event summary against the
 // shared destination contract, then emits block stops, the authoritative
 // message_delta, and message_stop. The summary reuses CheckRepresentable
@@ -330,6 +363,12 @@ func (e *AnthropicEventEncoder) encodeBlockStop(w io.Writer, flush func(), close
 // by the Anthropic gate, so tool items carry EmptyArgs placeholders
 // while identities, kinds, usage, finish, and malformed counts are exact.
 func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), complete CompletionEvent) *EncodeError {
+	if !e.hasStart {
+		return anthropicEncodeFail("Upstream sent content before the response start")
+	}
+	if e.done {
+		return anthropicEncodeFail("Upstream sent events after completion")
+	}
 	if e.usage == nil {
 		return anthropicEncodeFail("Upstream stream ended without authoritative usage")
 	}
@@ -397,5 +436,9 @@ func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), comp
 	}); rerr != nil {
 		return rerr
 	}
-	return e.writeFrame(w, flush, "message_stop", map[string]any{"type": "message_stop"})
+	if rerr := e.writeFrame(w, flush, "message_stop", map[string]any{"type": "message_stop"}); rerr != nil {
+		return rerr
+	}
+	e.done = true
+	return nil
 }
