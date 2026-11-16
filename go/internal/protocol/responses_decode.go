@@ -45,6 +45,7 @@ type responsesDestination int
 const (
 	responsesDestChat responsesDestination = iota
 	responsesDestAnthropic
+	responsesDestGemini
 )
 
 // DecodeResponsesRequest decodes raw JSON Responses request bytes into the
@@ -182,7 +183,9 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 	var rerr *RouterError
 	// Source temperature spans 0-2 per the create reference. The Anthropic
 	// destination caps at 1: valid source values above become a diagnosed
-	// loss and are dropped, never clamped.
+	// loss and are dropped, never clamped. The Gemini destination spans the
+	// same [0.0, 2.0] range (generationConfig.temperature), so every valid
+	// source value is exact and no branch is needed here.
 	if g.Temperature, rerr = num("temperature", 0, 2); rerr != nil {
 		return nil, nil, rerr
 	}
@@ -307,7 +310,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 
 	// tool_choice.
 	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
-		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose)
+		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose, dest)
 		if rerr != nil {
 			return nil, nil, rerr
 		}
@@ -316,7 +319,10 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 		}
 	}
 
-	// parallel_tool_calls: explicit bool; null means absent.
+	// parallel_tool_calls: explicit bool; null means absent. The Gemini
+	// destination allows parallel function calls by default with no disable
+	// control, so an explicit false is a diagnosed loss there, never
+	// silently dropped; true or omitted is exact.
 	if rawPTC, ok := top["parallel_tool_calls"]; ok && !isNull(rawPTC) {
 		var b bool
 		if err := json.Unmarshal(rawPTC, &b); err != nil {
@@ -324,6 +330,9 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 				Msg: "'parallel_tool_calls' must be bool"}
 		}
 		g.ParallelToolCalls = &b
+		if dest == responsesDestGemini && !b {
+			loseDrop("parallel_tool_calls", "Gemini generations allow parallel calls; disabling has no mapping")
+		}
 	}
 
 	if (g.Choice != nil && (g.Choice.Mode == "specific" || g.Choice.Mode == "any")) && !g.HasTools {
@@ -372,6 +381,19 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 	}
 
 	return g, boundResponsesLosses(losses), nil
+}
+
+// destBridgeName names the destination bridge in diagnostics. Existing
+// Chat/Anthropic wording is preserved byte-for-byte.
+func destBridgeName(dest responsesDestination) string {
+	switch dest {
+	case responsesDestAnthropic:
+		return "Anthropic"
+	case responsesDestGemini:
+		return "Gemini"
+	default:
+		return "Chat"
+	}
 }
 
 // boundResponsesLosses sorts losses by field path for deterministic
@@ -1156,9 +1178,11 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 
 // decodeResponsesToolForDest validates the shared ordinary-function-tool
 // shape once and applies only the small destination strict policy: omitted
-// or null strict is a diagnosed loss for both destinations, explicit false
-// is exact for both, and explicit true is retained for Chat but refused for
-// Anthropic where strict guarantees are not reviewed.
+// or null strict is a diagnosed loss for all three destinations, explicit
+// false is exact for all three, explicit true is retained for Chat, refused
+// for Anthropic where strict guarantees are not reviewed, and diagnosed as
+// a loss for Gemini where FunctionDeclarations carry no strict guarantee.
+// Strictness is never silently weakened.
 func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest responsesDestination) (*ToolDef, *RouterError) {
 	prefix := fmt.Sprintf("tools[%d]", i)
 	for k := range item {
@@ -1177,10 +1201,7 @@ func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose fun
 		}
 	}
 	if typ != "" && typ != "function" {
-		bridge := "Chat"
-		if dest == responsesDestAnthropic {
-			bridge = "Anthropic"
-		}
+		bridge := destBridgeName(dest)
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
 	}
@@ -1226,9 +1247,11 @@ func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose fun
 	// Strict retention differs only for explicit true: Responses omits strict
 	// attempts strict normalization, Chat omits strict stays nonstrict, and
 	// Anthropic has no reviewed strict guarantees. Omitted/null is therefore
-	// a diagnosed loss for both destinations, never silently equated.
-	// Explicit false is exact for both. Explicit true is retained for Chat
-	// and refused for Anthropic rather than silently weakened.
+	// a diagnosed loss for all three destinations, never silently equated.
+	// Explicit false is exact for all three. Explicit true is retained for
+	// Chat, refused for Anthropic, and diagnosed as a loss for Gemini where
+	// FunctionDeclarations carry no strict guarantee — rather than silently
+	// weakened.
 	// Sources: function-calling strict mode; migrate-to-responses §5.
 	var strictPtr *bool
 	if rawS, ok := item["strict"]; !ok || isNull(rawS) {
@@ -1243,6 +1266,9 @@ func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose fun
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("'%s.strict' true requires a same-protocol route; Anthropic strict guarantees are not reviewed", prefix)}
 		}
+		if b && dest == responsesDestGemini {
+			lose(prefix+".strict", "Gemini FunctionDeclarations carry no strict schema guarantee", false)
+		}
 		v := b
 		strictPtr = &v
 	}
@@ -1251,11 +1277,12 @@ func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose fun
 
 // decodeResponsesToolChoice validates the tool_choice control. The string
 // union maps onto the IR exactly; a named function choice must reference a
-// retained tool (checked by the caller). An allowed_tools set has no Chat
-// bridge contract: it is validated, then reported as a dropped loss so
-// strict policy refuses it and lossy mode reconciles to no forced choice.
-// Hosted-tool choices have no mapping and are refused.
-func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool)) (*ToolChoice, bool, *RouterError) {
+// retained tool (checked by the caller). An allowed_tools set has no
+// reviewed bridge contract for any destination: it is validated, then
+// reported as a dropped loss so strict policy refuses it and lossy mode
+// reconciles to no forced choice. Hosted-tool choices have no mapping and
+// are refused.
+func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool), dest responsesDestination) (*ToolChoice, bool, *RouterError) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		switch s {
@@ -1331,7 +1358,7 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 				}
 			}
 		}
-		lose("tool_choice", "allowed tool sets have no Chat bridge mapping", false)
+		lose("tool_choice", fmt.Sprintf("allowed tool sets have no %s bridge mapping", destBridgeName(dest)), false)
 		return nil, true, nil
 	case "file_search", "web_search_preview", "computer", "computer_use_preview",
 		"mcp", "code_interpreter", "image_generation", "custom",
