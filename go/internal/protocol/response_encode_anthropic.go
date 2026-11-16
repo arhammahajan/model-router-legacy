@@ -34,7 +34,7 @@ func EncodeAnthropicResponse(resp Response, publicModel string) ([]byte, *Router
 	if rerr != nil {
 		return nil, rerr
 	}
-	usage, rerr := anthropicResponseUsage(resp)
+	usage, rerr := encodeAnthropicUsage(resp.Usage)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -117,15 +117,15 @@ func anthropicResponseContent(resp Response) ([]any, *RouterError) {
 // emitted where representable (Responses and Anthropic sources per the
 // gate); Chat creation is refused by the gate so this path only sees
 // zero there.
-func anthropicResponseUsage(resp Response) (map[string]any, *RouterError) {
+func encodeAnthropicUsage(u ResponseUsage) (map[string]any, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	prompt, completion := *resp.Usage.Prompt, *resp.Usage.Completion
+	prompt, completion := *u.Prompt, *u.Completion
 	creation, cached := 0, 0
-	if resp.Usage.CacheCreation != nil {
-		creation = *resp.Usage.CacheCreation
+	if u.CacheCreation != nil {
+		creation = *u.CacheCreation
 	}
-	if resp.Usage.CacheRead != nil {
-		cached = *resp.Usage.CacheRead
+	if u.CacheRead != nil {
+		cached = *u.CacheRead
 	}
 	sum := creation + cached
 	if sum < creation || sum < cached || sum > prompt {

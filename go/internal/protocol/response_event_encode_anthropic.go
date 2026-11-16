@@ -22,7 +22,7 @@
 //     through the name grammar.
 //   - Terminal usage arrives late: message_delta carries the
 //     authoritative totals with input = prompt - cache shares (shared
-//     anthropicResponseUsage), never underreported zeros.
+//     encodeAnthropicUsage), never underreported zeros.
 //   - MalformedToolEvent and unrepresentable usage/finish are semantic
 //     refusals (EncodeError WriteFailed=false): the pipeline Aborts
 //     with exactly one sanitized native event:error when committed,
@@ -69,7 +69,6 @@ type AnthropicEventEncoder struct {
 
 	malformed int
 	usage     *ResponseUsage
-	finish    *Finish
 }
 
 // NewAnthropicEventEncoder creates the Anthropic target stream encoder
@@ -196,36 +195,41 @@ func (e *AnthropicEventEncoder) writeFrame(w io.Writer, flush func(), name strin
 // via the shared Anthropic mapping when the source supplied them, else
 // the explicit zero placeholder (Chat: prompt totals arrive only at the
 // terminal chunk).
-func (e *AnthropicEventEncoder) startUsage() map[string]any {
-	if e.initial != nil && e.initial.Prompt != nil && e.initial.Completion != nil {
-		prompt, completion := *e.initial.Prompt, *e.initial.Completion
-		creation, cached := 0, 0
-		if e.initial.CacheCreation != nil {
-			creation = *e.initial.CacheCreation
-		}
-		if e.initial.CacheRead != nil {
-			cached = *e.initial.CacheRead
-		}
-		if prompt >= 0 && completion >= 0 && creation >= 0 && cached >= 0 &&
-			creation <= prompt && cached <= prompt {
-			if sum := creation + cached; sum >= creation && sum >= cached && sum <= prompt {
-				usage := map[string]any{"input_tokens": prompt - sum, "output_tokens": completion}
-				if creation > 0 {
-					usage["cache_creation_input_tokens"] = creation
-				}
-				if cached > 0 {
-					usage["cache_read_input_tokens"] = cached
-				}
-				return usage
-			}
-		}
+func (e *AnthropicEventEncoder) startUsage() (map[string]any, *RouterError) {
+	if e.initial == nil {
+		return map[string]any{"input_tokens": 0, "output_tokens": 0}, nil
 	}
-	return map[string]any{"input_tokens": 0, "output_tokens": 0}
+	u := *e.initial
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned invalid initial usage accounting"}
+	if u.Provenance.Source != e.source || u.Provenance.Scope != UsageInitial || !nonNegative(u.Prompt) || !nonNegative(u.Completion) {
+		return nil, bad
+	}
+	if u.Total == nil {
+		total := *u.Prompt + *u.Completion
+		if total < *u.Prompt || total < *u.Completion {
+			return nil, bad
+		}
+		u.Total = intPtr(total)
+	}
+	// Reuse the accounting validator for this snapshot without claiming
+	// that these initial counts are authoritative terminal usage.
+	u.Provenance.Scope = UsageTerminal
+	if err := u.ValidateAuthoritative(); err != nil {
+		return nil, err
+	}
+	if err := CheckUsageRepresentable(u, e.source, DialectAnthropic); err != nil {
+		return nil, err
+	}
+	return encodeAnthropicUsage(u)
 }
 
 func (e *AnthropicEventEncoder) ensureStarted(w io.Writer, flush func()) *EncodeError {
 	if e.started {
 		return nil
+	}
+	usage, rerr := e.startUsage()
+	if rerr != nil {
+		return &EncodeError{Err: rerr}
 	}
 	e.started = true
 	return e.writeFrame(w, flush, "message_start", map[string]any{
@@ -234,7 +238,7 @@ func (e *AnthropicEventEncoder) ensureStarted(w io.Writer, flush func()) *Encode
 			"id": e.msgID, "type": "message", "role": "assistant",
 			"model": e.publicModel, "content": []any{},
 			"stop_reason": nil, "stop_sequence": nil,
-			"usage": e.startUsage(),
+			"usage": usage,
 		},
 	})
 }
@@ -363,7 +367,7 @@ func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), comp
 	if rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
 	}
-	usage, rerr := anthropicResponseUsage(summary)
+	usage, rerr := encodeAnthropicUsage(summary.Usage)
 	if rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
 	}
@@ -371,22 +375,13 @@ func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), comp
 		return rerr
 	}
 	if len(seenOrder) == 0 {
+		idx := e.nextIndex
 		if rerr := e.writeFrame(w, flush, "content_block_start", map[string]any{
-			"type": "content_block_start", "index": e.nextIndex,
+			"type": "content_block_start", "index": idx,
 			"content_block": map[string]any{"type": "text", "text": ""},
 		}); rerr != nil {
 			return rerr
 		}
-		seenOrder = append(seenOrder, "__empty__")
-		e.anthIdx["__empty__"] = e.nextIndex
-		e.nextIndex++
-	}
-	indices := make([]int, 0, len(seenOrder))
-	for _, item := range seenOrder {
-		indices = append(indices, e.anthIdx[item])
-	}
-	sort.Ints(indices)
-	for _, idx := range indices {
 		if rerr := e.writeFrame(w, flush, "content_block_stop", map[string]any{
 			"type": "content_block_stop", "index": idx,
 		}); rerr != nil {
