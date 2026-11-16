@@ -691,44 +691,8 @@ func r2cValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessag
 				return nil, bad
 			}
 		case "reasoning":
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
-				return nil, bad
-			}
-			for rk, rv := range obj {
-				switch rk {
-				case "effort":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-				case "summary":
-					if isNull(rv) {
-						continue
-					}
-					var arr []json.RawMessage
-					if err := json.Unmarshal(rv, &arr); err != nil {
-						return nil, bad
-					}
-					// empty or populated summaries are ignored; output
-					// reasoning items still fail via output validation.
-				case "generate_summary":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-				default:
-					if isNull(rv) {
-						continue
-					}
-					return nil, unrepresentable("response.reasoning." + rk)
-				}
+			if rerr := validateResponsesReasoningEcho(v); rerr != nil {
+				return nil, rerr
 			}
 		case "store":
 			var b bool
