@@ -161,13 +161,17 @@ func (s *g2cStreamState) writeChunk(w io.Writer, flush func(), payload map[strin
 }
 
 func (s *g2cStreamState) baseChunk() map[string]any {
-	return map[string]any{
+	payload := map[string]any{
 		"id": s.id, "object": "chat.completion.chunk", "created": s.created,
 		"model": s.publicModel,
 		"choices": []any{map[string]any{
 			"index": 0, "delta": map[string]any{}, "finish_reason": nil,
 		}},
 	}
+	if s.includeUsage {
+		payload["usage"] = nil
+	}
+	return payload
 }
 
 func (s *g2cStreamState) ensureStarted(w io.Writer, flush func()) *RouterError {
@@ -654,6 +658,7 @@ func (s *g2cStreamState) emitTerminal(w io.Writer, flush func()) *RouterError {
 	choice := choices[0].(map[string]any)
 	choice["delta"] = map[string]any{}
 	choice["finish_reason"] = s.finish
+	var usagePayload map[string]any
 	if s.includeUsage {
 		total := s.promptTokens + s.candTokens
 		if total < s.promptTokens || total < s.candTokens {
@@ -665,10 +670,17 @@ func (s *g2cStreamState) emitTerminal(w io.Writer, flush func()) *RouterError {
 		if s.cacheRead > 0 {
 			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": s.cacheRead}
 		}
-		payload["usage"] = usage
+		usagePayload = s.baseChunk()
+		usagePayload["choices"] = []any{}
+		usagePayload["usage"] = usage
 	}
 	if rerr := s.writeChunk(w, flush, payload); rerr != nil {
 		return rerr
+	}
+	if usagePayload != nil {
+		if rerr := s.writeChunk(w, flush, usagePayload); rerr != nil {
+			return rerr
+		}
 	}
 	if _, err := io.WriteString(w, "data: [DONE]\n\n"); err != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}

@@ -14,6 +14,38 @@ import (
 	"testing"
 )
 
+func TestGeminiToChatUsageHasDedicatedTerminalChunk(t *testing.T) {
+	var out bytes.Buffer
+	tr := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: true, Limits: DefaultLimits()}
+	if rerr := tr.Translate(g2cSSE(g2cProviderChunk("hi", "STOP", 7, 3, "")), &out, nil); rerr != nil {
+		t.Fatal(rerr)
+	}
+	frames := strings.Split(strings.TrimSpace(out.String()), "\n\n")
+	usageChunks := 0
+	for i, frame := range frames {
+		if frame == "data: [DONE]" {
+			continue
+		}
+		var chunk map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &chunk); err != nil {
+			t.Fatal(err)
+		}
+		usage, present := chunk["usage"]
+		if !present {
+			t.Fatal("include_usage requires null usage on ordinary chunks")
+		}
+		if !isNull(usage) {
+			usageChunks++
+			if string(chunk["choices"]) != "[]" || i != len(frames)-2 {
+				t.Fatal("usage must be a separate empty-choices chunk immediately before DONE")
+			}
+		}
+	}
+	if usageChunks != 1 {
+		t.Fatalf("usage chunks = %d, want 1", usageChunks)
+	}
+}
+
 // g2cRegrNoUsageChunk builds a terminal STOP chunk that carries extra text
 // but deliberately omits usageMetadata.
 func g2cRegrNoUsageChunk(text string) string {

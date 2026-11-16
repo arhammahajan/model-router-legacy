@@ -109,6 +109,9 @@ func g2cCollect(t *testing.T, out []byte) *g2cDownstream {
 			d.complete = int(u["completion_tokens"].(float64))
 		}
 		choices := chunk["choices"].([]any)
+		if len(choices) == 0 {
+			continue
+		}
 		ch := choices[0].(map[string]any)
 		if fr, ok := ch["finish_reason"]; ok && fr != nil {
 			d.finish = fr.(string)
