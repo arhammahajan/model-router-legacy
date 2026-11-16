@@ -22,7 +22,15 @@ import (
 func TestMain(m *testing.M) {
 	os.Unsetenv("MODEL_ROUTER_API_KEY")
 	os.Unsetenv("MODEL_ROUTER_API_KEYS")
-	os.Exit(m.Run())
+	testHome, err := os.MkdirTemp("", "server-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", testHome)
+	os.Setenv("XDG_CONFIG_HOME", testHome)
+	code := m.Run()
+	os.RemoveAll(testHome)
+	os.Exit(code)
 }
 
 // harness spins up a fake upstream plus the router under test.

@@ -58,12 +58,7 @@ func New(cfg *config.Config) *Snapshot {
 
 // copyModel deep-copies one model entry.
 func copyModel(m config.Model) config.Model {
-	out := config.Model{
-		Name:     m.Name,
-		Provider: m.Provider,
-		Upstream: m.Upstream,
-		Disabled: m.Disabled,
-	}
+	out := m
 	if m.Aliases != nil {
 		out.Aliases = append([]string(nil), m.Aliases...)
 	}

@@ -26,8 +26,10 @@ base_url = "http://127.0.0.1:9"
 }
 
 func TestCheckReadinessEnabledRule(t *testing.T) {
-	os.Unsetenv("MODEL_ROUTER_API_KEY")
-	os.Unsetenv("MODEL_ROUTER_API_KEYS")
+	t.Setenv("MODEL_ROUTER_API_KEY", "")
+	t.Setenv("MODEL_ROUTER_API_KEYS", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	enabled := writeReadinessCfg(t, "[[models]]\nname = \"a\"\nprovider = \"up\"\nmodel = \"x\"\n")
 	if code := run([]string{"--config", enabled, "--check-readiness"}); code != 0 {
 		t.Fatalf("enabled named route must exit 0, got %d", code)

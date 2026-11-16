@@ -75,8 +75,6 @@ aliases = ["off-alias", "up/off-alias"]
 		t.Fatalf("disabled refusals must not touch upstream, got %d calls", got)
 	}
 	// Enabled literal still routes.
-	h := &harness{}
-	_ = h
 	status, _, _ := post(t, srv.URL+"/v1/chat/completions",
 		`{"model":"real","messages":[{"role":"user","content":"Hi"}],"max_tokens":4}`, nil)
 	if status == 404 {

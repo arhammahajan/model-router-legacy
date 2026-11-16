@@ -85,6 +85,12 @@ func TestSourceMutationCannotAlterSnapshot(t *testing.T) {
 	if !ok || m.Name != "a" || p.Headers["X-Custom"] != "v" {
 		t.Fatalf("snapshot corrupted by source mutation: %+v %+v", m, p)
 	}
+	if string(m.Metadata) != `{"context_window":200000}` || p.BaseURL != "https://up.example" {
+		t.Fatal("source metadata or endpoint mutation leaked into snapshot")
+	}
+	if _, _, ok := s.Resolve("up/other"); !ok {
+		t.Fatal("source dynamic-routing mutation leaked into snapshot")
+	}
 }
 
 func TestReturnedValueMutationCannotAlterSnapshot(t *testing.T) {
@@ -108,12 +114,18 @@ func TestReturnedValueMutationCannotAlterSnapshot(t *testing.T) {
 	if p2.Headers["X-Custom"] != "v" || p2.SessionSourceHeaders[0] != "x-session-id" {
 		t.Fatalf("returned provider mutation leaked: %+v", p2)
 	}
+	if string(m2.Metadata) != `{"context_window":200000}` || p2.CountTokens == nil || !*p2.CountTokens {
+		t.Fatal("returned metadata or count-token declaration mutation leaked")
+	}
 	listed := s.Models()
 	listed[0].Name = "mutated"
 	listed[0].Metadata[0] = 'X'
 	again := s.Models()
 	if again[0].Name != "a" {
 		t.Fatalf("listing mutation leaked: %+v", again[0])
+	}
+	if string(again[0].Metadata) != `{"context_window":200000}` {
+		t.Fatal("listing metadata mutation leaked")
 	}
 }
 

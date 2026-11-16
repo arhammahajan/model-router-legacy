@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/model-router/model-router-go/internal/config"
@@ -30,7 +29,6 @@ type Server struct {
 	mux   *http.ServeMux
 	conns chan struct{}
 	gens  chan struct{}
-	ready atomic.Bool
 }
 
 // New builds a Server from validated config.
@@ -52,9 +50,6 @@ func New(cfg *config.Config) *Server {
 	s.mux.HandleFunc("/readyz", s.handleReady)
 	s.mux.HandleFunc("/", s.handleNotFound)
 	s.registerNativeRoutes()
-	if s.snap.Ready() {
-		s.ready.Store(true)
-	}
 	return s
 }
 
@@ -285,7 +280,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if !s.ready.Load() {
+	if !s.snap.Ready() {
 		s.writeJSON(w, 503, []byte(`{"status":"not ready"}`))
 		return
 	}
