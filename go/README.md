@@ -15,9 +15,11 @@ Architecture status: requests use the shared `Generation` IR. Complete
 translated responses from all four upstream dialects decode once into `Response`
 and use shared typed target encoders. Compatibility wrappers only select the
 source decoder and target encoder; replaced pair-owned JSON parsing is removed.
-Native passthrough still bypasses translation. Runtime streaming paths still
-require migration to the shared event IR, which remains the priority before
-further feature expansion. Pairwise conformance coverage alone does not establish
+Native passthrough still bypasses translation. Chat-upstream to Responses-client
+streaming now uses shared framing, source events, pipeline, and target encoder;
+its replaced pair-owned Chat parsing is deleted. The remaining runtime streams
+still require migration to the shared event IR, which remains the priority
+before further feature expansion. Pairwise conformance coverage alone does not establish
 architectural completion.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:

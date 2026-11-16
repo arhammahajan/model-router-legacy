@@ -45,10 +45,14 @@ Architecture correction (priority before further feature expansion):
   replay identical usage/tools/reasoning scripts across three targets. Local
   subset check is 11 green plus one intentional red for legacy Anthropic opaque
   call-ID rejection. The assertion remains strict; it gates the runtime cutover.
-- [ ] Runtime Chat-source streaming cutover: reusable Anthropic, Responses,
-  and Gemini target event encoders are delegated in separate worktrees. Delete
-  replaced pair-owned parsing on each cutover. No runtime stream migration
-  claimed yet; the expanded external suite has one known migration-contract red.
+- [x] First runtime stream cutover: Chat upstream to Responses client uses the
+  shared source decoder/pipeline and reusable Responses event encoder. Replaced
+  pair-owned source parsing is deleted. Root fixed precommit terminal validation
+  and summary provenance. Race suite green; external 233/234, with only the known
+  legacy Anthropic opaque-ID red. Server tests remain unchanged.
+- [ ] Remaining Chat-source target cutovers: Anthropic and Gemini event encoders
+  are delegated separately; a shared Responses source stream decoder is staged
+  independently. No other runtime stream migration claimed yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

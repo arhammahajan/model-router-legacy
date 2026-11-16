@@ -492,3 +492,30 @@ in separate worktrees. They must use the shared Chat source/pipeline and delete
 the old source-validation state. The opaque-ID contract is an acceptance gate
 for the Anthropic cutover, not a new source policy. Runtime streams are unchanged
 in main until those reviewed cuts land.
+
+## First runtime stream cutover: Chat upstream to Responses client
+
+The Responses event encoder artifact was secured as `65b9cc7` from the completed
+worktree and integrated as `8e7a524`. `ChatToResponsesSSETranslator.Translate` now
+only selects the shared SSE framing, `NewChatStreamDecoder`, reusable
+`NewResponsesEventEncoder`, and `TranslateStream`. The old Chat payload/choice/
+usage/tool/done parsing and per-pair source state are deleted; neutral helpers
+still referenced elsewhere are retained once. No server code changed.
+
+The target streams deltas immediately and reconstructs the required terminal
+output through bounded `TerminalBuffer`. It preserves stable response/item/call
+identities, sequence numbers and emission indices; late authoritative accounting
+is source-aware. Malformed tools refuse through the target policy and produce
+one sanitized failure after commitment, with no success terminal.
+
+Root review `f17ae1a` moves representability checks before lifecycle writes on
+an otherwise empty stream, preserves the actual upstream model in the typed
+terminal summary, and removes invented provenance fallbacks. Both regressions
+failed before correction. Source ID/model stability is now enforced; the obsolete
+mismatched usage-chunk ID fixture was corrected, with server tests unchanged.
+
+Integrated proof: build/vet/formatting and the full six-package race suite pass;
+full external conformance is 233/234. The sole red remains
+`response_ir_chat_stream_opaque_anthropic` in the still-legacy Anthropic target.
+This accepts one runtime stream path, not the whole streaming migration.
+Anthropic/Gemini targets and the next Responses source decoder remain delegated.
