@@ -105,11 +105,20 @@ func (t *ChatToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, fl
 }
 
 // writeObject appends one array element with incremental framing: `[` on
-// the first object, `,\r\n` before later ones.
+// the first object, `,\r\n` before later ones. The encoded element plus its
+// framing prefix must fit MaxFrameBytes; oversize elements fail before any
+// write, so a failed array never closes with `]`.
 func (t *ChatToGeminiJSONArrayTranslator) writeObject(w io.Writer, flush func(), payload map[string]any) *RouterError {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}
+	}
+	prefix := 1
+	if t.wroteAny {
+		prefix = len(",\r\n")
+	}
+	if prefix+len(data) > t.core.lim.MaxFrameBytes {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
 	}
 	var buf bytes.Buffer
 	if !t.wroteAny {

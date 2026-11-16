@@ -127,12 +127,16 @@ func (t *ChatToGeminiSSETranslator) Translate(r io.Reader, w io.Writer, flush fu
 }
 
 func (t *ChatToGeminiSSETranslator) writeFrame(w io.Writer, flush func(), payload map[string]any) *RouterError {
-	var buf bytes.Buffer
-	buf.WriteString("data: ")
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}
 	}
+	framed := len("data: ") + len(data) + len("\n\n")
+	if framed > t.core.lim.MaxFrameBytes {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
+	}
+	var buf bytes.Buffer
+	buf.WriteString("data: ")
 	buf.Write(data)
 	buf.WriteString("\n\n")
 	if _, err := w.Write(buf.Bytes()); err != nil {
@@ -266,6 +270,9 @@ func (s *c2gemStream) handleChunk(data string) (string, *RouterError) {
 					Msg: "Upstream returned conflicting response identities"}
 			}
 		}
+	}
+	if rerr := c2gemValidateChunkEnvelope(top); rerr != nil {
+		return "", rerr
 	}
 	rawChoices, hasChoices := top["choices"]
 	var choices []json.RawMessage
@@ -554,9 +561,44 @@ func (s *c2gemStream) handleFinish(finish string) *RouterError {
 	return nil
 }
 
+// c2gemValidateChunkEnvelope verifies the types of the allowed Chat chunk
+// envelope members before any downstream write. Unknown members are already
+// rejected; mistyped allowed members fail closed.
+func c2gemValidateChunkEnvelope(top map[string]json.RawMessage) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rawObj, ok := top["object"]; ok && !isNull(rawObj) {
+		var o string
+		if err := json.Unmarshal(rawObj, &o); err != nil || o != "chat.completion.chunk" {
+			return bad
+		}
+	}
+	if rawCreated, ok := top["created"]; ok && !isNull(rawCreated) {
+		if _, rerr := responseInt(rawCreated); rerr != nil {
+			return bad
+		}
+	}
+	if rawModel, ok := top["model"]; ok && !isNull(rawModel) {
+		var m string
+		if err := json.Unmarshal(rawModel, &m); err != nil || strings.TrimSpace(m) == "" {
+			return bad
+		}
+	}
+	for _, k := range []string{"system_fingerprint", "service_tier"} {
+		if rawV, ok := top[k]; ok && !isNull(rawV) {
+			var s string
+			if err := json.Unmarshal(rawV, &s); err != nil {
+				return bad
+			}
+		}
+	}
+	return nil
+}
+
 // handleDone validates the [DONE] terminal: finish and authoritative usage
 // must both have arrived. It renders the terminal object carrying the
-// complete functionCalls, the finishReason and the usageMetadata.
+// complete functionCalls, the finishReason and the usageMetadata. Output
+// follows ascending source call index (stable for dense, sparse and
+// out-of-order arrivals).
 func (s *c2gemStream) handleDone() (map[string]any, *RouterError) {
 	if !s.sawFinish {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -568,7 +610,13 @@ func (s *c2gemStream) handleDone() (map[string]any, *RouterError) {
 	finish := s.finish
 	parts := []any{}
 	seen := map[string]bool{}
-	for _, slot := range s.slots {
+	indices := make([]int, 0, len(s.slots))
+	for idx := range s.slots {
+		indices = append(indices, idx)
+	}
+	sortInts(indices)
+	for _, idx := range indices {
+		slot := s.slots[idx]
 		if seen[slot.id] {
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned conflicting tool call identities"}
@@ -580,6 +628,9 @@ func (s *c2gemStream) handleDone() (map[string]any, *RouterError) {
 		}
 		compacted, rerr := c2gemCompactArgs("chunk.choices[0].delta.tool_calls", raw, s.lim)
 		if rerr != nil {
+			if strings.Contains(rerr.Msg, "exceeds the size bound") {
+				return nil, rerr
+			}
 			s.malformed = true
 			continue
 		}
@@ -594,4 +645,12 @@ func (s *c2gemStream) handleDone() (map[string]any, *RouterError) {
 	}
 	s.done = true
 	return s.frame(parts, true, finish), nil
+}
+
+func sortInts(v []int) {
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && v[j] < v[j-1]; j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
+	}
 }

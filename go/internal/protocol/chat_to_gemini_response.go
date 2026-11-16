@@ -53,10 +53,12 @@ func TranslateChatJSONToGemini(raw []byte, publicModel string, lim Limits) ([]by
 			Msg: fmt.Sprintf("Upstream response feature %q has no Gemini representation", what)}
 	}
 	var chatID string
-	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
-		if err := json.Unmarshal(rawID, &chatID); err != nil {
-			return nil, bad
-		}
+	rawID, ok := obj["id"]
+	if !ok || isNull(rawID) {
+		return nil, bad
+	}
+	if err := json.Unmarshal(rawID, &chatID); err != nil || strings.TrimSpace(chatID) == "" {
+		return nil, bad
 	}
 	if _, rerr := responseString(obj, "model"); rerr != nil {
 		return nil, rerr
@@ -180,11 +182,12 @@ func c2gemStrictObject(raw json.RawMessage, allowed map[string]bool, what string
 }
 
 // c2gemFinishReason maps a Chat finish reason onto the Gemini finishReason
-// contract. The deprecated function_call finish and any unknown reason fail
-// closed: inventing a stop reason would misreport the generation.
+// contract. The deprecated function_call finish has no honest STOP mapping:
+// without a representable functionCall part it would misreport the
+// generation, so it fails closed like any unknown reason.
 func c2gemFinishReason(finish string) (string, *RouterError) {
 	switch finish {
-	case "stop", "tool_calls", "function_call":
+	case "stop", "tool_calls":
 		return "STOP", nil
 	case "length":
 		return "MAX_TOKENS", nil
@@ -261,7 +264,11 @@ func c2gemResponseParts(raw json.RawMessage, lim Limits) ([]any, bool, *RouterEr
 		if err := json.Unmarshal(rawTC, &arr); err != nil {
 			return nil, false, bad
 		}
+		if len(arr) > lim.MaxToolCalls {
+			return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		}
 		seen := map[string]bool{}
+		totalArgs := 0
 		for ti, traw := range arr {
 			tc, rerr := c2gemStrictObject(traw, map[string]bool{
 				"id": true, "type": true, "function": true,
@@ -312,8 +319,15 @@ func c2gemResponseParts(raw json.RawMessage, lim Limits) ([]any, bool, *RouterEr
 					compacted, rerr := c2gemCompactArgs(
 						fmt.Sprintf("response.choices[0].message.tool_calls[%d].function.arguments", ti), s, lim)
 					if rerr != nil {
+						if strings.Contains(rerr.Msg, "exceeds the size bound") {
+							return nil, false, rerr
+						}
 						malformed = true
 						continue
+					}
+					totalArgs += len(compacted)
+					if totalArgs > lim.MaxStreamArgsChars {
+						return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 					}
 					args = compacted
 				}
@@ -323,9 +337,6 @@ func c2gemResponseParts(raw json.RawMessage, lim Limits) ([]any, bool, *RouterEr
 				call["id"] = id
 			}
 			parts = append(parts, map[string]any{"functionCall": call})
-		}
-		if len(arr) > lim.MaxToolCalls {
-			return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 		}
 	}
 	return parts, malformed, nil
