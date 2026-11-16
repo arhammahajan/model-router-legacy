@@ -80,7 +80,7 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateResponsesJSONToGemini(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateResponsesJSONToGemini(res.Body, call.name, lim)
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectGemini, *rerr)
 			return rerr.Status
