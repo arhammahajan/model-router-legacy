@@ -81,9 +81,10 @@ directions) are routed; the remaining **2 cross-dialect directions**
 (Anthropic↔Gemini in both directions) still need HTTP integration and
 external acceptance. Each item below ships with wire/runtime
 tests and new `go/conformance/cases/*.json` cases; the acceptance block
-above must stay green (runner is source of count). No live calls. Current
-integrated acceptance: 143/143 Go external cases, 78 runner unit tests,
-full fresh Go race suite, build, vet and formatting checks pass. Reviewed
+above must stay green (runner is source of count). No live calls. The
+accepted ten-bridge baseline passes 143 external cases, 78 runner unit tests,
+full fresh Go race suite, build, vet and formatting checks. Thirty final-pair
+external contracts are integrated and remain red pending HTTP routing. Reviewed
 Anthropic↔Gemini pure codecs are integrated; the HTTP routes remain pending
 and these directions are not marked done.
 

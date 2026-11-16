@@ -574,12 +574,14 @@ go build -o /tmp/model-router-go ./cmd/model-router
 go vet ./... && gofmt -l internal cmd                    # must be empty
 go test -count=1 ./...                                   # unit + fake-upstream
 go test -race -count=1 ./...                             # concurrency checks
-python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 143 cases
+python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner reports counts
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-Current verification: 143/143 Go conformance cases, 78 runner unit tests,
-fresh Go race tests, build, vet and formatting checks pass. Reviewed coverage
+The accepted ten-bridge baseline passes all 143 external cases, 78 runner
+unit tests, fresh Go race tests, build, vet and formatting checks. Thirty
+additional Anthropic↔Gemini cases are integrated as pending contracts;
+the corresponding HTTP routes still return `unsupported_route`. Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation

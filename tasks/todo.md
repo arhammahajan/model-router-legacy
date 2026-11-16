@@ -149,3 +149,7 @@ call ids, no thought controls.
   accounting, opaque history IDs, blocked-candidate shapes, stream reuse,
   logical block ordering, closed payload validation and argument bounds.
   HTTP integration and external acceptance remain pending.
+- [x] Thirty independent final-pair external contracts integrated; four
+  Anthropic-ingress fixture assertions corrected to use the client dialect.
+  These cases remain red on `unsupported_route` pending HTTP integration;
+  the accepted 143-case ten-bridge baseline stays green.
