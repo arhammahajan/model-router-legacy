@@ -40,6 +40,7 @@ type anthropicDestination int
 const (
 	anthropicDestChat anthropicDestination = iota
 	anthropicDestResponses
+	anthropicDestGemini
 )
 
 // DecodeAnthropicRequest decodes raw JSON Anthropic Messages request bytes
@@ -50,10 +51,12 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 
 // decodeAnthropicSource is the single private Anthropic source validator.
 // Destination policy differs only for stop_sequences (Chat preserves up to
-// 4, Responses has no contract and drops) and tool strict (Chat has no slot
-// and diagnoses an explicit true; Responses carries an explicit flag exactly
-// with the omitted default mapping to false). Public Chat errors and losses
-// are unchanged.
+// 4, Gemini carries at most 5 exactly and drops longer lists, Responses has
+// no contract and drops) and tool strict (Chat and Gemini have no slot and
+// diagnose an explicit true; Responses carries an explicit flag exactly
+// with the omitted default mapping to false). The parallel-disable control
+// additionally has no Gemini mapping and is diagnosed there. Public Chat
+// and Responses errors and losses are unchanged.
 func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -189,9 +192,12 @@ func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*
 	g.MaxTokens = &mt
 
 	// stop_sequences: destination policy differs. Chat carries at most 4
-	// stop strings; longer lists are diagnosed and truncated. The reviewed
-	// Responses scope has no stop-sequence contract, so a well-formed
-	// non-empty list is a diagnosed loss and is never forwarded.
+	// stop strings; longer lists are diagnosed and truncated. Gemini
+	// generationConfig.stopSequences carries at most 5 entries; a longer
+	// well-formed list is diagnosed and dropped entirely, never silently
+	// truncated. The reviewed Responses scope has no stop-sequence
+	// contract, so a well-formed non-empty list is a diagnosed loss and is
+	// never forwarded.
 	if rawStop, ok := top["stop_sequences"]; ok && !isNull(rawStop) {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(rawStop, &arr); err != nil {
@@ -204,7 +210,7 @@ func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'stop_sequences' must be an array of strings"}
 			}
-			if dest == anthropicDestChat {
+			if dest == anthropicDestChat || dest == anthropicDestGemini {
 				g.Stop = append(g.Stop, s)
 			}
 		}
@@ -212,6 +218,11 @@ func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*
 			if len(g.Stop) > 4 {
 				loseDrop("stop_sequences", "Chat carries at most 4 stop sequences")
 				g.Stop = g.Stop[:4]
+			}
+		} else if dest == anthropicDestGemini {
+			if len(g.Stop) > 5 {
+				loseDrop("stop_sequences", "Gemini stopSequences supports at most 5 entries")
+				g.Stop = nil
 			}
 		} else if len(arr) > 0 {
 			loseDrop("stop_sequences", "no reviewed bridge mapping")
@@ -348,6 +359,13 @@ func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*
 	}
 	if g.ParallelToolCalls != nil && !g.HasTools {
 		loseDrop("tool_choice", "parallel control requires tools")
+		g.ParallelToolCalls = nil
+	}
+	if dest == anthropicDestGemini && g.ParallelToolCalls != nil {
+		// Gemini generations allow parallel function calls by default with
+		// no disable control: an explicit disable has no mapping, so it is
+		// diagnosed and dropped rather than silently ignored.
+		loseDrop("tool_choice.disable_parallel_tool_use", "no reviewed bridge mapping")
 		g.ParallelToolCalls = nil
 	}
 
@@ -1046,12 +1064,13 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 }
 
 // decodeAnthropicToolForDest is the single private tool validator. The
-// strict plan is destination-specific: Chat has no IR slot, so an explicit
-// true is a diagnosed loss and omitted/false carry no loss with a nil
-// Strict; Responses carries an explicit flag exactly (omitted/null maps to
-// an explicit false with no loss, explicit true/false retained). All other
-// source validation is shared, reusing the existing message/schema/tool
-// helpers.
+// strict plan is destination-specific: Chat and Gemini have no strict slot,
+// so an explicit true is a diagnosed loss and omitted/false carry no loss
+// with a nil Strict (Gemini FunctionDeclaration carries no strict
+// guarantee, so no guarantee requested means no loss); Responses carries an
+// explicit flag exactly (omitted/null maps to an explicit false with no
+// loss, explicit true/false retained). All other source validation is
+// shared, reusing the existing message/schema/tool helpers.
 func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest anthropicDestination) (*ToolDef, *RouterError) {
 	prefix := fmt.Sprintf("tools[%d]", i)
 	for k := range item {
@@ -1074,6 +1093,8 @@ func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose fun
 			bridge := "Chat"
 			if dest == anthropicDestResponses {
 				bridge = "Responses"
+			} else if dest == anthropicDestGemini {
+				bridge = "Gemini"
 			}
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
@@ -1103,7 +1124,10 @@ func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose fun
 		schema = compacted
 	}
 	var strictPtr *bool
-	if dest == anthropicDestChat {
+	if dest == anthropicDestChat || dest == anthropicDestGemini {
+		// Chat and Gemini carry no strict schema guarantee: omitted or
+		// explicit false is exact (no guarantee requested, none carried);
+		// explicit true claims an unreviewed guarantee and is diagnosed.
 		if rawS, ok := item["strict"]; ok && !isNull(rawS) {
 			var b bool
 			if err := json.Unmarshal(rawS, &b); err != nil {
