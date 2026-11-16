@@ -35,9 +35,29 @@ import (
 	"strings"
 )
 
+// responsesDestination selects the small typed destination policy applied
+// on top of the shared Responses source validation. Chat keeps the source
+// temperature range and explicit strict exactly; Anthropic caps temperature
+// at 1 (valid source values above become a diagnosed loss) and refuses
+// explicit strict true.
+type responsesDestination int
+
+const (
+	responsesDestChat responsesDestination = iota
+	responsesDestAnthropic
+)
+
 // DecodeResponsesRequest decodes raw JSON Responses request bytes into the
 // IR plus the planned losses. It performs no I/O.
 func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterError) {
+	return decodeResponsesSource(raw, lim, responsesDestChat)
+}
+
+// decodeResponsesSource validates the shared Responses source contract once
+// and applies only the small destination policy (temperature range and tool
+// strict wording). Source validation, errors, and losses are otherwise
+// identical for both destinations.
+func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -160,10 +180,15 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 		return &v, nil
 	}
 	var rerr *RouterError
-	// Responses temperature spans 0-2 and top_p spans 0-1 per the create
-	// reference.
+	// Source temperature spans 0-2 per the create reference. The Anthropic
+	// destination caps at 1: valid source values above become a diagnosed
+	// loss and are dropped, never clamped.
 	if g.Temperature, rerr = num("temperature", 0, 2); rerr != nil {
 		return nil, nil, rerr
+	}
+	if dest == responsesDestAnthropic && g.Temperature != nil && *g.Temperature > 1 {
+		loseDrop("temperature", "temperature above 1 has no Anthropic representation")
+		g.Temperature = nil
 	}
 	if g.TopP, rerr = num("top_p", 0, 1); rerr != nil {
 		return nil, nil, rerr
@@ -252,8 +277,8 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	}
 
 	// tools: ordinary JSON-schema function tools only. Hosted, versioned,
-	// namespaced and custom tools have no Chat bridge mapping and are
-	// rejected specifically, in both modes.
+	// namespaced and custom tools have no bridge mapping for this
+	// destination and are rejected specifically, in both modes.
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		var arr []map[string]json.RawMessage
 		if err := json.Unmarshal(rawTools, &arr); err != nil {
@@ -266,7 +291,7 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'tools' must contain objects"}
 			}
-			def, rerr := decodeResponsesTool(i, item, lose, lim)
+			def, rerr := decodeResponsesToolForDest(i, item, lose, lim, dest)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
@@ -1123,11 +1148,18 @@ func decodeResponsesArguments(prefix string, raw json.RawMessage, lim Limits) (j
 	return json.RawMessage(compact.Bytes()), nil
 }
 
-// decodeResponsesTool validates one ordinary function tool definition. Any
-// other tool type — hosted search, computer use, MCP, code execution,
-// image generation, custom freeform tools — has no Chat bridge mapping and
-// is rejected specifically, in both modes.
+// decodeResponsesTool validates one ordinary function tool definition for
+// the Chat destination. Any other tool type has no Chat bridge mapping.
 func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolDef, *RouterError) {
+	return decodeResponsesToolForDest(i, item, lose, lim, responsesDestChat)
+}
+
+// decodeResponsesToolForDest validates the shared ordinary-function-tool
+// shape once and applies only the small destination strict policy: omitted
+// or null strict is a diagnosed loss for both destinations, explicit false
+// is exact for both, and explicit true is retained for Chat but refused for
+// Anthropic where strict guarantees are not reviewed.
+func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest responsesDestination) (*ToolDef, *RouterError) {
 	prefix := fmt.Sprintf("tools[%d]", i)
 	for k := range item {
 		switch k {
@@ -1145,8 +1177,12 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 		}
 	}
 	if typ != "" && typ != "function" {
+		bridge := "Chat"
+		if dest == responsesDestAnthropic {
+			bridge = "Anthropic"
+		}
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", typ)}
+			Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
 	}
 	var name string
 	if rawN, ok := item["name"]; ok && !isNull(rawN) {
@@ -1187,12 +1223,12 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 		}
 		schema = append(json.RawMessage(nil), compact.Bytes()...)
 	}
-	// Strict retention: Responses omits strict attempts strict normalization
-	// (falling back to nonstrict when the schema cannot be made compatible),
-	// while Chat omits strict stays nonstrict by default. Omitted/null must
-	// therefore be diagnosed as a loss, never silently equated. Explicit
-	// true/false are retained exactly in the IR and encoded as
-	// function.strict on the Chat wire with no loss.
+	// Strict retention differs only for explicit true: Responses omits strict
+	// attempts strict normalization, Chat omits strict stays nonstrict, and
+	// Anthropic has no reviewed strict guarantees. Omitted/null is therefore
+	// a diagnosed loss for both destinations, never silently equated.
+	// Explicit false is exact for both. Explicit true is retained for Chat
+	// and refused for Anthropic rather than silently weakened.
 	// Sources: function-calling strict mode; migrate-to-responses §5.
 	var strictPtr *bool
 	if rawS, ok := item["strict"]; !ok || isNull(rawS) {
@@ -1202,6 +1238,10 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 		if err := json.Unmarshal(rawS, &b); err != nil {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
+		}
+		if b && dest == responsesDestAnthropic {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("'%s.strict' true requires a same-protocol route; Anthropic strict guarantees are not reviewed", prefix)}
 		}
 		v := b
 		strictPtr = &v
