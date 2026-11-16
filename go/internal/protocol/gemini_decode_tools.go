@@ -84,11 +84,7 @@ func (d *gdecDecoder) functionResponse(path string, raw json.RawMessage) (*ToolR
 			return nil, d.bad(fmt.Sprintf("'%s.functionResponse.parts' must be an array", path))
 		}
 		for i, e := range arr {
-			var em map[string]json.RawMessage
-			if err := json.Unmarshal(e, &em); err != nil || em == nil {
-				return nil, d.bad(fmt.Sprintf("'%s.functionResponse.parts[%d]' must be an object", path, i))
-			}
-			if _, rerr := gdecObject(em, gdecPartKeys(), fmt.Sprintf("%s.functionResponse.parts[%d]", path, i)); rerr != nil {
+			if rerr := gdecValidateFunctionResponsePart(fmt.Sprintf("%s.functionResponse.parts[%d]", path, i), e); rerr != nil {
 				return nil, rerr
 			}
 		}
@@ -116,13 +112,15 @@ func (d *gdecDecoder) functionResponse(path string, raw json.RawMessage) (*ToolR
 		d.lose(path+".functionResponse.scheduling", "generator scheduling has no equivalent", false)
 	}
 	content := "{}"
-	if v, ok := obj["response"]; ok && !isNull(v) {
-		compacted, rerr := gdecCompactObject(fmt.Sprintf("'%s.functionResponse.response'", path), v, d.lim)
-		if rerr != nil {
-			return nil, rerr
-		}
-		content = string(compacted)
+	rv, ok := obj["response"]
+	if !ok || isNull(rv) {
+		return nil, d.bad(fmt.Sprintf("'%s.functionResponse.response' is required", path))
 	}
+	compacted, rerr := gdecCompactObject(fmt.Sprintf("'%s.functionResponse.response'", path), rv, d.lim)
+	if rerr != nil {
+		return nil, rerr
+	}
+	content = string(compacted)
 	// Correlate to the pending model call: an explicit id must match a
 	// pending call and the names must cohere; a missing id matches by name
 	// only when unambiguous.
@@ -334,11 +332,9 @@ func (d *gdecDecoder) toolConfig(raw json.RawMessage, g *Generation) *RouterErro
 		return rerr
 	}
 	if v, ok := obj["retrievalConfig"]; ok && !isNull(v) {
-		var o map[string]json.RawMessage
-		if err := json.Unmarshal(v, &o); err != nil || o == nil {
-			return d.bad("'toolConfig.retrievalConfig' must be an object")
+		if rerr := d.retrievalConfig("toolConfig.retrievalConfig", v); rerr != nil {
+			return rerr
 		}
-		d.loseDrop("toolConfig.retrievalConfig", "retrieval settings apply to Gemini grounding only")
 	}
 	rawCalling, ok := obj["functionCallingConfig"]
 	if !ok || isNull(rawCalling) {

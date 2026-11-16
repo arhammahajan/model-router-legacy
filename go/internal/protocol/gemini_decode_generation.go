@@ -155,13 +155,22 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 			return rerr
 		}
 	}
-	for _, k := range []string{"speechConfig", "imageConfig", "mediaResolution"} {
+	for _, k := range []string{"speechConfig", "imageConfig"} {
 		if v, ok := obj[k]; ok && !isNull(v) {
-			var o map[string]json.RawMessage
-			if err := json.Unmarshal(v, &o); err != nil || o == nil {
-				return d.bad(fmt.Sprintf("'generationConfig.%s' must be an object", k))
+			if k == "speechConfig" {
+				if rerr := d.generationSpeechConfig("generationConfig."+k, v); rerr != nil {
+					return rerr
+				}
+			} else {
+				if rerr := d.generationImageConfig("generationConfig."+k, v); rerr != nil {
+					return rerr
+				}
 			}
-			d.loseDrop("generationConfig."+k, "this control has no equivalent on the destination")
+		}
+	}
+	if v, ok := obj["mediaResolution"]; ok && !isNull(v) {
+		if rerr := d.generationMediaResolution("generationConfig.mediaResolution", v); rerr != nil {
+			return rerr
 		}
 	}
 	if v, ok := obj["enableEnhancedCivicAnswers"]; ok && !isNull(v) {
@@ -172,7 +181,9 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 		d.loseDrop("generationConfig.enableEnhancedCivicAnswers", "this control has no equivalent on the destination")
 	}
 	if v, ok := obj["audioTimestamp"]; ok && !isNull(v) {
-		d.loseDrop("generationConfig.audioTimestamp", "this control has no equivalent on the destination")
+		if rerr := d.generationAudioTimestamp("generationConfig.audioTimestamp", v); rerr != nil {
+			return rerr
+		}
 	}
 	return nil
 }
@@ -308,11 +319,6 @@ func gdecSchemaHasOrdering(raw json.RawMessage) bool {
 		return false
 	}
 	for k, v := range node {
-		camel := k
-		if len(k) > 0 && k[0] >= 'a' && k[0] <= 'z' {
-			// Already camelCase keys; still normalize snake.
-		}
-		_ = camel
 		if k == "propertyOrdering" || gdecSnake(k) == "propertyOrdering" {
 			if !isNull(v) {
 				return true
@@ -351,10 +357,17 @@ func gdecSchemaHasOrdering(raw json.RawMessage) bool {
 // documented REST shape and returns its compact form. Type names are
 // lowercased per the documented Type enum (STRING -> string, ...);
 // nullable widens the type; integer-valued bounds accept numeric strings.
-// propertyOrdering is validated and diagnosed as a loss when meaning cannot
-// be preserved. Nullable/type/anyOf combinations that cannot be preserved
-// honestly are refused. Anything outside the documented shape is a 400,
-// never a guessed schema.
+// minimum/maximum must be exact JSON numbers (quoted strings are rejected)
+// and preserve their literals; propertyOrdering is validated and diagnosed
+// as a loss when meaning cannot be preserved. Nullable/type/anyOf
+// combinations that cannot be preserved honestly are refused. Anything
+// outside the documented shape is a 400, never a guessed schema.
+//
+// Source contracts (verified November 2026, primary Google REST):
+//
+//	Schema minimum/maximum are numbers, integer bounds are string-encoded
+//	int64, type is a required Type enum:
+//	https://ai.google.dev/api/generate-content
 func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits) (json.RawMessage, *RouterError) {
 	bad := &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("'%s' must be a valid function schema", where)}
 	if depth > 32 {
@@ -497,13 +510,9 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 			}
 			result["anyOf"] = out
 		case "minimum", "maximum":
-			var n json.Number
-			if err := json.Unmarshal(v, &n); err != nil {
-				return nil, bad
-			}
-			f, err := n.Float64()
-			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-				return nil, bad
+			f, rerr := gdecFiniteNumber(where+"."+k, v)
+			if rerr != nil {
+				return nil, rerr
 			}
 			// Preserve the literal without float64 round-trip.
 			var val any
@@ -513,6 +522,7 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 				return nil, bad
 			}
 			result[k] = val
+			_ = f
 		case "example", "default":
 			var val any
 			d2 := json.NewDecoder(bytes.NewReader(v))
@@ -575,11 +585,21 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 			return nil, bad
 		}
 	}
-	hasOrdering := false
-	if _, ok := obj["propertyOrdering"]; ok && !isNull(obj["propertyOrdering"]) {
-		hasOrdering = true
+	if minRaw, ok := obj["minimum"]; ok && !isNull(minRaw) {
+		if maxRaw, ok := obj["maximum"]; ok && !isNull(maxRaw) {
+			minF, rerr := gdecFiniteNumber(where+".minimum", minRaw)
+			if rerr != nil {
+				return nil, rerr
+			}
+			maxF, rerr := gdecFiniteNumber(where+".maximum", maxRaw)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if maxF < minF {
+				return nil, bad
+			}
+		}
 	}
-	_ = hasOrdering
 	if v, ok := obj["nullable"]; ok && !isNull(v) {
 		var b bool
 		if err := json.Unmarshal(v, &b); err != nil {
@@ -609,4 +629,41 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 		return nil, bad
 	}
 	return json.RawMessage(data), nil
+}
+
+// gdecFiniteNumber validates that raw is an exact JSON number literal (not a
+// quoted string, bool, null or other type) and returns its finite value.
+// Quoted numerics like "0.5" are rejected: the official Schema
+// minimum/maximum are numbers, so a quoted source constraint is malformed.
+func gdecFiniteNumber(where string, raw json.RawMessage) (float64, *RouterError) {
+	bad := &RouterError{Status: 400, Code: CodeInvalidRequest,
+		Msg: fmt.Sprintf("'%s' must be a finite JSON number", where)}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] == '"' {
+		return 0, bad
+	}
+	c := trimmed[0]
+	if c != '-' && (c < '0' || c > '9') {
+		return 0, bad
+	}
+	var n json.Number
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return 0, bad
+	}
+	f, err := n.Float64()
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, bad
+	}
+	// Confirm the literal round-trips as a JSON number (rejects quoted or
+	// trailing data that Unmarshal alone might coerce).
+	var check any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&check); err != nil {
+		return 0, bad
+	}
+	if _, ok := check.(json.Number); !ok {
+		return 0, bad
+	}
+	return f, nil
 }

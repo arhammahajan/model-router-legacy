@@ -8,8 +8,8 @@ import (
 	"fmt"
 )
 
-var gdecInlineDataKeys = map[string]bool{"mimeType": true, "data": true}
-var gdecFileDataKeys = map[string]bool{"mimeType": true, "fileUri": true, "fileURI": true}
+var gdecInlineDataKeys = map[string]bool{"mimeType": true, "data": true, "displayName": true}
+var gdecFileDataKeys = map[string]bool{"mimeType": true, "fileUri": true, "fileURI": true, "displayName": true}
 var gdecMetaKeys = map[string]bool{
 	"videoMetadata": true, "mediaResolution": true, "partMetadata": true,
 	"mediaProcessing": true, "audioTranscription": true, "speechMetadata": true,
@@ -83,13 +83,8 @@ func gdecValidatePartShapes(path string, part map[string]json.RawMessage) *Route
 		if !ok || isNull(v) {
 			continue
 		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
-			// Metadata may be a structured object; a scalar is malformed.
-			var s string
-			if err2 := json.Unmarshal(v, &s); err2 != nil {
-				return bad(fmt.Sprintf("'%s.%s' must be an object", path, k))
-			}
+		if rerr := gdecValidatePartMetadata(path, k, v); rerr != nil {
+			return rerr
 		}
 	}
 	return nil
