@@ -85,6 +85,15 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	// Closed field gate. Stateful references are refused before any loss
 	// accounting; known-but-unbridged fields are validated for shape first
 	// (a malformed value is a 400 even in lossy mode).
+	// Mirrors the Python baseline: previous_response_id cannot be combined
+	// with conversation (invalid_request), while any well-formed state
+	// reference alone is unsupported_responses_state.
+	if rawPrev, ok := top["previous_response_id"]; ok && !isNull(rawPrev) {
+		if rawConv, ok := top["conversation"]; ok && !isNull(rawConv) {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'previous_response_id' cannot be combined with 'conversation'"}
+		}
+	}
 	for key := range top {
 		switch key {
 		case "model", "input", "instructions", "temperature", "top_p",
@@ -365,7 +374,7 @@ func refuseResponsesStateful(key string, raw json.RawMessage) *RouterError {
 		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 	}
 	refuse := func(msg string) *RouterError {
-		return &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: msg}
+		return &RouterError{Status: 400, Code: "unsupported_responses_state", Msg: msg}
 	}
 	switch key {
 	case "previous_response_id":

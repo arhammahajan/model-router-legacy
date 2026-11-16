@@ -163,11 +163,10 @@ func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([
 	if !ok || isNull(rawUsage) {
 		return nil, bad
 	}
-	inTokens, outTokens, cacheRead, rerr := r2cParseUsage(rawUsage)
+	inTokens, outTokens, cacheRead, reasoningTokens, rerr := r2cParseUsage(rawUsage)
 	if rerr != nil {
 		return nil, rerr
 	}
-	_ = cacheRead
 
 	message := map[string]any{"role": "assistant", "content": text}
 	if refusal != "" {
@@ -200,6 +199,9 @@ func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([
 	}
 	if cacheRead > 0 {
 		usageOut["prompt_tokens_details"] = map[string]any{"cached_tokens": cacheRead}
+	}
+	if reasoningTokens > 0 {
+		usageOut["completion_tokens_details"] = map[string]any{"reasoning_tokens": reasoningTokens}
 	}
 	out := map[string]any{
 		"id":      newChatID(false),
@@ -453,12 +455,13 @@ func r2cResponseInt(raw json.RawMessage) (int, *RouterError) {
 // contract, input_tokens already includes cached tokens; the Chat contract
 // reports prompt_tokens including cached tokens with the cached share
 // detailed separately. Returning prompt=input preserves the total without
-// double counting. total_tokens must equal input+output exactly. Nonzero
-// reasoning/audio/service accounting has no reviewed Chat mapping and fails.
-// Zero ordinary details (reasoning_tokens 0, cached_tokens 0,
-// cache_write_tokens 0) validate; unknown null members are accepted as newer
-// defaults, unknown non-null members fail.
-func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr *RouterError) {
+// double counting. total_tokens must equal input+output exactly. Reasoning
+// tokens are exact accounting in Chat completion_tokens_details (not exposed
+// reasoning text) and map when they are a scalar subset of output_tokens.
+// Nonzero reasoning output items still fail via output validation; unknown
+// accounting members fail. Zero ordinary details validate; unknown null
+// members are accepted as newer defaults, unknown non-null members fail.
+func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead, reasoning int, rerr *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -466,7 +469,7 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 	}
 	var rawObj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawObj); err != nil || rawObj == nil {
-		return 0, 0, 0, bad
+		return 0, 0, 0, 0, bad
 	}
 	for k, v := range rawObj {
 		switch k {
@@ -475,7 +478,7 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 			if isNull(v) {
 				continue
 			}
-			return 0, 0, 0, unrepresentable("response.usage." + k)
+			return 0, 0, 0, 0, unrepresentable("response.usage." + k)
 		}
 	}
 	obj := map[string]json.RawMessage{}
@@ -491,11 +494,11 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 	for _, k := range []string{"input_tokens", "output_tokens", "total_tokens"} {
 		rawN, ok := obj[k]
 		if !ok || isNull(rawN) {
-			return 0, 0, 0, bad
+			return 0, 0, 0, 0, bad
 		}
 		n, rerr := r2cResponseInt(rawN)
 		if rerr != nil {
-			return 0, 0, 0, rerr
+			return 0, 0, 0, 0, rerr
 		}
 		switch k {
 		case "input_tokens":
@@ -509,7 +512,7 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 	if rawDet, ok := obj["input_tokens_details"]; ok && !isNull(rawDet) {
 		var detRaw map[string]json.RawMessage
 		if err := json.Unmarshal(rawDet, &detRaw); err != nil || detRaw == nil {
-			return 0, 0, 0, bad
+			return 0, 0, 0, 0, bad
 		}
 		for k, v := range detRaw {
 			switch k {
@@ -518,7 +521,7 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 				if isNull(v) {
 					continue
 				}
-				return 0, 0, 0, unrepresentable("response.usage.input_tokens_details." + k)
+				return 0, 0, 0, 0, unrepresentable("response.usage.input_tokens_details." + k)
 			}
 		}
 		det := map[string]json.RawMessage{}
@@ -536,21 +539,21 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 			}
 			n, rerr := r2cResponseInt(v)
 			if rerr != nil {
-				return 0, 0, 0, bad
+				return 0, 0, 0, 0, bad
 			}
 			if k == "cached_tokens" {
 				cacheRead = n
 				continue
 			}
 			if n != 0 {
-				return 0, 0, 0, unrepresentable("response.usage.input_tokens_details." + k)
+				return 0, 0, 0, 0, unrepresentable("response.usage.input_tokens_details." + k)
 			}
 		}
 	}
 	if rawDet, ok := obj["output_tokens_details"]; ok && !isNull(rawDet) {
 		var detRaw map[string]json.RawMessage
 		if err := json.Unmarshal(rawDet, &detRaw); err != nil || detRaw == nil {
-			return 0, 0, 0, bad
+			return 0, 0, 0, 0, bad
 		}
 		for k, v := range detRaw {
 			switch k {
@@ -559,7 +562,7 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 				if isNull(v) {
 					continue
 				}
-				return 0, 0, 0, unrepresentable("response.usage.output_tokens_details." + k)
+				return 0, 0, 0, 0, unrepresentable("response.usage.output_tokens_details." + k)
 			}
 		}
 		det := map[string]json.RawMessage{}
@@ -576,27 +579,34 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 			}
 			n, rerr := r2cResponseInt(v)
 			if rerr != nil {
-				return 0, 0, 0, bad
+				return 0, 0, 0, 0, bad
+			}
+			if k == "reasoning_tokens" {
+				reasoning = n
+				continue
 			}
 			if n != 0 {
-				return 0, 0, 0, unrepresentable("response.usage.output_tokens_details." + k)
+				return 0, 0, 0, 0, unrepresentable("response.usage.output_tokens_details." + k)
 			}
 		}
 	}
 	if input < 0 || completion < 0 {
-		return 0, 0, 0, bad
+		return 0, 0, 0, 0, bad
 	}
 	if cacheRead < 0 || cacheRead > input {
-		return 0, 0, 0, bad
+		return 0, 0, 0, 0, bad
+	}
+	if reasoning < 0 || reasoning > completion {
+		return 0, 0, 0, 0, bad
 	}
 	sum := input + completion
 	if sum < input || sum < completion {
-		return 0, 0, 0, bad
+		return 0, 0, 0, 0, bad
 	}
 	if total != sum {
-		return 0, 0, 0, bad
+		return 0, 0, 0, 0, bad
 	}
-	return input, completion, cacheRead, nil
+	return input, completion, cacheRead, reasoning, nil
 }
 
 // r2cValidateCreatedAt accepts integer or float unix timestamps (the official

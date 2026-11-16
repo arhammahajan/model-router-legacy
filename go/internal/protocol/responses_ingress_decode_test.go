@@ -215,6 +215,61 @@ func TestResponsesStatelessRefusals(t *testing.T) {
 	}
 }
 
+func TestResponsesStatefulCode(t *testing.T) {
+	// Well-formed non-null state refs and background:true must report the
+	// stable code unsupported_responses_state (400, no I/O, both modes).
+	stateCases := []string{
+		`{"model":"m","input":"Hi","previous_response_id":"resp_1"}`,
+		`{"model":"m","input":"Hi","conversation":"conv_1"}`,
+		`{"model":"m","input":"Hi","conversation":{"id":"conv_1"}}`,
+		`{"model":"m","input":"Hi","prompt":{"id":"pmpt_1"}}`,
+		`{"model":"m","input":"Hi","background":true}`,
+	}
+	for _, raw := range stateCases {
+		_, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil {
+			t.Fatalf("expected refusal for %s", raw)
+		}
+		if rerr.Status != 400 || rerr.Code != "unsupported_responses_state" {
+			t.Fatalf("state %s must be 400 unsupported_responses_state, got %v", raw, rerr)
+		}
+	}
+	// Malformed types remain invalid_request validation.
+	malformed := []string{
+		`{"model":"m","input":"Hi","previous_response_id":123}`,
+		`{"model":"m","input":"Hi","previous_response_id":""}`,
+		`{"model":"m","input":"Hi","conversation":123}`,
+		`{"model":"m","input":"Hi","conversation":""}`,
+		`{"model":"m","input":"Hi","prompt":"pmpt_1"}`,
+		`{"model":"m","input":"Hi","prompt":123}`,
+		`{"model":"m","input":"Hi","background":"yes"}`,
+		`{"model":"m","input":"Hi","background":123}`,
+	}
+	for _, raw := range malformed {
+		_, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidRequest {
+			t.Fatalf("malformed %s must be 400 invalid_request, got %v", raw, rerr)
+		}
+	}
+	// Combination of previous_response_id + conversation is invalid_request.
+	_, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","previous_response_id":"resp_1","conversation":"conv_1"}`), DefaultLimits())
+	if rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidRequest {
+		t.Fatalf("combined state must be 400 invalid_request, got %v", rerr)
+	}
+	// background:false/null and null state refs are absent, not state.
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","background":false}`,
+		`{"model":"m","input":"Hi","background":null}`,
+		`{"model":"m","input":"Hi","previous_response_id":null}`,
+		`{"model":"m","input":"Hi","conversation":null}`,
+		`{"model":"m","input":"Hi","prompt":null}`,
+	} {
+		if _, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits()); rerr != nil {
+			t.Fatalf("absent marker %s must decode, got %v", raw, rerr)
+		}
+	}
+}
+
 func TestResponsesDecodeDeveloperRoleRejected(t *testing.T) {
 	_, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":[
 		{"type":"message","role":"developer","content":"Be terse"}]}`), DefaultLimits())

@@ -111,3 +111,47 @@ func TestR2CFailures(t *testing.T) {
 		t.Fatalf("large integer not preserved: %s", s)
 	}
 }
+
+func TestR2CReasoningAccounting(t *testing.T) {
+	// Responses reasoning_tokens is exact accounting and maps to Chat
+	// completion_tokens_details (not exposed reasoning text). Example:
+	// prompt 7 cached 4 output 3 reasoning 2 total 10.
+	raw := `{"id":"resp_x","object":"response","created_at":1710000000,"model":"up","status":"completed",` +
+		`"output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],` +
+		`"usage":{"input_tokens":7,"input_tokens_details":{"cached_tokens":4},"output_tokens":3,"output_tokens_details":{"reasoning_tokens":2},"total_tokens":10}}`
+	body := mustTranslateR2C(t, raw)
+	usage, ok := body["usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing usage: %v", body)
+	}
+	if usage["prompt_tokens"] != float64(7) || usage["completion_tokens"] != float64(3) || usage["total_tokens"] != float64(10) {
+		t.Fatalf("usage totals wrong: %v", usage)
+	}
+	if det, ok := usage["prompt_tokens_details"].(map[string]any); !ok || det["cached_tokens"] != float64(4) {
+		t.Fatalf("cached accounting lost: %v", usage)
+	}
+	if det, ok := usage["completion_tokens_details"].(map[string]any); !ok || det["reasoning_tokens"] != float64(2) {
+		t.Fatalf("reasoning accounting must map to Chat completion details: %v", usage)
+	}
+	// Nonzero reasoning output items still refuse (state, not count).
+	badReasoningItem := `{"id":"resp_x","object":"response","created_at":1710000000,"model":"up","status":"completed",` +
+		`"output":[{"id":"rs_1","type":"reasoning","status":"completed"}],` +
+		`"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}`
+	if _, rerr := TranslateResponsesJSONToChat([]byte(badReasoningItem), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("reasoning output items must fail, got %v", rerr)
+	}
+	// Unknown unmapped accounting still fails.
+	badUnknown := `{"id":"resp_x","object":"response","created_at":1710000000,"model":"up","status":"completed",` +
+		`"output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],` +
+		`"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10,"output_tokens_details":{"future_tokens":1}}}`
+	if _, rerr := TranslateResponsesJSONToChat([]byte(badUnknown), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("unknown accounting must fail, got %v", rerr)
+	}
+	// Reasoning subset overflow still fails.
+	badOverflow := `{"id":"resp_x","object":"response","created_at":1710000000,"model":"up","status":"completed",` +
+		`"output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],` +
+		`"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7,"output_tokens_details":{"reasoning_tokens":3}}}`
+	if _, rerr := TranslateResponsesJSONToChat([]byte(badOverflow), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("reasoning over completion must fail, got %v", rerr)
+	}
+}

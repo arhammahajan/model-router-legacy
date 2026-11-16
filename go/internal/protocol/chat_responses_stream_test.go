@@ -144,6 +144,79 @@ func TestR2CStreamWriteFailureStops(t *testing.T) {
 	}
 }
 
+// Real-wire regression: response.content_part.added.part carries
+// annotations:[] (and documented empty logprobs). Harmless empty arrays must
+// be accepted across added/delta/done/terminal; populated semantic content
+// must fail closed with no DONE.
+func TestR2CStreamRealisticEmptyAnnotations(t *testing.T) {
+	upstream :=
+		"event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 0}\n\n" +
+			"event: response.in_progress\ndata: {\"type\": \"response.in_progress\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 1}\n\n" +
+			"event: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"in_progress\"}, \"sequence_number\": 2}\n\n" +
+			"event: response.content_part.added\ndata: {\"type\": \"response.content_part.added\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": []}, \"sequence_number\": 3}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hel\", \"sequence_number\": 4}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"lo\", \"sequence_number\": 5}\n\n" +
+			"event: response.output_text.done\ndata: {\"type\": \"response.output_text.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"text\": \"hello\", \"sequence_number\": 6}\n\n" +
+			"event: response.content_part.done\ndata: {\"type\": \"response.content_part.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"hello\", \"annotations\": []}, \"sequence_number\": 7}\n\n" +
+			"event: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\", \"annotations\": []}]}, \"sequence_number\": 8}\n\n" +
+			"event: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"completed\", \"model\": \"gpt-4.1\", \"output\": [{\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\", \"annotations\": []}]}], \"usage\": {\"input_tokens\": 7, \"output_tokens\": 3, \"total_tokens\": 10}}, \"sequence_number\": 9}\n\n"
+	out, rerr := runR2CStream(t, upstream, true, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("realistic empty annotations must succeed, got %v", rerr)
+	}
+	if !strings.Contains(out, `"content":"hel"`) || !strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Fatalf("missing content/finish: %s", out)
+	}
+	if !strings.HasSuffix(out, "data: [DONE]\n\n") {
+		t.Fatalf("missing terminator: %s", out)
+	}
+	// Populated annotations must fail closed with no success marker.
+	populated := strings.Replace(upstream,
+		`"part": {"type": "output_text", "text": "", "annotations": []}`,
+		`"part": {"type": "output_text", "text": "", "annotations": [{"type": "url_citation", "url": "https://example.com"}]}`,
+		1)
+	out2, rerr := runR2CStream(t, populated, true, DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("populated annotations must fail with 502, got %v", rerr)
+	}
+	if strings.Contains(out2, "[DONE]") {
+		t.Fatalf("failure must not emit DONE: %s", out2)
+	}
+	// Populated logprobs in delta must also fail closed.
+	withLP := strings.Replace(upstream,
+		`"delta": "hel"`,
+		`"delta": "hel", "logprobs": [{"token": "hel"}]`,
+		1)
+	out3, rerr := runR2CStream(t, withLP, true, DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("populated logprobs must fail with 502, got %v", rerr)
+	}
+	if strings.Contains(out3, "[DONE]") {
+		t.Fatalf("failure must not emit DONE: %s", out3)
+	}
+}
+
+func TestR2CStreamReasoningUsage(t *testing.T) {
+	upstream := r2cCreated() + r2cItemAddedMsg() + r2cPartAdded() + r2cTextDelta("hi") +
+		"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\",\"text\":\"hi\"}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"," +
+		"\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}]}]," +
+		"\"usage\":{\"input_tokens\":7,\"input_tokens_details\":{\"cached_tokens\":4},\"output_tokens\":3,\"output_tokens_details\":{\"reasoning_tokens\":2},\"total_tokens\":10}}}\n\n"
+	out, rerr := runR2CStream(t, upstream, true, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("reasoning accounting must succeed, got %v", rerr)
+	}
+	if !strings.Contains(out, `"prompt_tokens":7`) || !strings.Contains(out, `"cached_tokens":4`) {
+		t.Fatalf("prompt/cache accounting lost: %s", out)
+	}
+	if !strings.Contains(out, `"reasoning_tokens":2`) {
+		t.Fatalf("reasoning accounting must map to Chat completion details: %s", out)
+	}
+	if !strings.HasSuffix(out, "data: [DONE]\n\n") {
+		t.Fatalf("missing terminator: %s", out)
+	}
+}
+
 type r2cFailWriter struct {
 	n         int
 	failAfter int

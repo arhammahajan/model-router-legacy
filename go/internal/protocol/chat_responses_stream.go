@@ -584,10 +584,22 @@ func (t *ResponsesToChatSSETranslator) r2csHandlePartAdded(body map[string]json.
 	if !ok || isNull(rawPart) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	part, rerr := strictObject(rawPart, map[string]bool{"type": true, "text": true, "refusal": true}, "response.content_part.added.part")
+	part, rerr := strictObject(rawPart, map[string]bool{"type": true, "text": true, "refusal": true, "annotations": true, "logprobs": true}, "response.content_part.added.part")
 	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.added.part")}
+	}
+	// Documented empty annotations/logprobs are harmless defaults and are
+	// accepted. Any populated semantic content fails closed: citations and
+	// logprobs have no reviewed Chat mapping.
+	for _, k := range []string{"annotations", "logprobs"} {
+		if rawV, ok := part[k]; ok && !isNull(rawV) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.added.part."+k)}
+			}
+		}
 	}
 	var ptype string
 	if err := json.Unmarshal(part["type"], &ptype); err != nil {
@@ -616,7 +628,7 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDelta(body map[string]json.
 	}
 	obj, rerr := strictObject(mustRaw(body), map[string]bool{
 		"type": true, "sequence_number": true, "output_index": true,
-		"content_index": true, "item_id": true, "delta": true, "logprobs": true,
+		"content_index": true, "item_id": true, "delta": true, "logprobs": true, "annotations": true,
 	}, ev)
 	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -649,6 +661,13 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDelta(body map[string]json.
 		if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev+".logprobs")}
+		}
+	}
+	if rawAnn, ok := obj["annotations"]; ok && !isNull(rawAnn) {
+		var anns []json.RawMessage
+		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev+".annotations")}
 		}
 	}
 	rawD, ok := obj["delta"]
@@ -705,7 +724,7 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDone(body map[string]json.R
 	}
 	obj, rerr := strictObject(mustRaw(body), map[string]bool{
 		"type": true, "sequence_number": true, "output_index": true,
-		"content_index": true, "item_id": true, "text": true, "refusal": true, "logprobs": true,
+		"content_index": true, "item_id": true, "text": true, "refusal": true, "logprobs": true, "annotations": true,
 	}, ev)
 	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -738,6 +757,13 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDone(body map[string]json.R
 		if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev+".logprobs")}
+		}
+	}
+	if rawAnn, ok := obj["annotations"]; ok && !isNull(rawAnn) {
+		var anns []json.RawMessage
+		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev+".annotations")}
 		}
 	}
 	// Validate done payload consistency before success: the done text/refusal
@@ -1033,12 +1059,22 @@ func (t *ResponsesToChatSSETranslator) r2csHandlePartDone(body map[string]json.R
 			Msg: "Upstream stream sent duplicate done markers"}
 	}
 	t.partDoneSeen[partKey] = true
-	// Validate part payload shape (empty logprobs allowed, non-empty fails
-	// via text done handling; here just gate unknown members).
+	// Validate part payload shape: documented empty annotations/logprobs
+	// are harmless defaults; populated semantic content fails closed.
 	if rawPart, ok := obj["part"]; ok && !isNull(rawPart) {
-		if _, rerr := strictObject(rawPart, map[string]bool{"type": true, "text": true, "refusal": true, "logprobs": true}, "response.content_part.done.part"); rerr != nil {
+		partObj, rerr := strictObject(rawPart, map[string]bool{"type": true, "text": true, "refusal": true, "annotations": true, "logprobs": true}, "response.content_part.done.part")
+		if rerr != nil {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.done.part")}
+		}
+		for _, k := range []string{"annotations", "logprobs"} {
+			if rawV, ok := partObj[k]; ok && !isNull(rawV) {
+				var arr []json.RawMessage
+				if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.done.part."+k)}
+				}
+			}
 		}
 	}
 	return nil
@@ -1140,7 +1176,28 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 			if rawC, ok := msg["content"]; !ok || json.Unmarshal(rawC, &content) != nil || content == nil {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 			}
-			for _, praw := range content {
+			for pi, praw := range content {
+				var partMap map[string]json.RawMessage
+				if err := json.Unmarshal(praw, &partMap); err != nil || partMap == nil {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+				}
+				for k := range partMap {
+					switch k {
+					case "type", "text", "refusal", "annotations", "logprobs":
+					default:
+						return &RouterError{Status: 502, Code: CodeUpstreamBad,
+							Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", fmt.Sprintf("response.completed.output[%d].content[%d].%s", oi, pi, k))}
+					}
+				}
+				for _, k := range []string{"annotations", "logprobs"} {
+					if rawV, ok := partMap[k]; ok && !isNull(rawV) {
+						var arr []json.RawMessage
+						if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
+							return &RouterError{Status: 502, Code: CodeUpstreamBad,
+								Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", fmt.Sprintf("response.completed.output[%d].content[%d].%s", oi, pi, k))}
+						}
+					}
+				}
 				var part struct {
 					Type    string `json:"type"`
 					Text    string `json:"text"`
@@ -1225,7 +1282,7 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 	if !ok || isNull(rawUsage) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	inT, outT, cacheR, rerr := r2cParseUsage(rawUsage)
+	inT, outT, cacheR, reasoningT, rerr := r2cParseUsage(rawUsage)
 	if rerr != nil {
 		return rerr
 	}
@@ -1284,6 +1341,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 		}
 		if cacheR > 0 {
 			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": cacheR}
+		}
+		if reasoningT > 0 {
+			usage["completion_tokens_details"] = map[string]any{"reasoning_tokens": reasoningT}
 		}
 		payload["usage"] = usage
 		t.hasUsage = true
