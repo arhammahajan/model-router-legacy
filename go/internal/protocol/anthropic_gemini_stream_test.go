@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -273,5 +274,93 @@ func TestG2AStreamPostCommitErrorFraming(t *testing.T) {
 	}
 	if pre.Len() != 0 {
 		t.Fatalf("pre-commit failure must emit no bytes, got %q", pre.String())
+	}
+}
+
+func g2aTerminalUsage(events []map[string]any) map[string]any {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i]["type"] == "message_delta" {
+			return events[i]["usage"].(map[string]any)
+		}
+	}
+	return nil
+}
+
+func TestG2AStreamCachedFractionsBothFramings(t *testing.T) {
+	// The terminal input bucket excludes cached traffic (input =
+	// prompt - cached) on both framings; conservation holds
+	// (input + cache_read == prompt). Fractions include a near-total
+	// cache (5 prompt / 4 cached) which must stay at 1, never negative.
+	for _, tc := range []struct{ prompt, cache, output int }{
+		{12, 4, 3}, {10, 0, 5}, {5, 4, 2}, {8, 8, 1}, {16, 1, 7},
+	} {
+		total := tc.prompt + tc.output
+		usage := fmt.Sprintf(`{"promptTokenCount":%d,"cachedContentTokenCount":%d,`+
+			`"candidatesTokenCount":%d,"totalTokenCount":%d}`, tc.prompt, tc.cache, tc.output, total)
+		chunk := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],` +
+			`"usageMetadata":` + usage + `}`
+		out, rerr := TranslateGeminiJSONToAnthropic([]byte(chunk), "public", DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("JSON p=%d c=%d o=%d failed: %v", tc.prompt, tc.cache, tc.output, rerr)
+		}
+		var jbody g2aBody
+		if err := json.Unmarshal(out, &jbody); err != nil {
+			t.Fatal(err)
+		}
+		want := tc.prompt - tc.cache
+		if jbody.Usage.Input != want || jbody.Usage.Output != tc.output || jbody.Usage.Read != tc.cache {
+			t.Fatalf("JSON p=%d c=%d o=%d wrong: %+v", tc.prompt, tc.cache, tc.output, jbody.Usage)
+		}
+		for _, framing := range []string{"sse", "array"} {
+			var upstream string
+			if framing == "sse" {
+				upstream = g2aSSEChunk(chunk)
+			} else {
+				upstream = "[" + chunk + "]"
+			}
+			events := g2aStreamEvents(t, upstream, framing)
+			term := g2aTerminalUsage(events)
+			if term == nil {
+				t.Fatalf("%s p=%d: no terminal usage", framing, tc.prompt)
+			}
+			if term["input_tokens"] != float64(want) || term["output_tokens"] != float64(tc.output) {
+				t.Fatalf("%s p=%d c=%d o=%d terminal wrong: %v", framing, tc.prompt, tc.cache, tc.output, term)
+			}
+			if _, ok := term["cache_read_input_tokens"]; tc.cache > 0 && !ok {
+				t.Fatalf("%s p=%d: cache_read missing: %v", framing, tc.prompt, term)
+			}
+			if tc.cache == 0 {
+				if _, ok := term["cache_read_input_tokens"]; ok {
+					t.Fatalf("%s p=%d: zero cache must omit cache_read: %v", framing, tc.prompt, term)
+				}
+			}
+		}
+	}
+}
+
+func TestG2AStreamIntermediateCountsTerminalOverwrite(t *testing.T) {
+	// Running counts in message_start are actual intermediate values;
+	// the terminal overwrites them authoritatively.
+	c1 := `{"candidates":[{"content":{"role":"model","parts":[{"text":"a"}]}}],` +
+		`"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":1,"totalTokenCount":7}}`
+	c2 := `{"candidates":[{"content":{"role":"model","parts":[{"text":"b"}]},"finishReason":"STOP"}],` +
+		`"usageMetadata":{"promptTokenCount":12,"cachedContentTokenCount":4,"candidatesTokenCount":3,"totalTokenCount":15}}`
+	for _, framing := range []string{"sse", "array"} {
+		var upstream string
+		if framing == "sse" {
+			upstream = g2aSSEChunk(c1) + g2aSSEChunk(c2)
+		} else {
+			upstream = "[" + c1 + "," + c2 + "]"
+		}
+		events := g2aStreamEvents(t, upstream, framing)
+		start := events[0]["message"].(map[string]any)["usage"].(map[string]any)
+		if start["input_tokens"] != float64(6) || start["output_tokens"] != float64(1) {
+			t.Fatalf("%s: start must carry intermediate counts: %v", framing, start)
+		}
+		term := g2aTerminalUsage(events)
+		if term["input_tokens"] != float64(8) || term["output_tokens"] != float64(3) ||
+			term["cache_read_input_tokens"] != float64(4) {
+			t.Fatalf("%s: terminal must overwrite authoritatively: %v", framing, term)
+		}
 	}
 }

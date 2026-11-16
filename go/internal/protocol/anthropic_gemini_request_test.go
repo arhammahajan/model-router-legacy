@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -278,4 +279,124 @@ func TestA2GToolHistoryRoundTrip(t *testing.T) {
 		"messages":[
 			{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"calc","input":{}}]},
 			{"role":"user","content":[{"type":"tool_result","tool_use_id":"nope","content":"x"}]}]}`)
+}
+
+func a2gOpaqueHistoryRaw(id string) string {
+	return `{"model":"m","max_tokens":16,
+		"messages":[
+			{"role":"user","content":"hi"},
+			{"role":"assistant","content":[{"type":"tool_use","id":` + strconv.Quote(id) + `,"name":"f","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":` + strconv.Quote(id) + `,"content":"done"}]}],
+		"tools":[{"name":"f","input_schema":{"type":"object"}}]}`
+}
+
+func TestA2GOpaqueHistoryIDsAllDestinations(t *testing.T) {
+	// History identities are opaque handles, not tool names: an id like
+	// "call:opaque" (colon outside the [A-Za-z0-9_-] name grammar) must
+	// decode exactly on every Anthropic-source destination, preserving the
+	// raw identity verbatim. Primary contracts: Anthropic Messages
+	// tool_use/tool_result ids are strings echoed back by the client
+	// (https://docs.anthropic.com/en/api/messages); Gemini FunctionCall
+	// id is an optional free string echoed in functionResponse id
+	// (https://ai.google.dev/api/generate-content).
+	raw := a2gOpaqueHistoryRaw("call:opaque")
+	for _, tc := range []struct {
+		name string
+		dec  func([]byte, Limits) (*Generation, []Loss, *RouterError)
+	}{
+		{"gemini", DecodeAnthropicForGemini},
+		{"chat", DecodeAnthropicRequest},
+		{"responses", DecodeAnthropicForResponses},
+	} {
+		g, losses, rerr := tc.dec([]byte(raw), DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("%s: opaque history id rejected: %v", tc.name, rerr)
+		}
+		if len(losses) != 0 {
+			t.Fatalf("%s: opaque history must be exact, got %+v", tc.name, losses)
+		}
+		foundCall, foundResult := false, false
+		for _, m := range g.Messages {
+			for _, c := range m.ToolCalls {
+				if c.ID == "call:opaque" && c.Name == "f" {
+					foundCall = true
+				}
+			}
+			for _, r := range m.Results {
+				if r.CallID == "call:opaque" && r.Content == "done" {
+					foundResult = true
+				}
+			}
+		}
+		if !foundCall || !foundResult {
+			t.Fatalf("%s: opaque identity not preserved exactly: %+v", tc.name, g.Messages)
+		}
+	}
+}
+
+func TestA2GOpaqueHistoryIDsMalformedAllDestinations(t *testing.T) {
+	// Empty and oversize identities stay 400 on every destination; the
+	// opener/closer pairing rules are unchanged (dangling still 400).
+	decoders := []func([]byte, Limits) (*Generation, []Loss, *RouterError){
+		DecodeAnthropicForGemini, DecodeAnthropicRequest, DecodeAnthropicForResponses,
+	}
+	for _, dec := range decoders {
+		for _, raw := range []string{a2gOpaqueHistoryRaw(""), a2gOpaqueHistoryRaw(" ")} {
+			if _, _, rerr := dec([]byte(raw), DefaultLimits()); rerr == nil || rerr.Status != 400 {
+				t.Fatalf("empty opaque id must be 400, got %v for %q", rerr, raw)
+			}
+		}
+		big := strings.Repeat("x", DefaultLimits().MaxArgsChars+1)
+		if _, _, rerr := dec([]byte(a2gOpaqueHistoryRaw(big)), DefaultLimits()); rerr == nil || rerr.Status != 400 {
+			t.Fatalf("oversize opaque id must be 400, got %v", rerr)
+		}
+		dangling := `{"model":"m","max_tokens":8,
+			"messages":[
+				{"role":"assistant","content":[{"type":"tool_use","id":"call:opaque","name":"f","input":{}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call:other","content":"x"}]}]}`
+		if _, _, rerr := dec([]byte(dangling), DefaultLimits()); rerr == nil || rerr.Status != 400 {
+			t.Fatalf("dangling result identity must be 400, got %v", rerr)
+		}
+	}
+}
+
+func TestA2GToolNameGrammarUnweakened(t *testing.T) {
+	// The opaque-handle rule applies to history identities only. Tool
+	// definition names, tool_use names and tool_choice names keep the
+	// cross-dialect [A-Za-z0-9_-]{1,64} grammar on every destination.
+	badTool := `{"model":"m","max_tokens":8,
+		"tools":[{"name":"bad name!","input_schema":{"type":"object"}}],
+		"messages":[{"role":"user","content":"hi"}]}`
+	badUse := `{"model":"m","max_tokens":8,
+		"tools":[{"name":"f","input_schema":{"type":"object"}}],
+		"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call:ok","name":"bad name!","input":{}}]}]}`
+	badChoice := `{"model":"m","max_tokens":8,
+		"tools":[{"name":"f","input_schema":{"type":"object"}}],
+		"tool_choice":{"type":"tool","name":"bad name!"},
+		"messages":[{"role":"user","content":"hi"}]}`
+	for _, raw := range []string{badTool, badUse, badChoice} {
+		for _, dec := range []func([]byte, Limits) (*Generation, []Loss, *RouterError){
+			DecodeAnthropicForGemini, DecodeAnthropicRequest, DecodeAnthropicForResponses,
+		} {
+			if _, _, rerr := dec([]byte(raw), DefaultLimits()); rerr == nil || rerr.Status != 400 {
+				t.Fatalf("tool-name grammar must hold, got %v for %q", rerr, raw)
+			}
+		}
+	}
+}
+
+func TestA2GExplicitParallelFalseExact(t *testing.T) {
+	// An explicit disable_parallel_tool_use:false is the default and stays
+	// exact on the Gemini destination: no diagnosed loss.
+	raw := `{"model":"m","max_tokens":16,
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"name":"f","input_schema":{"type":"object"}}],
+		"tool_choice":{"type":"auto","disable_parallel_tool_use":false}}`
+	_, losses, rerr := DecodeAnthropicForGemini([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("explicit parallel allowance is exact, got losses: %v", losses)
+	}
 }

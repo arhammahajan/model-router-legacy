@@ -94,30 +94,32 @@ func TranslateGeminiJSONToAnthropic(raw []byte, publicModel string, lim Limits) 
 	}
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 
-	// Prompt blocks never become an ordinary message.
+	// Prompt blocks never become an ordinary message. Absent, null and
+	// empty-array candidates are all coherent blocked shapes; a malformed
+	// member or any nonempty candidates/content contradicts the block.
+	rawCands, hasCands := obj["candidates"]
+	cands, absent, malformed := geminiNormalizeCandidates(rawCands, hasCands)
+	if malformed {
+		return nil, bad
+	}
 	if rawPF, ok := obj["promptFeedback"]; ok && !isNull(rawPF) {
 		blocked, rerr := g2aPromptBlocked(rawPF)
 		if rerr != nil {
 			return nil, rerr
 		}
 		if blocked {
-			if rawC, ok := obj["candidates"]; ok && !isNull(rawC) {
-				var cands []json.RawMessage
-				if err := json.Unmarshal(rawC, &cands); err != nil || len(cands) > 0 {
-					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-						Msg: "Upstream returned a contradictory blocked response"}
-				}
+			if !absent {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned a contradictory blocked response"}
 			}
 			return g2aBlockedResponse(publicModel, obj)
 		}
 	}
 
-	rawCands, ok := obj["candidates"]
-	if !ok || isNull(rawCands) {
+	if absent {
 		return nil, bad
 	}
-	var cands []json.RawMessage
-	if err := json.Unmarshal(rawCands, &cands); err != nil || len(cands) != 1 {
+	if len(cands) != 1 {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned multiple choices with no Anthropic representation"}
 	}

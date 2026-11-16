@@ -92,8 +92,8 @@ func (t *GeminiToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flu
 			}
 			if terminal {
 				// Protocol terminal reached: return without requiring
-				// EOF. Bytes after the terminal belong to the next
-				// generation and are left unread.
+				// EOF. Trailing bytes on the same HTTP body are ignored
+				// by the transport (closed) and left unread here.
 				if rerr := s.writeTerminal(w, flush); rerr != nil {
 					s.failAfterCommit(w, flush)
 					return rerr

@@ -862,7 +862,16 @@ func decodeAnthropicTextBlock(what string, b map[string]json.RawMessage, lose fu
 // decodeAnthropicToolUse validates one assistant tool_use block. Arguments
 // must decode to a JSON object and are preserved as compact raw JSON without
 // a float64 round-trip, so large integers and number literals survive
-// exactly. Empty input means "no arguments".
+// exactly. Empty input means "no arguments". History identities (id) are
+// opaque client/provider handles, not tool names: tool names keep the
+// cross-dialect 1-64 grammar, but a history tool_use id only needs to be
+// a bounded nonempty string so cross-provider handles (for example
+// OpenAI-style call ids echoed through an Anthropic-shaped history)
+// round-trip exactly.
+// Reviewed contracts: Anthropic Messages tool_use block
+// (https://docs.anthropic.com/en/api/messages); Gemini FunctionCall id is
+// an optional free string echoed by the client
+// (https://ai.google.dev/api/generate-content).
 func decodeAnthropicToolUse(prefix string, bi int, b map[string]json.RawMessage, lim Limits) (*ToolCall, *RouterError) {
 	what := fmt.Sprintf("%s.content[%d]", prefix, bi)
 	for k := range b {
@@ -880,7 +889,7 @@ func decodeAnthropicToolUse(prefix string, bi int, b map[string]json.RawMessage,
 	if rawID, ok := b["id"]; ok && !isNull(rawID) {
 		_ = json.Unmarshal(rawID, &id)
 	}
-	if err := validateToolName(id); err != nil {
+	if err := validateCallID(id, lim); err != nil {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: fmt.Sprintf("'%s.id' %s", what, err.Error())}
 	}
@@ -942,7 +951,9 @@ func compactAnthropicInput(what string, raw json.RawMessage, lim Limits) (json.R
 // is plain text: a string is exact, an array of text blocks is concatenated
 // in order as an approximation, and anything else requires a
 // same-protocol route. is_error has no Chat representation and becomes an
-// explicit loss.
+// explicit loss. The tool_use_id echoes the paired tool_use id verbatim, so
+// it follows the same opaque-handle rule as tool_use id (bounded nonempty
+// string), not the tool-name grammar.
 func decodeAnthropicToolResult(prefix string, bi int, b map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolResult, *RouterError) {
 	what := fmt.Sprintf("%s.content[%d]", prefix, bi)
 	for k := range b {
@@ -960,7 +971,7 @@ func decodeAnthropicToolResult(prefix string, bi int, b map[string]json.RawMessa
 	if rawID, ok := b["tool_use_id"]; ok && !isNull(rawID) {
 		_ = json.Unmarshal(rawID, &callID)
 	}
-	if err := validateToolName(callID); err != nil {
+	if err := validateCallID(callID, lim); err != nil {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: fmt.Sprintf("'%s.tool_use_id' %s", what, err.Error())}
 	}

@@ -231,7 +231,11 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		}
 	}
 	rawCands, hasCands := top["candidates"]
-	if !hasCands || isNull(rawCands) {
+	cands, absent, malformed := geminiNormalizeCandidates(rawCands, hasCands)
+	if malformed {
+		return false, bad
+	}
+	if absent {
 		// A candidacy-less chunk is only meaningful as a blocked-prompt
 		// signal — and for a blocked prompt it IS the terminal: there is
 		// no finishReason chunk to wait for. Usage rides the same chunk.
@@ -262,8 +266,7 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		}
 		return false, bad
 	}
-	var cands []json.RawMessage
-	if err := json.Unmarshal(rawCands, &cands); err != nil || len(cands) != 1 {
+	if len(cands) != 1 {
 		return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned multiple choices with no Chat representation"}
 	}

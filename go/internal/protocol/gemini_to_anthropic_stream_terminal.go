@@ -64,10 +64,10 @@ func (s *g2aStreamState) writeTerminal(w io.Writer, flush func()) *RouterError {
 		stop = "tool_use"
 	}
 	usage := map[string]any{
-		"input_tokens": s.prompt - s.cache, "output_tokens": s.completion,
+		"input_tokens": s.usage.input, "output_tokens": s.usage.output,
 	}
-	if s.cache > 0 {
-		usage["cache_read_input_tokens"] = s.cache
+	if s.usage.cache > 0 {
+		usage["cache_read_input_tokens"] = s.usage.cache
 	}
 	if rerr := s.writeEvent(w, flush, "message_delta", map[string]any{
 		"type": "message_delta",

@@ -67,7 +67,7 @@
 // Responses bridges use when prompt accounting grows mid-stream.
 //
 // Bounds: frames/elements MaxFrameBytes, one call MaxArgsChars, combined
-// text-plus-args retention MaxStreamArgsChars, distinct items
+// text-plus-args counting MaxStreamArgsChars, distinct items
 // MaxStreamBlocks/MaxToolCalls. Failures are sticky: a downstream write
 // failure stops further reads and writes. No goroutines and no
 // whole-generation buffering: the translator is single-threaded and
@@ -79,15 +79,48 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 )
 
 // g2aStreamMsg is one Anthropic text block in upstream order. A new message
 // starts after any function call so text->call->text renders as
-// [text, tool_use, text] instead of collapsing to text-before-call.
+// [text, tool_use, text] instead of collapsing to text-before-call. Only
+// the downstream block index is retained; streamed text itself is counted
+// under the aggregate bound but never buffered.
 type g2aStreamMsg struct {
-	idx  int
-	text strings.Builder
+	idx int
+}
+
+// g2aStreamUsage is the Anthropic-facing usage accounting for one generation.
+// input already excludes the cached share (input = prompt - cache, per the
+// Gemini REST contract that promptTokenCount includes cachedContentTokenCount
+// and the Anthropic Messages contract that reports the cached share
+// separately as cache_read_input_tokens). The stream state keeps this form
+// so start and terminal renderings never subtract the cache twice.
+type g2aStreamUsage struct {
+	input  int
+	output int
+	cache  int
+}
+
+// geminiNormalizeCandidates is the policy-neutral candidate-array shape
+// helper shared by the Gemini response bridges. It reports the candidacy
+// array as absent when the member is missing, null, or an empty array; a
+// malformed (non-array) member reports malformed=true; otherwise the
+// decoded candidates are returned. Callers apply their own destination
+// policy (blocked contradiction vs multiple-choices vs invalid) so one
+// shape check serves JSON and both stream framings coherently.
+func geminiNormalizeCandidates(raw json.RawMessage, present bool) (cands []json.RawMessage, absent bool, malformed bool) {
+	if !present || isNull(raw) {
+		return nil, true, false
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return nil, false, true
+	}
+	if len(arr) == 0 {
+		return nil, true, false
+	}
+	return arr, false, false
 }
 
 // g2aOrderEntry preserves upstream part order across text and calls.
@@ -100,12 +133,11 @@ type g2aOrderEntry struct {
 // g2aStreamCall is one in-flight Gemini functionCall mapped onto an
 // Anthropic tool_use block. Complete args objects arrive whole, so there
 // is no fragment cursor: args are validated, bounded and emitted exactly
-// once at arrival.
+// once at arrival. Only the downstream block index is retained after the
+// emit; the call identity lives in the slots map key and the order list,
+// and args/name are function-local at emit time.
 type g2aStreamCall struct {
-	callID string
-	name   string
-	args   string
-	idx    int
+	idx int
 }
 
 // g2aStreamState is the shared Gemini->Anthropic stream translator state.
@@ -132,14 +164,13 @@ type g2aStreamState struct {
 	totalArgs int
 	textTotal int
 
-	// usage is the running accounting from the latest chunk carrying
-	// usageMetadata; the terminal chunk's own counts are authoritative
-	// (see chunkUsage). hasUsage reports whether any chunk has carried
-	// usage yet, so message_start can emit actual counts when available.
-	prompt     int
-	completion int
-	cache      int
-	hasUsage   bool
+	// usage is the running Anthropic-facing accounting from the latest
+	// chunk carrying usageMetadata; the terminal chunk's own counts are
+	// authoritative (see chunkUsage). hasUsage reports whether any chunk
+	// has carried usage yet, so message_start can emit actual counts
+	// when available.
+	usage    g2aStreamUsage
+	hasUsage bool
 	// chunkUsage tracks whether the chunk currently being handled carried
 	// its own usageMetadata. Terminal chunks must carry authoritative
 	// usage; earlier intermediate counts are never borrowed at the
@@ -201,11 +232,10 @@ func (s *g2aStreamState) writeEvent(w io.Writer, flush func(), name string, payl
 func (s *g2aStreamState) g2aStartUsage() map[string]any {
 	usage := map[string]any{"input_tokens": 0, "output_tokens": 0}
 	if s.hasUsage {
-		// Every parsed chunk satisfies cache <= prompt, so input is exact.
-		usage["input_tokens"] = s.prompt - s.cache
-		usage["output_tokens"] = s.completion
-		if s.cache > 0 {
-			usage["cache_read_input_tokens"] = s.cache
+		usage["input_tokens"] = s.usage.input
+		usage["output_tokens"] = s.usage.output
+		if s.usage.cache > 0 {
+			usage["cache_read_input_tokens"] = s.usage.cache
 		}
 	}
 	return usage
@@ -310,7 +340,11 @@ func (s *g2aStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		}
 	}
 	rawCands, hasCands := top["candidates"]
-	if !hasCands || isNull(rawCands) {
+	cands, absent, malformed := geminiNormalizeCandidates(rawCands, hasCands)
+	if malformed {
+		return false, bad
+	}
+	if absent {
 		// A candidacy-less chunk is only meaningful as a blocked-prompt
 		// signal — and for a blocked prompt it IS the terminal: there is
 		// no finishReason chunk to wait for. Usage rides the same chunk.
@@ -324,11 +358,11 @@ func (s *g2aStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 			// silently underreport the generation.
 			chunkUsage := false
 			if rawU, ok := top["usageMetadata"]; ok && !isNull(rawU) {
-				prompt, completion, cache, rerr := g2aParseUsage(rawU)
+				input, completion, cache, rerr := g2aParseUsage(rawU)
 				if rerr != nil {
 					return false, rerr
 				}
-				s.prompt, s.completion, s.cache = prompt, completion, cache
+				s.usage = g2aStreamUsage{input: input, output: completion, cache: cache}
 				s.hasUsage = true
 				chunkUsage = true
 			}
@@ -341,8 +375,7 @@ func (s *g2aStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		}
 		return false, bad
 	}
-	var cands []json.RawMessage
-	if err := json.Unmarshal(rawCands, &cands); err != nil || len(cands) != 1 {
+	if len(cands) != 1 {
 		return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned multiple choices with no Anthropic representation"}
 	}
@@ -416,11 +449,11 @@ func (s *g2aStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 	// the actual running counts when this chunk carries them, and a
 	// malformed usage fails pre-commit without partial content.
 	if rawU, ok := top["usageMetadata"]; ok && !isNull(rawU) {
-		prompt, completion, cache, rerr := g2aParseUsage(rawU)
+		input, completion, cache, rerr := g2aParseUsage(rawU)
 		if rerr != nil {
 			return false, rerr
 		}
-		s.prompt, s.completion, s.cache = prompt, completion, cache
+		s.usage = g2aStreamUsage{input: input, output: completion, cache: cache}
 		s.hasUsage = true
 		s.chunkUsage = true
 	}
@@ -539,7 +572,7 @@ func (s *g2aStreamState) g2aMintStreamID() string {
 	}
 }
 
-// emitText accumulates text under the aggregate bound and emits the text
+// emitText counts text under the aggregate bound and emits the text
 // delta immediately. A new text block starts after any function call so
 // interleaved text preserves upstream order.
 func (s *g2aStreamState) emitText(t string, w io.Writer, flush func()) *RouterError {
@@ -565,7 +598,6 @@ func (s *g2aStreamState) emitText(t string, w io.Writer, flush func()) *RouterEr
 		s.curMsg = msg
 		s.order = append(s.order, g2aOrderEntry{msg: msg})
 	}
-	s.curMsg.text.WriteString(t)
 	s.textTotal += len(t)
 	return s.writeEvent(w, flush, "content_block_delta", map[string]any{
 		"type": "content_block_delta", "index": s.curMsg.idx,
@@ -606,8 +638,7 @@ func (s *g2aStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 	if rerr != nil {
 		return rerr
 	}
-	slot := &g2aStreamCall{callID: callID, name: name, args: args, idx: idx}
-	s.slots[callID] = slot
+	s.slots[callID] = &g2aStreamCall{idx: idx}
 	s.order = append(s.order, g2aOrderEntry{isCall: true, callID: callID})
 	// A call closes the trailing text run: later text starts a new block.
 	s.curMsg = nil
@@ -617,7 +648,7 @@ func (s *g2aStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 	if rerr := s.writeEvent(w, flush, "content_block_start", map[string]any{
 		"type": "content_block_start", "index": idx,
 		"content_block": map[string]any{
-			"type": "tool_use", "id": slot.callID, "name": slot.name,
+			"type": "tool_use", "id": callID, "name": name,
 			"input": map[string]any{},
 		},
 	}); rerr != nil {

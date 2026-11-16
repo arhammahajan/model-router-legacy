@@ -27,8 +27,9 @@ type GeminiToAnthropicJSONArrayTranslator struct {
 // Translate reads the JSON array from r and writes Anthropic SSE events to
 // w, calling flush after each frame. It returns after the closing bracket
 // without requiring EOF. Pre-commit failures emit no bytes; post-commit
-// failures emit exactly one typed Anthropic error event. Bytes after `]`
-// belong to the next generation and are left unread.
+// failures emit exactly one typed Anthropic error event. Trailing bytes on
+// the same HTTP body after `]` are ignored by the transport (closed) and
+// left unread here.
 func (t *GeminiToAnthropicJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	s := newG2AStreamState(t.PublicModel, t.Limits)
 	br := bufio.NewReaderSize(r, 64*1024)

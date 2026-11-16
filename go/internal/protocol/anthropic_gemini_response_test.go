@@ -261,3 +261,76 @@ func TestG2ABlockedPrompt(t *testing.T) {
 	g2aJSONExpect502(t, `{"promptFeedback":{"blockReason":"SAFETY"}}`)
 	g2aJSONExpect502(t, `{"promptFeedback":{"blockReason":"MYSTERY"},"usageMetadata":`+usage+`}`)
 }
+
+func g2aBlockedRaw(candidates string) string {
+	return `{"candidates":` + candidates + `,"promptFeedback":{"blockReason":"SAFETY"},` +
+		`"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`
+}
+
+func TestG2ABlockedCandidateShapesCoherent(t *testing.T) {
+	// Absent, null and empty-array candidates are coherent blocked shapes:
+	// every framing accepts them as a refusal. Malformed shapes reject,
+	// and blocked responses carrying nonempty candidates fail as
+	// contradictory.
+	for _, cands := range []string{"", "null", "[]"} {
+		raw := `{"promptFeedback":{"blockReason":"SAFETY"},` +
+			`"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`
+		if cands != "" {
+			raw = g2aBlockedRaw(cands)
+		}
+		out, rerr := TranslateGeminiJSONToAnthropic([]byte(raw), "public", DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("JSON blocked %q rejected: %v", cands, rerr)
+		}
+		var body g2aBody
+		if err := json.Unmarshal(out, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Stop != "refusal" {
+			t.Fatalf("JSON blocked %q must be refusal: %s", cands, out)
+		}
+		for _, framing := range []string{"sse", "array"} {
+			var upstream string
+			if framing == "sse" {
+				upstream = g2aSSEChunk(raw)
+			} else {
+				upstream = "[" + raw + "]"
+			}
+			events := g2aStreamEvents(t, upstream, framing)
+			last := events[len(events)-2]
+			if last["type"] != "message_delta" || last["delta"].(map[string]any)["stop_reason"] != "refusal" {
+				t.Fatalf("%s blocked %q must end in refusal: %v", framing, cands, last)
+			}
+		}
+	}
+	for _, raw := range []string{g2aBlockedRaw(`{}`), g2aBlockedRaw(`"x"`), g2aBlockedRaw(`[{}]`)} {
+		if _, rerr := TranslateGeminiJSONToAnthropic([]byte(raw), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("malformed/contradictory blocked JSON must be 502: %q got %v", raw, rerr)
+		}
+		for _, framing := range []string{"sse", "array"} {
+			var upstream string
+			if framing == "sse" {
+				upstream = g2aSSEChunk(raw)
+			} else {
+				upstream = "[" + raw + "]"
+			}
+			g2aStreamExpectFail(t, upstream, framing)
+		}
+	}
+	// Blocked prompt with candidate content contradicts the block.
+	contradictory := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],` +
+		`"promptFeedback":{"blockReason":"SAFETY"},` +
+		`"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+	if _, rerr := TranslateGeminiJSONToAnthropic([]byte(contradictory), "public", DefaultLimits()); rerr == nil {
+		t.Fatal("blocked JSON with content must fail")
+	}
+	for _, framing := range []string{"sse", "array"} {
+		var upstream string
+		if framing == "sse" {
+			upstream = g2aSSEChunk(contradictory)
+		} else {
+			upstream = "[" + contradictory + "]"
+		}
+		g2aStreamExpectFail(t, upstream, framing)
+	}
+}
