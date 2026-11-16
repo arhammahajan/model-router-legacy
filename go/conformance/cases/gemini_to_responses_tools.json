@@ -1,1 +1,146 @@
-{"_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Ordinary function tools: parametersJsonSchema preserved literally, omitted Gemini strict maps to explicit false, named ANY choice, exact bigint args, call identity, object functionResponse mapped to exact string output (JSON-looking strings never parsed).", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n", "expect": {"client_body": {"paths": {"candidates.0.content.parts.0.functionCall.args.n": 9007199254740993, "candidates.0.content.parts.0.functionCall.id": "call_up", "candidates.0.content.parts.0.functionCall.name": "get_time", "candidates.0.finishReason": "STOP", "usageMetadata.candidatesTokenCount": 3, "usageMetadata.promptTokenCount": 7, "usageMetadata.totalTokenCount": 10}}, "status": 200, "upstream": {"body": {"paths": {"input.1.arguments": {"__contains__": "9007199254740993"}, "input.1.call_id": "call_1", "input.1.name": "get_time", "input.2.call_id": "call_1", "input.2.output": "{\"time\":\"noon\"}", "model": "gpt-4.1", "store": false, "tool_choice.name": "get_time", "tool_choice.type": "function", "tools.0.name": "get_time", "tools.0.parameters.properties.tz.type": "string", "tools.0.strict": false, "tools.0.type": "function"}}, "exact_requests": 1, "headers": {"authorization": "Bearer resp-secret"}, "path": "/v1/responses"}}, "name": "gemini_to_responses_tools", "request": {"body": {"contents": [{"parts": [{"text": "What time?"}], "role": "user"}, {"parts": [{"functionCall": {"args": {"n": 9007199254740993, "tz": "UTC"}, "id": "call_1", "name": "get_time"}}], "role": "model"}, {"parts": [{"functionResponse": {"id": "call_1", "name": "get_time", "response": {"output": "{\"time\":\"noon\"}"}}}], "role": "user"}], "generationConfig": {"candidateCount": 1}, "toolConfig": {"functionCallingConfig": {"allowedFunctionNames": ["get_time"], "mode": "ANY"}}, "tools": [{"functionDeclarations": [{"description": "clock", "name": "get_time", "parametersJsonSchema": {"properties": {"n": {"type": "integer"}, "tz": {"type": "string"}}, "type": "object"}}]}]}, "method": "POST", "path": "/v1beta/models/gem-resp:generateContent"}, "upstream": {"raw_body": {"created_at": 1, "id": "resp_up", "model": "gpt-4.1", "object": "response", "output": [{"arguments": "{\"tz\":\"UTC\",\"n\":9007199254740993}", "call_id": "call_up", "id": "fc_up", "name": "get_time", "status": "completed", "type": "function_call"}], "status": "completed", "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}}}}
+{
+  "_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Ordinary function tools: parametersJsonSchema preserved literally, omitted Gemini strict maps to explicit false, named ANY choice, exact bigint args, call identity, object functionResponse mapped to exact string output (JSON-looking strings never parsed).",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "candidates.0.content.parts.0.functionCall.args.n": 9007199254740993,
+        "candidates.0.content.parts.0.functionCall.id": "call_up",
+        "candidates.0.content.parts.0.functionCall.name": "get_time",
+        "candidates.0.finishReason": "STOP",
+        "usageMetadata.candidatesTokenCount": 3,
+        "usageMetadata.promptTokenCount": 7,
+        "usageMetadata.totalTokenCount": 10
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "body": {
+        "paths": {
+          "input.1.arguments": {
+            "__contains__": "9007199254740993"
+          },
+          "input.1.call_id": "call_1",
+          "input.1.name": "get_time",
+          "input.2.call_id": "call_1",
+          "input.2.output": "{\"time\":\"noon\"}",
+          "model": "gpt-4.1",
+          "store": false,
+          "tool_choice.name": "get_time",
+          "tool_choice.type": "function",
+          "tools.0.name": "get_time",
+          "tools.0.parameters.properties.tz.type": "string",
+          "tools.0.strict": false,
+          "tools.0.type": "function"
+        }
+      },
+      "exact_requests": 1,
+      "headers": {
+        "authorization": "Bearer resp-secret"
+      },
+      "path": "/v1/responses"
+    }
+  },
+  "name": "gemini_to_responses_tools",
+  "request": {
+    "body": {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "What time?"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "parts": [
+            {
+              "functionCall": {
+                "args": {
+                  "n": 9007199254740993,
+                  "tz": "UTC"
+                },
+                "id": "call_1",
+                "name": "get_time"
+              }
+            }
+          ],
+          "role": "model"
+        },
+        {
+          "parts": [
+            {
+              "functionResponse": {
+                "id": "call_1",
+                "name": "get_time",
+                "response": {
+                  "output": "{\"time\":\"noon\"}"
+                }
+              }
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "generationConfig": {
+        "candidateCount": 1
+      },
+      "toolConfig": {
+        "functionCallingConfig": {
+          "allowedFunctionNames": [
+            "get_time"
+          ],
+          "mode": "ANY"
+        }
+      },
+      "tools": [
+        {
+          "functionDeclarations": [
+            {
+              "description": "clock",
+              "name": "get_time",
+              "parametersJsonSchema": {
+                "properties": {
+                  "n": {
+                    "type": "integer"
+                  },
+                  "tz": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "method": "POST",
+    "path": "/v1beta/models/gem-resp:generateContent"
+  },
+  "upstream": {
+    "raw_body": {
+      "created_at": 1,
+      "id": "resp_up",
+      "model": "gpt-4.1",
+      "object": "response",
+      "output": [
+        {
+          "arguments": "{\"tz\":\"UTC\",\"n\":9007199254740993}",
+          "call_id": "call_up",
+          "id": "fc_up",
+          "name": "get_time",
+          "status": "completed",
+          "type": "function_call"
+        }
+      ],
+      "status": "completed",
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 3,
+        "total_tokens": 10
+      }
+    }
+  }
+}

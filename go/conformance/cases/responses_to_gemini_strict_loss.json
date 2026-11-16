@@ -1,1 +1,35 @@
-{"_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Omitted tool strict is diagnosed loss: strict refuses pre-IO.", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n", "expect": {"client_body": {"paths": {"error.code": "translation_loss", "error.type": "invalid_request_error"}}, "status": 400, "upstream": {"exact_requests": 0, "path": "/v1beta/models/gemini-2.0-flash:generateContent"}}, "name": "responses_to_gemini_strict_loss", "request": {"body": {"input": "Hi", "model": "bridge-gem", "tools": [{"name": "get_time", "type": "function"}]}, "method": "POST", "path": "/v1/responses"}, "upstream": {"raw_body": {}}}
+{
+  "_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Omitted tool strict is diagnosed loss: strict refuses pre-IO.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "error.code": "translation_loss",
+        "error.type": "invalid_request_error"
+      }
+    },
+    "status": 400,
+    "upstream": {
+      "exact_requests": 0,
+      "path": "/v1beta/models/gemini-2.0-flash:generateContent"
+    }
+  },
+  "name": "responses_to_gemini_strict_loss",
+  "request": {
+    "body": {
+      "input": "Hi",
+      "model": "bridge-gem",
+      "tools": [
+        {
+          "name": "get_time",
+          "type": "function"
+        }
+      ]
+    },
+    "method": "POST",
+    "path": "/v1/responses"
+  },
+  "upstream": {
+    "raw_body": {}
+  }
+}

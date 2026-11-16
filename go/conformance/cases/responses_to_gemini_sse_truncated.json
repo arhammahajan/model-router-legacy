@@ -1,1 +1,45 @@
-{"_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Post-commit truncation: upstream Gemini SSE ends after a partial text delta with no finish and no usage. The router holds HTTP 200 and emits one native response.failed with no fabricated response.completed.", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n", "expect": {"client_text_absent": ["[DONE]", "response.completed", "response.output_text.done"], "client_text_contains": ["\"delta\":\"par\""], "sse": {"absent": ["[DONE]", "response.completed"], "counts": {"response.failed": 1}}, "status": 200, "upstream": {"exact_requests": 1, "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent", "query": "alt=sse"}}, "name": "responses_to_gemini_sse_truncated", "request": {"body": {"input": "Hi", "model": "bridge-gem", "stream": true}, "method": "POST", "path": "/v1/responses"}, "upstream": {"sse_frames": ["data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"par\"}],\"role\":\"model\"},\"index\":0}]}\n\n"], "status": 200}}
+{
+  "_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Post-commit truncation: upstream Gemini SSE ends after a partial text delta with no finish and no usage. The router holds HTTP 200 and emits one native response.failed with no fabricated response.completed.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "expect": {
+    "client_text_absent": [
+      "[DONE]",
+      "response.completed",
+      "response.output_text.done"
+    ],
+    "client_text_contains": [
+      "\"delta\":\"par\""
+    ],
+    "sse": {
+      "absent": [
+        "[DONE]",
+        "response.completed"
+      ],
+      "counts": {
+        "response.failed": 1
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 1,
+      "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent",
+      "query": "alt=sse"
+    }
+  },
+  "name": "responses_to_gemini_sse_truncated",
+  "request": {
+    "body": {
+      "input": "Hi",
+      "model": "bridge-gem",
+      "stream": true
+    },
+    "method": "POST",
+    "path": "/v1/responses"
+  },
+  "upstream": {
+    "sse_frames": [
+      "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"par\"}],\"role\":\"model\"},\"index\":0}]}\n\n"
+    ],
+    "status": 200
+  }
+}

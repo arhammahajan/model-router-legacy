@@ -1,1 +1,72 @@
-{"_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Cached usage is a subset of prompt (no double count); exact totals.", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n", "expect": {"client_body": {"paths": {"output.0.content.0.text": "hello", "status": "completed", "usage.input_tokens": 12, "usage.input_tokens_details.cached_tokens": 4, "usage.output_tokens": 5, "usage.total_tokens": 17}}, "status": 200, "upstream": {"body": {"absent": ["model", "stream"], "paths": {"contents.0.parts.0.text": "Hi", "contents.0.role": "user"}}, "exact_requests": 1, "headers": {"authorization": {"absent": true}, "x-goog-api-key": "gem-secret"}, "path": "/v1beta/models/gemini-2.0-flash:generateContent"}}, "name": "responses_to_gemini_usage_cached", "request": {"body": {"input": "Hi", "model": "bridge-gem"}, "method": "POST", "path": "/v1/responses"}, "upstream": {"raw_body": {"candidates": [{"content": {"parts": [{"text": "hello"}], "role": "model"}, "finishReason": "STOP", "index": 0}], "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1", "usageMetadata": {"cachedContentTokenCount": 4, "candidatesTokenCount": 5, "promptTokenCount": 12, "totalTokenCount": 17}}}}
+{
+  "_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Cached usage is a subset of prompt (no double count); exact totals.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "output.0.content.0.text": "hello",
+        "status": "completed",
+        "usage.input_tokens": 12,
+        "usage.input_tokens_details.cached_tokens": 4,
+        "usage.output_tokens": 5,
+        "usage.total_tokens": 17
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "body": {
+        "absent": [
+          "model",
+          "stream"
+        ],
+        "paths": {
+          "contents.0.parts.0.text": "Hi",
+          "contents.0.role": "user"
+        }
+      },
+      "exact_requests": 1,
+      "headers": {
+        "authorization": {
+          "absent": true
+        },
+        "x-goog-api-key": "gem-secret"
+      },
+      "path": "/v1beta/models/gemini-2.0-flash:generateContent"
+    }
+  },
+  "name": "responses_to_gemini_usage_cached",
+  "request": {
+    "body": {
+      "input": "Hi",
+      "model": "bridge-gem"
+    },
+    "method": "POST",
+    "path": "/v1/responses"
+  },
+  "upstream": {
+    "raw_body": {
+      "candidates": [
+        {
+          "content": {
+            "parts": [
+              {
+                "text": "hello"
+              }
+            ],
+            "role": "model"
+          },
+          "finishReason": "STOP",
+          "index": 0
+        }
+      ],
+      "modelVersion": "gemini-2.0-flash",
+      "responseId": "resp_gem_1",
+      "usageMetadata": {
+        "cachedContentTokenCount": 4,
+        "candidatesTokenCount": 5,
+        "promptTokenCount": 12,
+        "totalTokenCount": 17
+      }
+    }
+  }
+}

@@ -1,1 +1,69 @@
-{"_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Client requests a JSON array (no ?alt=sse); upstream streams Responses SSE. Body must be one closed array; no [DONE], no bare EOF.", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n", "expect": {"client_headers": {"Content-Type": "application/json"}, "client_text_absent": ["[DONE]", "Traceback"], "client_text_contains": ["\"text\":\"hel\"", "\"text\":\"lo\"", "\"finishReason\":\"STOP\""], "gemini_array": {"joined_text": "hello", "present": true}, "status": 200, "upstream": {"body": {"paths": {"model": "gpt-4.1", "stream": true}}, "exact_requests": 1, "path": "/v1/responses", "query": ""}}, "name": "gemini_to_responses_json_array_stream", "request": {"body": {"contents": [{"parts": [{"text": "Hi"}], "role": "user"}], "generationConfig": {"candidateCount": 1}}, "method": "POST", "path": "/v1beta/models/gem-resp:streamGenerateContent"}, "upstream": {"sse_frames": ["event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 0}\n\n", "event: response.in_progress\ndata: {\"type\": \"response.in_progress\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 1}\n\n", "event: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"in_progress\"}, \"sequence_number\": 2}\n\n", "event: response.content_part.added\ndata: {\"type\": \"response.content_part.added\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\"}, \"sequence_number\": 3}\n\n", "event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hel\", \"sequence_number\": 4}\n\n", "event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"lo\", \"sequence_number\": 5}\n\n", "event: response.output_text.done\ndata: {\"type\": \"response.output_text.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"text\": \"hello\", \"sequence_number\": 6}\n\n", "event: response.content_part.done\ndata: {\"type\": \"response.content_part.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"hello\"}, \"sequence_number\": 7}\n\n", "event: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\"}]}, \"sequence_number\": 8}\n\n", "event: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"completed\", \"model\": \"gpt-4.1\", \"output\": [{\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\"}]}], \"usage\": {\"input_tokens\": 7, \"output_tokens\": 3, \"total_tokens\": 10}}, \"sequence_number\": 9}\n\n"], "status": 200}}
+{
+  "_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Client requests a JSON array (no ?alt=sse); upstream streams Responses SSE. Body must be one closed array; no [DONE], no bare EOF.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
+  "expect": {
+    "client_headers": {
+      "Content-Type": "application/json"
+    },
+    "client_text_absent": [
+      "[DONE]",
+      "Traceback"
+    ],
+    "client_text_contains": [
+      "\"text\":\"hel\"",
+      "\"text\":\"lo\"",
+      "\"finishReason\":\"STOP\""
+    ],
+    "gemini_array": {
+      "joined_text": "hello",
+      "present": true
+    },
+    "status": 200,
+    "upstream": {
+      "body": {
+        "paths": {
+          "model": "gpt-4.1",
+          "stream": true
+        }
+      },
+      "exact_requests": 1,
+      "path": "/v1/responses",
+      "query": ""
+    }
+  },
+  "name": "gemini_to_responses_json_array_stream",
+  "request": {
+    "body": {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "Hi"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "generationConfig": {
+        "candidateCount": 1
+      }
+    },
+    "method": "POST",
+    "path": "/v1beta/models/gem-resp:streamGenerateContent"
+  },
+  "upstream": {
+    "sse_frames": [
+      "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 0}\n\n",
+      "event: response.in_progress\ndata: {\"type\": \"response.in_progress\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 1}\n\n",
+      "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_up\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]},\"sequence_number\":2}\n\n",
+      "event: response.content_part.added\ndata: {\"type\": \"response.content_part.added\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\"}, \"sequence_number\": 3}\n\n",
+      "event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hel\", \"sequence_number\": 4}\n\n",
+      "event: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"lo\", \"sequence_number\": 5}\n\n",
+      "event: response.output_text.done\ndata: {\"type\": \"response.output_text.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"text\": \"hello\", \"sequence_number\": 6}\n\n",
+      "event: response.content_part.done\ndata: {\"type\": \"response.content_part.done\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"hello\"}, \"sequence_number\": 7}\n\n",
+      "event: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\"}]}, \"sequence_number\": 8}\n\n",
+      "event: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"completed\", \"model\": \"gpt-4.1\", \"output\": [{\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello\"}]}], \"usage\": {\"input_tokens\": 7, \"output_tokens\": 3, \"total_tokens\": 10}}, \"sequence_number\": 9}\n\n"
+    ],
+    "status": 200
+  }
+}

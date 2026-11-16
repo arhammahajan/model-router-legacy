@@ -1,1 +1,62 @@
-{"_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Streamed tool success: upstream Gemini SSE carries the complete functionCall; the router emits Responses function-call lifecycle with the exact bigint args.", "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n", "expect": {"client_text_absent": ["[DONE]", "response.failed", "response.output_text.delta"], "client_text_contains": ["\"name\":\"get_time\"", "9007199254740993", "response.function_call_arguments.done"], "sse": {"absent": ["[DONE]", "response.output_text.delta"], "counts": {"response.completed": 1, "response.created": 1, "response.function_call_arguments.done": 1, "response.in_progress": 1, "response.output_item.added": 2}, "integrity": "responses", "sequence_numbers": true}, "status": 200, "upstream": {"exact_requests": 1, "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent", "query": "alt=sse"}}, "name": "responses_to_gemini_sse_tools", "request": {"body": {"input": "What time?", "model": "bridge-gem", "stream": true, "tool_choice": "auto", "tools": [{"name": "get_time", "strict": false, "type": "function"}]}, "method": "POST", "path": "/v1/responses"}, "upstream": {"sse_frames": ["data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Working\"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\",\"responseId\":\"resp_gem_9\",\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":1,\"totalTokenCount\":13}}\n\n", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"id\":\"fc_gem_9\",\"args\":{\"tz\":\"UTC\",\"n\":9007199254740993}}}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\",\"responseId\":\"resp_gem_9\",\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":7,\"totalTokenCount\":19}}\n\n"], "status": 200}}
+{
+  "_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Streamed tool success: upstream Gemini SSE carries the complete functionCall; the router emits Responses function-call lifecycle with the exact bigint args.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "expect": {
+    "client_text_absent": [
+      "[DONE]",
+      "response.failed",
+      "response.output_text.delta"
+    ],
+    "client_text_contains": [
+      "\"name\":\"get_time\"",
+      "9007199254740993",
+      "response.function_call_arguments.done"
+    ],
+    "sse": {
+      "absent": [
+        "[DONE]",
+        "response.output_text.delta"
+      ],
+      "counts": {
+        "response.completed": 1,
+        "response.created": 1,
+        "response.function_call_arguments.done": 1,
+        "response.in_progress": 1,
+        "response.output_item.added": 2
+      },
+      "integrity": "responses",
+      "sequence_numbers": true
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 1,
+      "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent",
+      "query": "alt=sse"
+    }
+  },
+  "name": "responses_to_gemini_sse_tools",
+  "request": {
+    "body": {
+      "input": "What time?",
+      "model": "bridge-gem",
+      "stream": true,
+      "tool_choice": "auto",
+      "tools": [
+        {
+          "name": "get_time",
+          "strict": false,
+          "type": "function"
+        }
+      ]
+    },
+    "method": "POST",
+    "path": "/v1/responses"
+  },
+  "upstream": {
+    "sse_frames": [
+      "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Working\"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\",\"responseId\":\"resp_gem_9\",\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":1,\"totalTokenCount\":13}}\n\n",
+      "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"id\":\"fc_gem_9\",\"args\":{\"tz\":\"UTC\",\"n\":9007199254740993}}}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\",\"responseId\":\"resp_gem_9\",\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":7,\"totalTokenCount\":19}}\n\n"
+    ],
+    "status": 200
+  }
+}
