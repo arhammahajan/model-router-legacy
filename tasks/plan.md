@@ -76,10 +76,12 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 
 ## Next ordered roadmap (not claimed done)
 
-Milestone 3 is NOT complete: 4/4 natives + Chat→Anthropic are done; the remaining **11 cross-dialect
-translation pairs** need one decoder/encoder/loss-plan each plus stream event codecs. Each item below
-ships with wire/runtime tests and new `go/conformance/cases/*.json` cases; the acceptance block above
-must stay green (30 baseline + new cases). No live calls.
+Milestone 3 is NOT complete: 4/4 natives + Chat↔Anthropic (two reviewed
+bridges) are done; the remaining **10 cross-dialect translation pairs**
+need one decoder/encoder/loss-plan each plus stream event codecs. Each item
+below ships with wire/runtime tests and new `go/conformance/cases/*.json`
+cases; the acceptance block above must stay green (30 baseline + new cases).
+No live calls.
 
 10. **Responses→Chat** (decode Responses incl. `input` items, plan, encode Chat; translated
     state `previous_response_id`/`conversation`/`prompt`/`background` refused 400 like the baseline).
@@ -87,8 +89,11 @@ must stay green (30 baseline + new cases). No live calls.
 12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
 13. **Chat→Responses** (encode `input`; state/store/background diagnostics under strict/lossy).
 14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
-15. **Anthropic→Chat reverse codec** — developed out-of-band; route ONLY after parent integration
-    (this worktree keeps the explicit 400 seam; do not mark complete on codec files alone).
+15. **Anthropic→Chat reverse integration** — routed in this worktree
+    (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
+    SSE); pending protocol fixes (string tool_choice, top_k, thinking,
+    cache-subtraction/usage consistency) tracked as known failures until the
+    codec worker lands.
 16. **Anthropic→Responses**.
 17. **Anthropic→Gemini**.
 18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
@@ -117,5 +122,7 @@ artifacts + rollback doc. No full-rewrite claims before then.
 ## Notes for parallel agents
 
 - Raw listener admission is implemented here (f3fc9a9, HTTP/1 socket scope with distinct handler/gens semaphores; best-effort synchronous 500ms bounded 503 with empty shape before endpoint known). Handler-level 503 selects the ingress envelope by path.
-- Reverse Anthropic→Chat codec (agent 3 wave) is NOT routed in this worktree even if its files
-  exist side-by-side; routing happens only after parent review/integration.
+- Anthropic→Chat bridge is routed here (`anthropic_to_chat` disposition with
+  commitment-aware SSE). The protocol codec fixes (string tool_choice,
+  top_k, thinking, cache-subtraction/usage) land from the parallel worker;
+  five wire/client assertions track them as known pending failures.

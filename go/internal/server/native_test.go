@@ -332,8 +332,10 @@ func TestAnthropicNativeUnknownFields(t *testing.T) {
 
 func TestAnthropicCrossDialectRefused(t *testing.T) {
 	h := newNativeHarness(t, nativeCfg(t))
+	// anthropic->chat is now bridged; gemini remains without a codec and
+	// must be refused before any upstream I/O.
 	status, _, data := postNative(t, h.router.URL+"/v1/messages",
-		`{"model":"chat-model","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
+		`{"model":"gem-flash","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
 	if status != 400 {
 		t.Fatalf("cross-dialect must be 400, got %d body %s", status, data)
 	}

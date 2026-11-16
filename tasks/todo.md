@@ -58,6 +58,8 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + 30/30 conformance green.
-- [ ] Milestone-3 remaining 11 cross-dialect pairs, then milestones 4-6 per plan.md roadmap (not claimed; reverse codec stays unrouted)
+- [ ] Milestone-3 remaining 10 cross pairs, then milestones 4-6 per plan.md roadmap
+  (Anthropic→Chat routed; 5 known pending codec failures: string
+  tool_choice, top_k, thinking, cache-subtraction, totals-overflow).
 
-Milestones 3–6: native slice done; 11 cross pairs + operational parity + tools + cutover remain (see plan.md).
+Milestones 3–6: native slice + first reverse bridge done; 10 cross pairs + operational parity + tools + cutover remain (see plan.md).

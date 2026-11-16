@@ -12,9 +12,9 @@ import (
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
-// handleMessages serves POST /v1/messages (and the /messages alias) by
-// natively forwarding to an anthropic upstream. A future Anthropic->Chat
-// reverse codec is not routed here: cross-dialect routes are refused before
+// handleMessages serves POST /v1/messages (and the /messages alias). Native
+// Anthropic routes forward opaquely; Anthropic->Chat routes translate via
+// serveAnthropicTranslated. Other cross-dialect routes are refused before
 // upstream I/O via dispatchNativeOrTranslated.
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -34,6 +34,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	if rerr != nil {
 		status = rerr.Status
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
+		return
+	}
+	if mode == "anthropic_to_chat" {
+		status = s.serveAnthropicTranslated(w, r, p.provider, p.model, p.body)
 		return
 	}
 	if mode != "native" {

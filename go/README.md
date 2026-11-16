@@ -1,10 +1,10 @@
-# model-router-go (milestones 1–2 complete, milestone 3 native slice)
+# model-router-go (milestones 1–2 complete, milestone 3 native slice + Anthropic→Chat bridge)
 
 A separate Go executable alongside the pinned Python router. It implements
-**Chat→Anthropic translation** plus **all four native same-protocol paths**:
+**Chat↔Anthropic bidirectional translation** plus **all four native same-protocol paths**:
 OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini
 `generateContent`/`streamGenerateContent`, plus Anthropic `count_tokens`
-passthrough. Cross-dialect translation beyond Chat→Anthropic, discovery,
+passthrough. Cross-dialect translation beyond Chat↔Anthropic, discovery,
 affinity, search and full operational parity are later milestones (see
 “Not implemented”). This is a development milestone, not a full-rewrite
 claim.
@@ -59,10 +59,11 @@ Ingress dispatch on the resolved route:
   traversal/query encodings cannot escape the route. The public name maps to
   the upstream model path segment with traversal/query escaping.
 - Chat ingress + `anthropic` route → **translated** (typed IR, strict/lossy
-  policy; the one bridged pair in this build).
+  policy; one of the two bridged pairs in this build).
+- Anthropic ingress + `openai-chat` route → **translated** (typed IR,
+  strict/lossy policy; the reverse bridged pair; commitment-aware SSE).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
-  ingress envelope **before any upstream I/O** (the Anthropic→Chat reverse
-  codec is not routed until the parent integrates it).
+  ingress envelope **before any upstream I/O**.
 
 ## Supported configuration subset
 
@@ -97,7 +98,7 @@ Any other table (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`,
 LiteLLM-era options — is a **startup error with a migration hint**, never a
 silent ignore.
 
-## Translation scope (Chat → Anthropic)
+## Translation scope (Chat ↔ Anthropic)
 
 Typed IR only (`internal/protocol`); no `map[string]any` semantic model.
 Covered: ordered text messages (system hoisted, same-role merged), ordinary
@@ -140,8 +141,8 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   applied, so provider statics cannot leave a second credential.
 - Native requests forward reviewed inbound headers (Gemini: none are
   destination opt-ins, so all reviewed inbound headers pass); bridged
-  (Chat→Anthropic) requests forward only destination-dialect opt-ins
-  (`anthropic-version`, `anthropic-beta`). In both paths Connection-nominated headers, session
+  Chat→Anthropic requests forward only `anthropic-version`/`anthropic-beta`;
+  bridged Anthropic→Chat requests forward only `openai-beta`. In both paths Connection-nominated headers, session
   identities (no session policy in this build), idempotency keys, auth,
   cookies, quota/billing attribution and representation headers are dropped.
   Provider statics override inbound opt-ins; auth wins last; framing
@@ -216,12 +217,20 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   count authoritative); non-null unmapped usage members are refused. The
   server boundary already cancels upstream work and terminates without a
   success marker on downstream flush failure.
+- Streaming usage limitation: Chat reports prompt tokens only in the terminal
+  usage chunk (OpenAI sends `"usage": null` on every other chunk, and the
+  chunk may never arrive on interruption). The Chat→Anthropic SSE translator
+  therefore emits `message_start.usage: {input_tokens: 0, output_tokens: 0}`
+  as an explicit placeholder and streams incrementally without buffering the
+  whole generation; the terminal `message_delta` carries the authoritative
+  cumulative totals. A stream ending without terminal usage fails instead of
+  emitting an underreported total. Only the reviewed harness paths are
+  covered; no all-harness validation is claimed.
 
 ## Not implemented (later milestones)
 
-All cross-protocol directions except Chat→Anthropic (11 remaining pairs;
-the Anthropic→Chat reverse codec is developed out-of-band and is not routed
-until the parent integrates it); discovery, catalogs and persistence; session
+All cross-protocol directions except Chat↔Anthropic (10 remaining pairs);
+discovery, catalogs and persistence; session
 affinity; reasoning and media/tool variants beyond ordinary function tools;
 search replacement and the harness-native tool matrix; diagnostics endpoint;
 full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
@@ -235,7 +244,7 @@ startup rejection; `count_tokens` on arbitrary compatible providers stays
 go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
 go test -count=1 ./...                                    # unit + fake-upstream
 go test -race -count=1 ./...                              # concurrency checks
-python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30 (18 baseline green)
+python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30 baseline green + anthropic_to_chat_* (5 known pending codec failures)
 ```
 
 Python remains the production baseline; the Go conformance set documents

@@ -213,11 +213,11 @@ func (s *Server) startPreamble(w http.ResponseWriter, r *http.Request, ingress s
 	return p, 0
 }
 
-// dispatchNativeOrTranslated is the modest seam for future codecs. For every
+// dispatchNativeOrTranslated is the modest seam for bridged pairs. For every
 // ingress it returns the route dialect disposition without performing I/O:
-// "native" (same protocol), "chat_to_anthropic" (the one bridged pair in
-// this build), or a *RouterError for an explicit pre-I/O refusal in the
-// ingress shape. A future Anthropic->Chat reverse codec plugs in here.
+// "native" (same protocol), "chat_to_anthropic" (Chat ingress -> Anthropic
+// upstream), "anthropic_to_chat" (Anthropic ingress -> Chat upstream), or a
+// *RouterError for an explicit pre-I/O refusal in the ingress shape.
 func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *protocol.RouterError) {
 	if routeDialect == ingress {
 		return "native", nil
@@ -225,8 +225,9 @@ func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *p
 	if ingress == config.DialectOpenAIChat && routeDialect == config.DialectAnthropic {
 		return "chat_to_anthropic", nil
 	}
-	// Reverse codec (Anthropic ingress -> Chat upstream) is not routed until
-	// the parent integrates it: explicit refusal, no upstream I/O.
+	if ingress == config.DialectAnthropic && routeDialect == config.DialectOpenAIChat {
+		return "anthropic_to_chat", nil
+	}
 	return "", &protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", routeDialect)}
 }
