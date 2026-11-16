@@ -17,11 +17,22 @@
 //   - Scalar reasoning accounting is distinct from reasoning OUTPUT or
 //     reasoning STATE (thinking text, thought signatures, opaque echo):
 //     those fail at source decode and never populate these buckets.
-//   - Anthropic cache_creation_input_tokens -> Chat counts promptly
-//     (prompt = input + creation + read). A blanket "cache creation has
-//     no Chat representation" rule would break that existing mapping, so
-//     cache-creation representability varies by source, not by
-//     destination alone.
+//   - Chat text_tokens accounting has no Anthropic or Gemini bucket: the
+//     Responses path treats it as harmless-subsumed (even nonzero), so
+//     the Chat source decoder carries it in TextTokens and each target
+//     encoder (via CheckRepresentable) decides carry vs refuse. Zero is
+//     representable everywhere (TestChatZeroUsageDetailsAcrossTargets);
+//     nonzero refuses in Anthropic/Gemini, matching the proven
+//     per-target parsers.
+//   - Anthropic cache_creation_input_tokens -> Gemini counts promptly
+//     (prompt = input + creation + read, cached = read only). A blanket
+//     "cache creation refuses in Gemini" rule would break that existing
+//     mapping (anthropic_to_gemini_json.go a2gemUsageFromScalars), so
+//     creation representability in Gemini varies by source: Anthropic
+//     creation travels, Chat/Responses creation refuses (proven: neither
+//     Chat c2gemUsage nor Responses r2gParseUsage has a creation bucket).
+//     Cache creation is distinct from cache READ (cached_tokens), which
+//     every target renders or drops per its own contract.
 //   - Gemini thoughtsTokenCount / toolUsePromptTokenCount nonzero values
 //     fail at Gemini source decode today; the Thoughts and ToolUsePrompt
 //     buckets exist so provenance stays explicit, and representability
@@ -101,6 +112,17 @@ type ResponseUsage struct {
 	// No destination has a reviewed representation today; nonzero
 	// values refuse everywhere (closed default, not a silent drop).
 	ToolUsePrompt *int
+
+	// TextTokens holds Chat scalar text-token accounting (the sum of
+	// prompt_tokens_details.text_tokens and
+	// completion_tokens_details.text_tokens) when a reviewed source
+	// mapping populates it. Only the Chat row sets this bucket: the
+	// Responses path treats text as harmless-subsumed (carried in the
+	// prompt/completion totals), while Anthropic and Gemini have no
+	// text bucket and refuse nonzero values. Zero is representable
+	// everywhere; absent (nil) and explicit zero behave identically in
+	// CheckRepresentable.
+	TextTokens *int
 
 	Provenance UsageProvenance
 }
@@ -241,6 +263,13 @@ func (u ResponseUsage) ValidateAuthoritative() *RouterError {
 	if u.ToolUsePrompt != nil && *u.ToolUsePrompt < 0 {
 		return bad
 	}
+	// Text accounting is a reported counter, never a subset of a
+	// specific total the IR re-derives: the existing Chat parsers only
+	// require it non-negative (responseInt rejects negatives at the
+	// wire). Zero and absent are both representable everywhere.
+	if u.TextTokens != nil && *u.TextTokens < 0 {
+		return bad
+	}
 	return nil
 }
 
@@ -291,12 +320,15 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 
 	// Cache creation: Anthropic creation counts into the Chat prompt
 	// (existing Anthropic->Chat summation), Responses cache_write maps
-	// to Anthropic cache_creation_input_tokens, and Chat cache_write
-	// travels to Responses details. Every other nonzero combination
-	// refuses: Chat cache_write has no Anthropic or Gemini
-	// representation (proven), Responses cache_write has no Chat
-	// representation (proven: only cached_tokens carries), and nothing
-	// maps cache creation into Gemini (proven: no Gemini counterpart).
+	// to Anthropic cache_creation_input_tokens, Chat cache_write
+	// travels to Responses details, and Anthropic creation travels to
+	// Gemini (prompt = input+creation+read per a2gemUsageFromScalars,
+	// cached = read only). Every other nonzero combination refuses:
+	// Chat cache_write has no Anthropic or Gemini representation
+	// (proven), Responses cache_write has no Chat or Gemini
+	// representation (proven: Responses r2gParseUsage refuses nonzero
+	// input detail shares), and nothing maps Chat creation into
+	// Gemini (proven: c2gemUsage has no creation bucket).
 	if nonzero(usage.CacheCreation) {
 		switch dest {
 		case DialectChat:
@@ -310,10 +342,74 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 		case DialectResponses:
 			// All sources detail creation in Responses: representable.
 		case DialectGemini:
-			return unrep("response.usage.cache_creation_input_tokens")
+			// Only Anthropic creation sums into the Gemini prompt;
+			// Chat/Responses creation has no Gemini bucket.
+			if source != DialectAnthropic {
+				return unrep("response.usage.cache_creation_input_tokens")
+			}
 		default:
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Unknown destination dialect %q", string(dest))}
+		}
+	}
+
+	// Chat text accounting: Responses treats text_tokens as
+	// harmless-subsumed (no bucket, totals already carry it), while
+	// Anthropic and Gemini have no text bucket at all. Nonzero text
+	// refuses there (proven by parseChatUsage/c2gemUsage); zero is
+	// representable everywhere.
+	if nonzero(usage.TextTokens) && (dest == DialectAnthropic || dest == DialectGemini) {
+		return unrep("response.usage.text_tokens")
+	}
+
+	// Chat-row structural representability (proven per-target complete
+	// decoders; scoped to Chat source so future rows are never widened
+	// or refused by this row's evidence).
+	if source == DialectChat {
+		// Omitted malformed tool calls render only as Gemini
+		// MALFORMED_FUNCTION_CALL; Anthropic and Responses refuse the
+		// same bytes (decodeChatResponseMessage /
+		// decodeChatResponseMessageForResponses fail closed).
+		if resp.MalformedTools > 0 && dest != DialectGemini {
+			return unrep("response.choices[0].message.tool_calls")
+		}
+		// Refusal has no Gemini form (c2gemResponseParts refuses
+		// nonempty refusal); Anthropic folds it into text and
+		// Responses renders a refusal output item.
+		if dest == DialectGemini {
+			for _, it := range resp.Items {
+				if _, ok := it.(RefusalItem); ok {
+					return unrep("response.choices[0].message.refusal")
+				}
+			}
+		}
+		// Tool names carry the 1..64 grammar in Anthropic and
+		// Responses (both decoders apply validateToolName); the
+		// Gemini path checks nonempty only and passes names through.
+		if dest == DialectAnthropic || dest == DialectResponses {
+			for _, it := range resp.Items {
+				if call, ok := it.(ToolCallItem); ok {
+					if err := validateToolName(call.Name); err != nil {
+						return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+					}
+				}
+			}
+		}
+		// A tool_calls finish with no calls has no Responses form
+		// (TranslateChatJSONToResponses fails closed); the other
+		// destinations render their stop mapping regardless. (A
+		// malformed-only generation is already refused above.)
+		if dest == DialectResponses && resp.Finish.Kind == FinishToolCalls {
+			hasCall := false
+			for _, it := range resp.Items {
+				if _, ok := it.(ToolCallItem); ok {
+					hasCall = true
+					break
+				}
+			}
+			if !hasCall {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned a tool finish with no tool calls"}
+			}
 		}
 	}
 	switch dest {

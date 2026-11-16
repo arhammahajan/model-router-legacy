@@ -38,10 +38,17 @@ func observeAll(t *testing.T, l *ResponseLifecycle, evs ...ResponseEvent) {
 	}
 }
 
-// --- Identities stay opaque but bounded ------------------------------------
-
+// --- Opaque identities: bounded nonempty, never a name grammar ---------
+//
+// Correction vs the rejected proposal: response/item/call IDs are
+// provider-minted opaque handles, NOT 1..64 [A-Za-z0-9_-] names.
+// validateCallID (chat_decode.go) permits any bounded nonempty opaque
+// string, and TestG2CRegrOpaqueCallIDsPreserved pins "has:colon and
+// space" plus 100-char IDs. Only TOOL NAMES carry the 64-char grammar.
 func TestResponseIRIdentityValidation(t *testing.T) {
-	for _, s := range []string{"", "  ", "has space", "a\nb", strings.Repeat("x", MaxIdentityChars+1)} {
+	// Opaque IDs reject empty and whitespace-only; they accept spaces,
+	// punctuation and long-but-bounded handles.
+	for _, s := range []string{"", "  ", "\t\n "} {
 		if _, rerr := NewCallID(s); rerr == nil {
 			t.Errorf("NewCallID(%q) accepted", s)
 		}
@@ -52,12 +59,26 @@ func TestResponseIRIdentityValidation(t *testing.T) {
 			t.Errorf("NewResponseID(%q) accepted", s)
 		}
 	}
-	// Opaque identities are preserved, not interpreted: namespaced and
-	// provider-shaped names pass syntax validation untouched.
-	for _, s := range []string{"call_1", "toolu_abc", "ns__fn", "resp_1", "msg_x"} {
+	for _, s := range []string{"has space", "has:colon and space", "a\nb",
+		"call_1", "toolu_abc", "ns__fn", "resp_1", "msg_x",
+		strings.Repeat("x", MaxIdentityChars+1), strings.Repeat("y", 100)} {
 		if _, rerr := NewCallID(s); rerr != nil {
 			t.Errorf("NewCallID(%q): %v", s, rerr)
 		}
+		if _, rerr := NewItemID(s); rerr != nil {
+			t.Errorf("NewItemID(%q): %v", s, rerr)
+		}
+		if _, rerr := NewResponseID(s); rerr != nil {
+			t.Errorf("NewResponseID(%q): %v", s, rerr)
+		}
+	}
+	// Tool names keep the 1..64 grammar: opaque handles are not names.
+	for _, s := range []string{"", "  ", "has space", "a\nb", strings.Repeat("x", MaxIdentityChars+1)} {
+		if _, rerr := NewToolName(s); rerr == nil {
+			t.Errorf("NewToolName(%q) accepted", s)
+		}
+	}
+	for _, s := range []string{"call_1", "toolu_abc", "ns__fn", "resp_1", "msg_x"} {
 		if _, rerr := NewToolName(s); rerr != nil {
 			t.Errorf("NewToolName(%q): %v", s, rerr)
 		}

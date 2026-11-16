@@ -248,4 +248,73 @@ func TestResponseIRCacheCreationCrossProduct(t *testing.T) {
 	if rerr := CheckRepresentable(chatWrite, DialectGemini); rerr == nil {
 		t.Error("Chat cache_write -> Gemini accepted; must refuse (no Gemini counterpart)")
 	}
+
+	// Anthropic cache_creation travels to Gemini: the Gemini prompt is
+	// input+creation+read and only the read share is detailed
+	// (anthropic_to_gemini_json.go a2gemUsageFromScalars). Refusing it
+	// would break that existing summation.
+	anthCreation := respWithUsage(t, DialectAnthropic, usageWith(t, DialectAnthropic, 15, 2, func(u ResponseUsage) (ResponseUsage, *RouterError) {
+		return u.WithCache(&two, nil)
+	}))
+	if rerr := CheckRepresentable(anthCreation, DialectGemini); rerr != nil {
+		t.Errorf("Anthropic cache_creation -> Gemini refused: %v", rerr)
+	}
+	// Chat and Responses creation still have no Gemini bucket
+	// (c2gemUsage and r2gParseUsage both refuse nonzero creation).
+	if rerr := CheckRepresentable(chatWrite, DialectGemini); rerr == nil {
+		t.Error("Chat cache_write -> Gemini accepted; must refuse")
+	}
+	respWriteGem := respWithUsage(t, DialectResponses, usageWith(t, DialectResponses, 10, 2, func(u ResponseUsage) (ResponseUsage, *RouterError) {
+		return u.WithCache(&two, nil)
+	}))
+	if rerr := CheckRepresentable(respWriteGem, DialectGemini); rerr == nil {
+		t.Error("Responses cache_write -> Gemini accepted; must refuse")
+	}
+}
+
+// --- Chat text accounting: harmless in Responses, refused elsewhere ----------
+
+func TestResponseIRTextTokensCrossProduct(t *testing.T) {
+	five := 5
+	texted := respWithUsage(t, DialectChat, ResponseUsage{
+		Prompt: intPtr(10), Completion: intPtr(2), Total: intPtr(12),
+		TextTokens: &five,
+		Provenance: UsageProvenance{Source: DialectChat, Scope: UsageTerminal},
+	})
+	// NewResponse must accept the carried text bucket (terminal with
+	// exact totals); only destinations decide carry vs refuse.
+	if rerr := texted.Usage.ValidateAuthoritative(); rerr != nil {
+		t.Fatalf("text bucket rejected as authoritative: %v", rerr)
+	}
+	if rerr := CheckRepresentable(texted, DialectResponses); rerr != nil {
+		t.Errorf("Chat text_tokens -> Responses refused: %v", rerr)
+	}
+	if rerr := CheckRepresentable(texted, DialectChat); rerr != nil {
+		t.Errorf("Chat text_tokens -> Chat refused: %v", rerr)
+	}
+	if rerr := CheckRepresentable(texted, DialectAnthropic); rerr == nil {
+		t.Error("Chat text_tokens -> Anthropic accepted; must refuse (no text bucket)")
+	}
+	if rerr := CheckRepresentable(texted, DialectGemini); rerr == nil {
+		t.Error("Chat text_tokens -> Gemini accepted; must refuse (no text bucket)")
+	}
+	// Zero text is representable everywhere.
+	zero := 0
+	zeroText := respWithUsage(t, DialectChat, ResponseUsage{
+		Prompt: intPtr(10), Completion: intPtr(2), Total: intPtr(12),
+		TextTokens: &zero,
+		Provenance: UsageProvenance{Source: DialectChat, Scope: UsageTerminal},
+	})
+	for _, d := range []Dialect{DialectChat, DialectResponses, DialectAnthropic, DialectGemini} {
+		if rerr := CheckRepresentable(zeroText, d); rerr != nil {
+			t.Errorf("zero text unrepresentable in %s: %v", d, rerr)
+		}
+	}
+	// Negative text is malformed, never authoritative.
+	neg := -1
+	negText := mustTerminalUsage(t, 10, 2)
+	negText.TextTokens = &neg
+	if rerr := negText.ValidateAuthoritative(); rerr == nil {
+		t.Error("negative text accepted as authoritative")
+	}
 }

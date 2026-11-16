@@ -42,6 +42,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -57,10 +58,28 @@ const (
 	DialectGemini    Dialect = "gemini"
 )
 
-// MaxIdentityChars bounds every retained identity string (response IDs,
-// item IDs, call IDs, tool names) in this IR. It mirrors the reviewed
-// 1..64 identity policy already enforced on the request path.
+// MaxIdentityChars bounds TOOL NAMES ONLY (1..64, [A-Za-z0-9_-],
+// matching the existing validateToolName contract and the Anthropic
+// name grammar). It is NOT an opaque-identity policy: response, item
+// and call IDs are provider-minted opaque handles validated by
+// validOpaqueID (nonempty after trimming, bounded at decode by
+// lim.MaxArgsChars via validateCallID), never by this grammar. See
+// TestG2CRegrOpaqueCallIDsPreserved ("has:colon and space", 100-char
+// IDs preserved) and chat_decode.go validateCallID.
 const MaxIdentityChars = 64
+
+// validOpaqueID reports whether s is acceptable as an opaque response,
+// item or call identity: nonempty after trimming whitespace and valid
+// UTF-8. There is deliberately NO length cap and NO character grammar
+// here: provider handles may contain spaces or colons, and byte budgets
+// are enforced at decode (source codec, Limits) and transport, exactly
+// like the existing responseString/validateCallID source checks.
+func validOpaqueID(s string) bool {
+	if s == "" || strings.TrimSpace(s) == "" {
+		return false
+	}
+	return utf8.ValidString(s)
+}
 
 // --- Opaque identities ---------------------------------------------------
 
@@ -105,9 +124,10 @@ func validIdentity(s string) bool {
 }
 
 // NewResponseID validates a source response identity without
-// interpreting it.
+// interpreting it. Opaque: whitespace-only carries no identity; length
+// and framing budgets are enforced by the decoding source codec.
 func NewResponseID(s string) (ResponseID, *RouterError) {
-	if !validIdentity(s) {
+	if !validOpaqueID(s) {
 		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response identity"}
 	}
 	return ResponseID(s), nil
@@ -115,7 +135,7 @@ func NewResponseID(s string) (ResponseID, *RouterError) {
 
 // NewItemID validates an output-item identity without interpreting it.
 func NewItemID(s string) (ItemID, *RouterError) {
-	if !validIdentity(s) {
+	if !validOpaqueID(s) {
 		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response item identity"}
 	}
 	return ItemID(s), nil
@@ -124,15 +144,19 @@ func NewItemID(s string) (ItemID, *RouterError) {
 // NewCallID validates an opaque tool-call identity without namespacing
 // or otherwise interpreting it.
 func NewCallID(s string) (CallID, *RouterError) {
-	if !validIdentity(s) {
+	if !validOpaqueID(s) {
 		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid tool call identity"}
 	}
 	return CallID(s), nil
 }
 
-// NewToolName validates an opaque tool name syntactically (nonempty,
-// bounded, no whitespace) without resolving it against any registry: the
-// response path preserves names, it does not authorize them.
+// NewToolName validates a tool name against the cross-dialect tool
+// identity contract (1..64, [A-Za-z0-9_-], mirroring validateToolName):
+// the response path preserves names, it does not authorize them, but
+// the grammar itself is enforced per target at encode (Anthropic and
+// Responses refuse grammar-invalid names; the Chat->Gemini path
+// provably passes them through, so IR construction must not refuse
+// them). Only names carry this grammar; opaque IDs never do.
 func NewToolName(s string) (string, *RouterError) {
 	if !validIdentity(s) {
 		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid tool name"}
@@ -193,9 +217,13 @@ func (ToolCallItem) responseItem()            {}
 func (t ToolCallItem) responseItemID() ItemID { return t.ID }
 
 // EmptyArgs is the explicit marker for source-absent tool arguments
-// (Chat null/missing arguments, Anthropic missing input). Decoders use
-// it so "absent" never hides inside an empty string; encoders render it
-// per destination contract.
+// (Chat null/missing/empty-string arguments). Decoders use it so
+// "absent" never hides inside an empty string; encoders render it
+// per destination contract. Note: this defaulting applies to Chat
+// source only. A complete Anthropic tool_use block REQUIRES a present
+// input object — missing or null Anthropic input must refuse (proven
+// by anthropic_to_gemini_json.go a2gemResponseParts), never default
+// to {}.
 func EmptyArgs() json.RawMessage { return json.RawMessage("{}") }
 
 // CompactArgs validates that raw is a JSON object and returns its compact
@@ -228,8 +256,12 @@ func CompactArgs(raw json.RawMessage) (json.RawMessage, *RouterError) {
 // NewToolCallItem builds a validated tool-call item. Arguments must
 // already be a compact JSON object (see CompactArgs); use EmptyArgs for
 // source-absent arguments so the normalization is explicit at decode.
+// Name must be nonempty; the 1..64 tool-name grammar is enforced
+// per-target at encode (CheckRepresentable), never here, because the
+// Chat->Gemini path provably renders grammar-invalid names while the
+// Chat->Anthropic/Responses paths refuse them.
 func NewToolCallItem(id ItemID, call CallID, name string, args json.RawMessage) (ToolCallItem, *RouterError) {
-	if !validIdentity(string(id)) || !validIdentity(string(call)) || !validIdentity(name) {
+	if !validOpaqueID(string(id)) || !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 		return ToolCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 	}
 	compacted, rerr := CompactArgs(args)
@@ -337,9 +369,11 @@ func (BlockOpen) responseEvent() {}
 
 // NewBlockOpen validates block-opening identity eagerly: tool blocks
 // require complete item/call/name, text and refusal blocks require item
-// and forbid call/name.
+// and forbid call/name. Item/call identities are opaque (validOpaqueID);
+// name must be nonempty here while its 1..64 grammar stays target-side
+// (see NewToolCallItem).
 func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockOpen, *RouterError) {
-	if !validIdentity(string(item)) {
+	if !validOpaqueID(string(item)) {
 		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
 	}
 	switch kind {
@@ -348,7 +382,7 @@ func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockO
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 	case BlockTool:
-		if !validIdentity(string(call)) || !validIdentity(name) {
+		if !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 		}
 	default:
@@ -373,7 +407,7 @@ func (TextFragment) responseEvent() {}
 // NewTextFragment validates block identity. Emptiness is intentionally
 // not rejected here; see the type comment.
 func NewTextFragment(item ItemID, text string) (TextFragment, *RouterError) {
-	if !validIdentity(string(item)) {
+	if !validOpaqueID(string(item)) {
 		return TextFragment{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a text delta without identity"}
 	}
 	return TextFragment{Item: item, Text: text}, nil
@@ -395,7 +429,7 @@ func (ArgsFragment) responseEvent() {}
 // NewArgsFragment validates block identity. Emptiness is intentionally
 // not rejected here; see the type comment.
 func NewArgsFragment(item ItemID, fragment string) (ArgsFragment, *RouterError) {
-	if !validIdentity(string(item)) {
+	if !validOpaqueID(string(item)) {
 		return ArgsFragment{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
 	}
 	return ArgsFragment{Item: item, Fragment: fragment}, nil
@@ -463,6 +497,14 @@ func (FailureEvent) responseEvent() {}
 // source order one-to-one; Usage is authoritative terminal accounting;
 // Finish is the single terminal. This is the non-stream meaning that
 // streaming must reproduce exactly.
+//
+// MalformedTools counts source tool calls the decoder omitted as
+// malformed (present function object with a missing/empty name or a
+// non-object argument payload). This is a Chat-source-row provenance
+// fact the IR must carry because the destinations diverge by design:
+// Chat->Gemini renders MALFORMED_FUNCTION_CALL while Chat->Anthropic
+// and Chat->Responses refuse the same bytes (see CheckRepresentable).
+// Decoders set it after NewResponse; it is never negative.
 type Response struct {
 	ID     ResponseID
 	Model  string
@@ -470,15 +512,22 @@ type Response struct {
 	Items  []ResponseItem
 	Usage  ResponseUsage
 	Finish Finish
+	// MalformedTools counts omitted malformed source tool calls (Chat
+	// row only; see above). Target encoders must not silently drop it:
+	// CheckRepresentable refuses it everywhere except its one reviewed
+	// rendering (Gemini MALFORMED_FUNCTION_CALL).
+	MalformedTools int
 }
 
 // NewResponse builds a complete generation, enforcing item identity
 // syntax and uniqueness (both item IDs and call IDs), argument
-// validity, usage authoritativeness, and finish closedness. Order is
-// preserved as given: reordering is an encoder concern, never a
-// decoder rewrite.
+// validity, usage authoritativeness, and finish closedness. Item and
+// call identities are opaque (validOpaqueID); tool names must be
+// nonempty here while their 1..64 grammar stays target-side (see
+// NewToolCallItem). Order is preserved as given: reordering is an
+// encoder concern, never a decoder rewrite.
 func NewResponse(id ResponseID, model string, source Dialect, items []ResponseItem, usage ResponseUsage, finish Finish) (Response, *RouterError) {
-	if !validIdentity(string(id)) || model == "" {
+	if !validOpaqueID(string(id)) || model == "" {
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	if rerr := usage.ValidateAuthoritative(); rerr != nil {
@@ -491,7 +540,7 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 	seenCalls := map[CallID]bool{}
 	for i, it := range items {
 		id := it.responseItemID()
-		if !validIdentity(string(id)) {
+		if !validOpaqueID(string(id)) {
 			return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream response item %d has no identity", i)}
 		}
@@ -500,7 +549,7 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 		}
 		seenItems[id] = true
 		if call, ok := it.(ToolCallItem); ok {
-			if !validIdentity(string(call.CallID)) || !validIdentity(call.Name) {
+			if !validOpaqueID(string(call.CallID)) || strings.TrimSpace(call.Name) == "" {
 				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 			}
 			if _, rerr := CompactArgs(call.Arguments); rerr != nil {
