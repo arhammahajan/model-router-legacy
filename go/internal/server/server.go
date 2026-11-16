@@ -18,12 +18,14 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
 // Server is the configured HTTP router.
 type Server struct {
 	cfg   *config.Config
+	snap  *router.Snapshot
 	up    *transport.Client
 	mux   *http.ServeMux
 	conns chan struct{}
@@ -35,6 +37,7 @@ type Server struct {
 func New(cfg *config.Config) *Server {
 	s := &Server{
 		cfg:   cfg,
+		snap:  router.New(cfg),
 		up:    transport.NewClient(),
 		mux:   http.NewServeMux(),
 		conns: make(chan struct{}, cfg.Server.MaxConnections),
@@ -49,7 +52,7 @@ func New(cfg *config.Config) *Server {
 	s.mux.HandleFunc("/readyz", s.handleReady)
 	s.mux.HandleFunc("/", s.handleNotFound)
 	s.registerNativeRoutes()
-	if len(cfg.Models) > 0 {
+	if s.snap.Ready() {
 		s.ready.Store(true)
 	}
 	return s
@@ -249,18 +252,13 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *prot
 	return data, nil
 }
 
-// resolveModel maps a public model name to its provider route, supporting
-// dynamic "provider/model-id" routes when enabled.
+// resolveModel maps a public model name to its provider route through the
+// single static snapshot: explicit name/alias first (disabled names stay
+// reserved with no dynamic fallthrough), then dynamic "provider/model-id"
+// when enabled.
 func (s *Server) resolveModel(name string) (*config.Model, *config.Provider, *protocol.RouterError) {
-	if m, p, ok := s.cfg.LookupModel(name); ok {
+	if m, p, ok := s.snap.Resolve(name); ok {
 		return m, p, nil
-	}
-	if s.cfg.Server.AllowDynamicRoutes {
-		if prov, id, ok := strings.Cut(name, "/"); ok {
-			if p, exists := s.cfg.Providers[prov]; exists && id != "" {
-				return &config.Model{Name: name, Provider: prov, Upstream: id}, p, nil
-			}
-		}
 	}
 	return nil, nil, &protocol.RouterError{Status: 404, Code: "model_not_found",
 		Msg: fmt.Sprintf("Model %q is not served by this router", name)}
@@ -299,6 +297,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return
 	}
+	if !s.authed(r) {
+		s.writeChatError(w, protocol.RouterError{Status: 401, Code: protocol.CodeUnauthorized, Msg: "Invalid API key"})
+		return
+	}
 	type modelEntry struct {
 		ID       string          `json:"id"`
 		Object   string          `json:"object"`
@@ -306,7 +308,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		Metadata json.RawMessage `json:"metadata"`
 	}
 	data := []modelEntry{}
-	for _, m := range s.cfg.Models {
+	for _, m := range s.snap.Models() {
 		meta := m.Metadata
 		if len(meta) == 0 {
 			meta = json.RawMessage(`{}`)
