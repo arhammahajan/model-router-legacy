@@ -30,9 +30,31 @@ import (
 	"strings"
 )
 
+// anthropicDestination selects the genuinely different mappings for the
+// shared Anthropic source validator: stop_sequences handling and the tool
+// strict plan. All other source validation (message shapes, history
+// identities, numeric literals, schema fidelity, thinking, tool_choice) is
+// destination-neutral and shared.
+type anthropicDestination int
+
+const (
+	anthropicDestChat anthropicDestination = iota
+	anthropicDestResponses
+)
+
 // DecodeAnthropicRequest decodes raw JSON Anthropic Messages request bytes
 // into the IR plus the planned losses. It performs no I/O.
 func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterError) {
+	return decodeAnthropicSource(raw, lim, anthropicDestChat)
+}
+
+// decodeAnthropicSource is the single private Anthropic source validator.
+// Destination policy differs only for stop_sequences (Chat preserves up to
+// 4, Responses has no contract and drops) and tool strict (Chat has no slot
+// and diagnoses an explicit true; Responses carries an explicit flag exactly
+// with the omitted default mapping to false). Public Chat errors and losses
+// are unchanged.
+func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -89,7 +111,7 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 		case "thinking":
 			// Validated separately: explicit opt-out is carried as a
 			// diagnosed loss (strict refuses, lossy reports); any
-			// reasoning configuration has no Chat bridge mapping.
+			// reasoning configuration has no bridge mapping.
 			if rerr := validateAnthropicThinking(top[key], loseDrop); rerr != nil {
 				return nil, nil, rerr
 			}
@@ -144,16 +166,15 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: "'top_k' must be a non-negative integer"}
 		}
-		// No portable Chat wire mapping exists for top_k (an SDK
-		// extra_body kwarg is not the generic Chat Completions contract),
-		// so a well-formed value is a diagnosed unsupported loss:
-		// strict refuses via EnforcePolicy, lossy drops and reports.
+		// No reviewed bridge mapping exists for top_k, so a well-formed
+		// value is a diagnosed unsupported loss: strict refuses via
+		// EnforcePolicy, lossy drops and reports.
 		_ = i
 		loseDrop("top_k", "no reviewed bridge mapping")
 	}
 
 	// max_tokens: required by the Anthropic contract. Zero is the documented
-	// cache-warmup mode (no generation), which has no Chat bridge mapping.
+	// cache-warmup mode (no generation), which has no bridge mapping.
 	rawMax, ok := top["max_tokens"]
 	if !ok || isNull(rawMax) {
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -167,8 +188,10 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	mt := int(maxTok)
 	g.MaxTokens = &mt
 
-	// stop_sequences: array of strings. Chat carries at most 4 stop
-	// strings; longer lists cannot be represented exactly.
+	// stop_sequences: destination policy differs. Chat carries at most 4
+	// stop strings; longer lists are diagnosed and truncated. The reviewed
+	// Responses scope has no stop-sequence contract, so a well-formed
+	// non-empty list is a diagnosed loss and is never forwarded.
 	if rawStop, ok := top["stop_sequences"]; ok && !isNull(rawStop) {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(rawStop, &arr); err != nil {
@@ -181,11 +204,17 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'stop_sequences' must be an array of strings"}
 			}
-			g.Stop = append(g.Stop, s)
+			if dest == anthropicDestChat {
+				g.Stop = append(g.Stop, s)
+			}
 		}
-		if len(g.Stop) > 4 {
-			loseDrop("stop_sequences", "Chat carries at most 4 stop sequences")
-			g.Stop = g.Stop[:4]
+		if dest == anthropicDestChat {
+			if len(g.Stop) > 4 {
+				loseDrop("stop_sequences", "Chat carries at most 4 stop sequences")
+				g.Stop = g.Stop[:4]
+			}
+		} else if len(arr) > 0 {
+			loseDrop("stop_sequences", "no reviewed bridge mapping")
 		}
 	}
 
@@ -252,8 +281,9 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	}
 
 	// tools: ordinary JSON-schema function tools only. Provider-native and
-	// versioned client tools have no Chat bridge mapping and are rejected
-	// specifically, in both modes.
+	// versioned client tools have no bridge mapping and are rejected
+	// specifically, in both modes. The strict plan is destination-specific
+	// and lives in decodeAnthropicToolForDest.
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		var arr []map[string]json.RawMessage
 		if err := json.Unmarshal(rawTools, &arr); err != nil {
@@ -266,7 +296,7 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'tools' must contain objects"}
 			}
-			def, rerr := decodeAnthropicTool(i, item, lose, lim)
+			def, rerr := decodeAnthropicToolForDest(i, item, lose, lim, dest)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
@@ -291,8 +321,8 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	}
 
 	// A named or forced choice needs tools to act on. auto/none without
-	// tools would reach Chat as a dangling control, so it is dropped with a
-	// diagnostic instead of being sent.
+	// tools would reach downstream as a dangling control, so it is dropped
+	// with a diagnostic instead of being sent.
 	if g.Choice != nil && !g.HasTools {
 		switch g.Choice.Mode {
 		case "specific", "any":
@@ -1006,11 +1036,23 @@ func compactAnthropicToolSchema(prefix, member string, raw json.RawMessage, lim 
 	return append(json.RawMessage(nil), compact.Bytes()...), nil
 }
 
-// decodeAnthropicTool validates one ordinary function tool definition.
-// The Anthropic "custom" type marker denotes a plain JSON-schema function
-// (unlike OpenAI freeform custom tools); any other tool type is a
-// provider-native or versioned client tool with no Chat bridge mapping.
+// decodeAnthropicTool validates one ordinary function tool definition for
+// the Chat destination. The Anthropic "custom" type marker denotes a plain
+// JSON-schema function (unlike OpenAI freeform custom tools); any other
+// tool type is a provider-native or versioned client tool with no bridge
+// mapping.
 func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolDef, *RouterError) {
+	return decodeAnthropicToolForDest(i, item, lose, lim, anthropicDestChat)
+}
+
+// decodeAnthropicToolForDest is the single private tool validator. The
+// strict plan is destination-specific: Chat has no IR slot, so an explicit
+// true is a diagnosed loss and omitted/false carry no loss with a nil
+// Strict; Responses carries an explicit flag exactly (omitted/null maps to
+// an explicit false with no loss, explicit true/false retained). All other
+// source validation is shared, reusing the existing message/schema/tool
+// helpers.
+func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest anthropicDestination) (*ToolDef, *RouterError) {
 	prefix := fmt.Sprintf("tools[%d]", i)
 	for k := range item {
 		switch k {
@@ -1029,8 +1071,12 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
 		}
 		if typ != "custom" {
+			bridge := "Chat"
+			if dest == anthropicDestResponses {
+				bridge = "Responses"
+			}
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", typ)}
+				Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
 		}
 	}
 	var name string
@@ -1056,14 +1102,33 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 		}
 		schema = compacted
 	}
-	if rawS, ok := item["strict"]; ok && !isNull(rawS) {
-		var b bool
-		if err := json.Unmarshal(rawS, &b); err != nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
+	var strictPtr *bool
+	if dest == anthropicDestChat {
+		if rawS, ok := item["strict"]; ok && !isNull(rawS) {
+			var b bool
+			if err := json.Unmarshal(rawS, &b); err != nil {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
+			}
+			if b {
+				lose(prefix+".strict", "strict schema adherence is not carried over the bridge", false)
+			}
 		}
-		if b {
-			lose(prefix+".strict", "strict schema adherence is not carried over the bridge", false)
+	} else {
+		// Responses strict plan: the Anthropic non-strict default maps
+		// exactly to an explicit false with no loss; explicit values are
+		// retained exactly.
+		if rawS, ok := item["strict"]; !ok || isNull(rawS) {
+			v := false
+			strictPtr = &v
+		} else {
+			var b bool
+			if err := json.Unmarshal(rawS, &b); err != nil {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
+			}
+			v := b
+			strictPtr = &v
 		}
 	}
 	if rawCC, ok := item["cache_control"]; ok && !isNull(rawCC) {
@@ -1109,7 +1174,10 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 		}
 		lose(prefix+".input_examples", "no reviewed bridge mapping", false)
 	}
-	return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
+	if dest == anthropicDestChat {
+		return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
+	}
+	return &ToolDef{Name: name, Description: desc, Schema: schema, Strict: strictPtr}, nil
 }
 
 // decodeAnthropicToolChoice validates the tool_choice control. auto/any map
