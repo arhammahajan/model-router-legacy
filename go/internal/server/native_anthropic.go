@@ -38,16 +38,22 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
+	sess, effBody, serr := prepareSession(p.provider, r.Header, p.body, mode != "native")
+	if serr != nil {
+		status = serr.Status
+		s.writeIngressError(w, config.DialectAnthropic, *serr)
+		return
+	}
 	if mode == "anthropic_to_chat" {
-		status = s.serveAnthropicTranslated(w, r, p.provider, p.model, p.body)
+		status = s.serveAnthropicTranslated(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode == "anthropic_to_responses" {
-		status = s.serveAnthropicToResponses(w, r, p.provider, p.model, p.body)
+		status = s.serveAnthropicToResponses(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode == "anthropic_to_gemini" {
-		status = s.serveAnthropicToGemini(w, r, p.provider, p.model, p.body)
+		status = s.serveAnthropicToGemini(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode != "native" {
@@ -57,14 +63,14 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", p.provider.Dialect)})
 		return
 	}
-	upstreamBody, rerr := rewriteModelAlias(p.body, p.model.Upstream)
+	upstreamBody, rerr := rewriteModelAlias(effBody, p.model.Upstream)
 	if rerr != nil {
 		status = rerr.Status
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
 	var probe map[string]json.RawMessage
-	_ = json.Unmarshal(p.body, &probe)
+	_ = json.Unmarshal(effBody, &probe)
 	var wantStream bool
 	_ = json.Unmarshal(probe["stream"], &wantStream)
 	url, rerr := transport.UpstreamURL(p.provider.BaseURL, p.provider.Dialect)
@@ -73,7 +79,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
-	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectAnthropic)
+	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectAnthropic, sess)
 }
 
 // handleMessagesSubresource answers paths under /v1/messages/* (other than

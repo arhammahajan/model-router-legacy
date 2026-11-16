@@ -29,13 +29,14 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
 // serveAnthropicTranslated bridges POST /v1/messages to an openai-chat
 // upstream. The caller owns the preamble (deadline, generation slot) and
 // passes its context via r.
-func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte) int {
+func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeAnthropicRequest(body, lim)
 	if rerr != nil {
@@ -60,7 +61,7 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 	// Destination is OpenAI Chat: only openai-beta may cross. Anthropic
 	// version/beta headers are dropped by the shared transport, and client
 	// credentials never become upstream credentials.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

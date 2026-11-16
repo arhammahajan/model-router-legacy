@@ -54,9 +54,9 @@ var authHeaderNames = map[string]bool{
 	"x-goog-api-key": true,
 }
 
-// sessionHeaderNames are never forwarded from inbound: session affinity is
-// not implemented in this build, so arbitrary client session IDs must not
-// reach the upstream under any name.
+// sessionHeaderNames are never forwarded from inbound: only the single
+// selected identity chosen by request preparation may travel upstream,
+// under the provider's configured destination header.
 var sessionHeaderNames = map[string]bool{
 	"x-claude-code-session-id": true, "session-id": true, "session_id": true,
 	"thread-id": true, "conversation_id": true, "x-session-id": true,
@@ -259,7 +259,11 @@ func AuthHeaders(p *config.Provider) map[string]string {
 }
 
 // OutboundHeaders builds the upstream request headers from inbound client
-// headers plus trusted provider headers and auth.
+// headers plus trusted provider headers and auth. sessionID/hasSession is
+// the request-scoped selection from request preparation (exactly one
+// identity or none): it is emitted under provider.SessionHeader after every
+// other source is scrubbed, so statics, client casing and Connection
+// nomination cannot smuggle a second identity.
 //
 //   - Connection-nominated headers are always stripped.
 //   - Native (same-dialect) requests forward reviewed non-credential inbound
@@ -268,7 +272,7 @@ func AuthHeaders(p *config.Provider) map[string]string {
 //   - All auth names are scrubbed before the selected configured credential
 //     is applied, so provider statics cannot leave a second credential.
 //   - Framing (Content-Type/Accept-Encoding) is enforced last.
-func OutboundHeaders(inbound http.Header, p *config.Provider, ingress string) map[string]string {
+func OutboundHeaders(inbound http.Header, p *config.Provider, ingress, sessionID string, hasSession bool) map[string]string {
 	nominated := connectionNominated(inbound)
 	dest := p.Dialect
 	src := ingressDialect(ingress)
@@ -329,6 +333,23 @@ func OutboundHeaders(inbound http.Header, p *config.Provider, ingress string) ma
 	}
 	for name, value := range AuthHeaders(p) {
 		out[http.CanonicalHeaderKey(name)] = value
+	}
+	// Emit exactly one session identity: scrub every casing of the
+	// consumed names (reviewed natives, the router-owned token, the
+	// configured destination and sources) so no static, client or
+	// nominated value survives beside the selection. Auth above is
+	// untouched: the destination is a dedicated identity header.
+	if p.SessionHeader != "" {
+		want := strings.ToLower(p.SessionHeader)
+		for name := range out {
+			lower := strings.ToLower(name)
+			if sessionHeaderNames[lower] || lower == want || extraSession[lower] {
+				delete(out, name)
+			}
+		}
+		if hasSession {
+			out[http.CanonicalHeaderKey(p.SessionHeader)] = sessionID
+		}
 	}
 	if dest == config.DialectAnthropic {
 		found := false

@@ -33,13 +33,14 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
 // serveGeminiToAnthropic bridges a Gemini ingress path
 // (/v1beta/models/{name}:generateContent or :streamGenerateContent, plus the
 // /v1, version-less and tunedModels forms) to an anthropic upstream.
-func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string) int {
+func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	stream := call.method == "streamGenerateContent"
 	gen, losses, rerr := protocol.DecodeGeminiForAnthropic(body, call.name, stream, lim)
@@ -65,7 +66,7 @@ func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, 
 	// Destination is Anthropic: only anthropic-version/beta opt-ins cross.
 	// Client Gemini credentials (headers and ?key=) are auth-only and never
 	// forwarded, and no ?alt= query ever travels upstream.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectGemini)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectGemini, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

@@ -403,20 +403,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.writeChatError(w, *rerr)
 		return
 	}
+	translated := provider.Dialect != config.DialectOpenAIChat
+	sess, effBody, serr := prepareSession(provider, r.Header, body, translated)
+	if serr != nil {
+		status = serr.Status
+		s.writeChatError(w, *serr)
+		return
+	}
 	if provider.Dialect == config.DialectOpenAIChat {
-		status = s.serveNative(w, r.WithContext(ctx), provider, model, body)
+		status = s.serveNative(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
 	if provider.Dialect == config.DialectAnthropic {
-		status = s.serveTranslated(w, r.WithContext(ctx), provider, model, body)
+		status = s.serveTranslated(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
 	if provider.Dialect == config.DialectOpenAIResponses {
-		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, body)
+		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
 	if provider.Dialect == config.DialectGemini {
-		status = s.serveChatToGemini(w, r.WithContext(ctx), provider, model, body)
+		status = s.serveChatToGemini(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
 	status = 400
@@ -428,7 +435,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 // unknown native fields. The body is forwarded byte-identical unless the
 // public model alias differs from the upstream ID (documented rewrite).
 func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.Provider,
-	model *config.Model, body []byte) int {
+	model *config.Model, body []byte, sess router.Session) int {
 	upstreamBody := body
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(body, &probe); err != nil {
@@ -474,7 +481,7 @@ func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.P
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat")
+	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
 	// r.Context already carries the absolute handler deadline established in
 	// handleChat, so preparation time counts against the same budget.
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, wantStream, s.cfg.Server.MaxBodyBytes)
@@ -607,7 +614,7 @@ func (s *Server) copyNativeStream(w http.ResponseWriter, r *http.Request, res *t
 // serveTranslated decodes Chat, plans losses, encodes Anthropic, dispatches
 // under the absolute deadline and translates the response.
 func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider,
-	model *config.Model, body []byte) int {
+	model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatRequest(body, lim)
 	if rerr != nil {
@@ -629,7 +636,7 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat")
+	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
 	// r.Context already carries the absolute handler deadline established in
 	// handleChat, so preparation time counts against the same budget.
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)

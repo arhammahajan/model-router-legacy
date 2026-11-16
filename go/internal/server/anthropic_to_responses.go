@@ -6,6 +6,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -25,7 +26,7 @@ import (
 // ordinary Anthropic HTTP 502. After commitment the status is kept, an
 // Anthropic error event is emitted once, and the stream terminates without
 // a synthetic message_stop.
-func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte) int {
+func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeAnthropicForResponses(body, lim)
 	if rerr != nil {
@@ -50,7 +51,7 @@ func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Reques
 	// Destination is OpenAI Responses: only openai-beta may cross. Anthropic
 	// version/beta headers are dropped by the shared transport, and client
 	// credentials never become upstream credentials.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

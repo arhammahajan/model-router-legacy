@@ -204,27 +204,35 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		fail(derr.Status, *derr)
 		return
 	}
+	// One shared affinity prep for the native and all three Gemini bridges:
+	// select the identity and consume prompt_cache_key on translated routes.
+	sess, effBody, serr := prepareSession(provider, r.Header, body, mode != "native")
+	if serr != nil {
+		fail(serr.Status, *serr)
+		return
+	}
+	body = effBody
 	if mode == "gemini_to_chat" {
 		// Branch before native forwarding: the parsed URL model/method
 		// selects the public name and the streaming mode; the body carries
 		// neither. The auth, query allowlist, deadline, generation slot
 		// and body handling above are shared with the native path.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt)
+		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt, sess)
 		return
 	}
 	if mode == "gemini_to_responses" {
 		// Same shared preamble as the Chat bridge: URL-owned model/method,
 		// auth, query allowlist, deadline, generation slot and body.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt)
+		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt, sess)
 		return
 	}
 	if mode == "gemini_to_anthropic" {
 		// Same shared preamble: URL-owned model/method, auth, query
 		// allowlist, deadline, generation slot and body.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToAnthropic(w, r, provider, model, body, call, alt)
+		status = s.serveGeminiToAnthropic(w, r, provider, model, body, call, alt, sess)
 		return
 	}
 	if mode != "native" {
@@ -248,7 +256,7 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 	// Gemini streams (SSE or JSON array) preserve the upstream content
 	// type: never force text/event-stream.
 	r = r.WithContext(ctx)
-	status = s.serveNativeForward(w, r, provider, body, wantStream, false, u, config.DialectGemini)
+	status = s.serveNativeForward(w, r, provider, body, wantStream, false, u, config.DialectGemini, sess)
 }
 
 // providerUpstreamName selects the upstream model resource segment: the

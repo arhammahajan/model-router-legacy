@@ -7,6 +7,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -26,7 +27,7 @@ import (
 // 502. After commitment the status is kept and the stream terminates without
 // a synthetic success marker: no [DONE], no fabricated finish_reason, and no
 // error frame beyond what the translator already emitted.
-func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte) int {
+func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatForResponses(body, lim)
 	if rerr != nil {
@@ -48,7 +49,7 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat")
+	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

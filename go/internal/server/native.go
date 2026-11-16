@@ -31,6 +31,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -323,8 +324,8 @@ func rewriteModelAlias(body []byte, upstream string) ([]byte, *protocol.RouterEr
 // deadline and copies the upstream result. wantStream selects streaming;
 // streamAsSSE forces text/event-stream (Chat/Responses/Anthropic SSE),
 // while Gemini preserves the upstream content type.
-func (s *Server) serveNativeForward(w http.ResponseWriter, r *http.Request, p *config.Provider, upstreamBody []byte, wantStream, streamAsSSE bool, url string, ingressLabel string) int {
-	headers := transport.OutboundHeaders(r.Header, p, ingressLabel)
+func (s *Server) serveNativeForward(w http.ResponseWriter, r *http.Request, p *config.Provider, upstreamBody []byte, wantStream, streamAsSSE bool, url string, ingressLabel string, sess router.Session) int {
+	headers := transport.OutboundHeaders(r.Header, p, ingressLabel, sess.ID, sess.Has)
 	res, rerr := s.up.Do(pCtx(r), p, s.cfg.Retry, url, headers, upstreamBody, wantStream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

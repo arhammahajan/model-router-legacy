@@ -47,7 +47,7 @@ func TestOutboundDropsCrossDialectAndNominated(t *testing.T) {
 	in.Set("Idempotency-Key", "k1")
 	in.Set("Authorization", "Bearer client")
 	in.Set("X-Custom", "keep?")
-	out := OutboundHeaders(in, p, "chat")
+	out := OutboundHeaders(in, p, "chat", "", false)
 	if _, ok := out["Openai-Beta"]; ok {
 		t.Fatalf("wrong-dialect opt-in forwarded: %v", out)
 	}
@@ -73,7 +73,7 @@ func TestOutboundDropsCrossDialectAndNominated(t *testing.T) {
 func TestOutboundScrubsProviderAuth(t *testing.T) {
 	p := testProvider(config.DialectAnthropic, "http://x")
 	p.Headers = map[string]string{"Authorization": "Bearer stale", "X-Custom": "v"}
-	out := OutboundHeaders(http.Header{}, p, "chat")
+	out := OutboundHeaders(http.Header{}, p, "chat", "", false)
 	if out["Authorization"] == "Bearer stale" {
 		t.Fatalf("stale provider Authorization survived: %v", out)
 	}
@@ -90,7 +90,7 @@ func TestOutboundTranslatedOnlyAllowsDestinationOptIns(t *testing.T) {
 	in := http.Header{}
 	in.Set("Anthropic-Beta", "ctx")
 	in.Set("Openai-Beta", "x")
-	out := OutboundHeaders(in, p, "chat")
+	out := OutboundHeaders(in, p, "chat", "", false)
 	if out["Anthropic-Beta"] != "ctx" {
 		t.Fatalf("destination opt-in lost: %v", out)
 	}

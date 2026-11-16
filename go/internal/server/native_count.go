@@ -85,7 +85,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
-	headers := transport.OutboundHeaders(r.Header, provider, config.DialectAnthropic)
+	headers := transport.OutboundHeaders(r.Header, provider, config.DialectAnthropic, "", false)
 	res, rerr := s.up.Do(reqCtx, provider, s.cfg.Retry, url, headers, upstreamBody, false, MaxCountResponseBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

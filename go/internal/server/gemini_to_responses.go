@@ -6,6 +6,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -34,7 +35,7 @@ import (
 // data:{error:google.rpc.Status} frame (no [DONE], no invented STOP or
 // usage), and the array terminates without the closing ']' so the client
 // detects truncation instead of reading a manufactured success.
-func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string) int {
+func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	stream := call.method == "streamGenerateContent"
 	gen, losses, rerr := protocol.DecodeGeminiForResponses(body, call.name, stream, lim)
@@ -60,7 +61,7 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 	// Destination is OpenAI Responses: only openai-beta crosses. Client
 	// Gemini credentials (headers and ?key=) are auth-only and never
 	// forwarded.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectGemini)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectGemini, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

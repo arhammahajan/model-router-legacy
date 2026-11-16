@@ -40,16 +40,22 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return
 	}
+	sess, effBody, serr := prepareSession(p.provider, r.Header, p.body, mode != "native")
+	if serr != nil {
+		status = serr.Status
+		s.writeIngressError(w, config.DialectOpenAIResponses, *serr)
+		return
+	}
 	if mode == "responses_to_chat" {
-		status = s.serveResponsesTranslated(w, r, p.provider, p.model, p.body)
+		status = s.serveResponsesTranslated(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode == "responses_to_anthropic" {
-		status = s.serveResponsesToAnthropic(w, r, p.provider, p.model, p.body)
+		status = s.serveResponsesToAnthropic(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode == "responses_to_gemini" {
-		status = s.serveResponsesToGemini(w, r, p.provider, p.model, p.body)
+		status = s.serveResponsesToGemini(w, r, p.provider, p.model, effBody, sess)
 		return
 	}
 	if mode != "native" {
@@ -59,14 +65,14 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", p.provider.Dialect)})
 		return
 	}
-	upstreamBody, rerr := rewriteModelAlias(p.body, p.model.Upstream)
+	upstreamBody, rerr := rewriteModelAlias(effBody, p.model.Upstream)
 	if rerr != nil {
 		status = rerr.Status
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return
 	}
 	var probe map[string]json.RawMessage
-	_ = json.Unmarshal(p.body, &probe)
+	_ = json.Unmarshal(effBody, &probe)
 	var wantStream bool
 	_ = json.Unmarshal(probe["stream"], &wantStream)
 	url, rerr := transport.UpstreamURL(p.provider.BaseURL, p.provider.Dialect)
@@ -75,7 +81,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return
 	}
-	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectOpenAIResponses)
+	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectOpenAIResponses, sess)
 }
 
 // handleResponsesSubresource answers any verb under /v1/responses/* with an

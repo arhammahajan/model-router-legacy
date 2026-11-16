@@ -106,10 +106,12 @@ type Provider struct {
 	Lossy         bool // compatibility = "lossy" (or legacy drop_params = true)
 	AuthHeader    string
 	CountTokens   *bool
-	SessionHeader string // always "": session affinity is milestone 4 (rejected)
-	// Session affinity routing is not implemented in milestones 1-2; the
-	// fields are retained for API compatibility but any non-empty session
-	// wiring is rejected at validation with guidance.
+	SessionHeader string // dedicated upstream identity header ("": affinity off)
+	// Session affinity routing: SessionHeader plus an ordered subset of the
+	// reviewed native source headers, an optional prompt_cache_key fallback
+	// and omit|reject missing policy. Nil SessionSourceHeaders with a header
+	// set means the baseline default order (all seven reviewed natives);
+	// an explicit [] disables native selection (validation still applies).
 	SessionSourceHeaders  []string
 	SessionPromptCacheKey bool
 	SessionMissing        string
@@ -814,7 +816,7 @@ func fillProvider(name string, t map[string]any) (*Provider, error) {
 	if err := rejectUnknown(t, providerKeys, where,
 		" (LiteLLM-era options such as litellm_kwargs have no portable mapping; "+
 			"use compatibility/timeout/headers/auth_header instead. "+
-			"Discovery, catalog and session-affinity tables are later milestones)"); err != nil {
+			"Discovery and catalog tables are later milestones)"); err != nil {
 		return nil, err
 	}
 	p := &Provider{Name: name, Headers: map[string]string{}, Timeout: DefaultProviderTimeout}
@@ -957,6 +959,9 @@ func fillSessionPolicy(p *Provider, t map[string]any, where string) error {
 		if !ok {
 			return fmt.Errorf("%s: 'session_source_headers' must be an array of reviewed header names", where)
 		}
+		// Non-nil even when empty: explicit [] disables native selection
+		// while absent (nil) defaults to all seven reviewed natives.
+		p.SessionSourceHeaders = []string{}
 		seen := map[string]bool{}
 		for _, e := range arr {
 			s, ok := asString(e)
@@ -994,11 +999,12 @@ func fillSessionPolicy(p *Provider, t map[string]any, where string) error {
 	if sessionHeader == "" && (hasSources || hasCacheKey || hasMissing) {
 		return fmt.Errorf("%s: session policy requires 'session_header'", where)
 	}
-	if sessionHeader != "" || p.SessionPromptCacheKey {
-		// Session affinity routing is a milestone-4 concern; accepting the
-		// config while refusing to run keeps the failure explicit.
-		return fmt.Errorf("%s: session affinity is not implemented in this build "+
-			"(milestone 4); remove the session_* options", where)
+	if sessionHeader != "" && !hasSources {
+		// Absent sources default to all seven reviewed native headers in
+		// baseline order; explicit [] disables native selection.
+		p.SessionSourceHeaders = append(p.SessionSourceHeaders,
+			"x-claude-code-session-id", "session-id", "session_id", "thread-id",
+			"conversation_id", "x-session-id", "x-mavis-session-id")
 	}
 	return nil
 }

@@ -100,7 +100,7 @@ model = "x"
 	}
 }
 
-func TestRejectsSessionAffinity(t *testing.T) {
+func TestAcceptsSessionAffinity(t *testing.T) {
 	body := `
 [server]
 auth_mode = "none"
@@ -113,8 +113,19 @@ name = "m"
 provider = "up"
 model = "x"
 `
-	if _, err := Load(writeCfg(t, body)); err == nil {
-		t.Fatalf("expected session affinity rejection")
+	cfg, err := Load(writeCfg(t, body))
+	if err != nil {
+		t.Fatalf("session affinity must be accepted: %v", err)
+	}
+	p := cfg.Providers["up"]
+	if p.SessionHeader != "x-sess" {
+		t.Fatalf("session_header not normalized: %q", p.SessionHeader)
+	}
+	if len(p.SessionSourceHeaders) != 7 || p.SessionSourceHeaders[0] != "x-claude-code-session-id" {
+		t.Fatalf("absent sources must default to all seven natives: %v", p.SessionSourceHeaders)
+	}
+	if p.SessionMissing != "omit" {
+		t.Fatalf("session_missing must default to omit: %q", p.SessionMissing)
 	}
 }
 

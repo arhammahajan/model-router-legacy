@@ -8,6 +8,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -31,7 +32,7 @@ import (
 // 502. After commitment the status is kept and the stream terminates without
 // a synthetic success marker: no [DONE], no fabricated finish chunk, and no
 // error frame beyond what the translator already emitted.
-func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte) int {
+func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatForGemini(body, lim)
 	if rerr != nil {
@@ -62,7 +63,7 @@ func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *co
 	// Destination is Gemini: the Gemini dialect accepts no inbound headers,
 	// so only provider statics, the configured x-goog-api-key credential
 	// and framing cross. Client credentials and query keys never leak.
-	headers := transport.OutboundHeaders(r.Header, p, "chat")
+	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

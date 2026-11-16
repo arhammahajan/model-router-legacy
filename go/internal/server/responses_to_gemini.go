@@ -7,6 +7,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -33,7 +34,7 @@ import (
 // emits it once when missing, reusing the committed response ID and the
 // next sequence number), without a fabricated response.completed or a
 // duplicate codec error.
-func (s *Server) serveResponsesToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte) int {
+func (s *Server) serveResponsesToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeResponsesForGemini(body, lim)
 	if rerr != nil {
@@ -64,7 +65,7 @@ func (s *Server) serveResponsesToGemini(w http.ResponseWriter, r *http.Request, 
 	// Destination is Gemini: the Gemini dialect accepts no inbound headers,
 	// so only provider statics, the configured x-goog-api-key credential
 	// and framing cross. Client credentials and query keys never leak.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectOpenAIResponses)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectOpenAIResponses, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {
