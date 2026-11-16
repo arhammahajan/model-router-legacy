@@ -79,11 +79,11 @@ func (s *r2gStream) onTextDelta(body map[string]json.RawMessage) ([]any, map[str
 		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response text exceeds the size bound"}
 	}
 	// Ordered-emission guard: a higher-index text delta arriving while a
-	// lower-index tool remains unemitted would reorder downstream if
+	// lower-index item remains unfinished would reorder downstream if
 	// flushed now. Fail closed before any emission (unrepresentable
 	// interleaving, never guess). Omitted (malformed+closed) tools never
 	// block; already-emitted tools never block.
-	if s.lowerToolBlocksText(outIdx) {
+	if s.lowerBlocksText(outIdx) {
 		return nil, nil, unrepresentable("response.output_text.delta ordering")
 	}
 	b.hash.Write([]byte(delta))

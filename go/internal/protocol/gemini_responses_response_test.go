@@ -189,20 +189,20 @@ func TestResponsesToGeminiUsageExact(t *testing.T) {
 
 // Top-level reasoning echo uses request-control types, not output-item types.
 func TestResponsesToGeminiReasoningEcho(t *testing.T) {
-	raw := []byte(`{"id":"resp_1","object":"response","model":"m","status":"completed",`+
-		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},`+
+	raw := []byte(`{"id":"resp_1","object":"response","model":"m","status":"completed",` +
+		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},` +
 		`"reasoning":{"effort":"medium","summary":"auto"}}`)
 	if _, rerr := TranslateResponsesJSONToGemini(raw, "m", DefaultLimits()); rerr != nil {
 		t.Fatalf("valid summary echo rejected: %v", rerr)
 	}
-	bad := []byte(`{"id":"r","object":"response","model":"m","status":"completed",`+
-		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},`+
+	bad := []byte(`{"id":"r","object":"response","model":"m","status":"completed",` +
+		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},` +
 		`"reasoning":{"effort":"medium","summary":["x"]}}`)
 	if _, rerr := TranslateResponsesJSONToGemini(bad, "m", DefaultLimits()); rerr == nil {
 		t.Fatal("array summary must fail (output-item shape, not echo)")
 	}
-	badEffort := []byte(`{"id":"r","object":"response","model":"m","status":"completed",`+
-		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},`+
+	badEffort := []byte(`{"id":"r","object":"response","model":"m","status":"completed",` +
+		`"output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},` +
 		`"reasoning":{"effort":"turbo"}}`)
 	if _, rerr := TranslateResponsesJSONToGemini(badEffort, "m", DefaultLimits()); rerr == nil {
 		t.Fatal("unknown effort must fail")
