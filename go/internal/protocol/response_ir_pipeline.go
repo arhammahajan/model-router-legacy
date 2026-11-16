@@ -55,7 +55,7 @@ import (
 type StreamDecoder interface {
 	DecodeFrame(frame Frame) ([]ResponseEvent, *RouterError)
 	// Close validates the terminal state after the source terminal and
-	// returns any trailing events (terminal usage, completion). It
+	// returns no events: usage must precede CompletionEvent. It
 	// performs no upstream reads for any source: SSE terminals need no
 	// EOF read and array `]` was already consumed via Frame.Closed.
 	// Calling Close without a preceding source terminal is a truncation
@@ -122,21 +122,36 @@ func TranslateStream(frames FrameSource, dec StreamDecoder, enc EventEncoder, w 
 	// reads) or any other failure (fail path: Abort if committed).
 	// Lifecycle failures, decoder failures, and encoder semantic
 	// failures all funnel through fail(); only WriteFailed bypasses it.
-	// A validated FailureEvent encoded successfully still returns its
-	// failure error (never nil success), via the fail path.
+	// A validated FailureEvent goes directly to fail(), which exclusively
+	// owns failure output; it is never also sent to Encode.
 	feed := func(evs []ResponseEvent) (rerr *RouterError, writeFailed bool) {
-		for _, ev := range evs {
+		for i, ev := range evs {
 			if rerr := lifecycle.Observe(ev); rerr != nil {
 				return rerr, false
+			}
+			// Failure finalization belongs to fail(), never both Encode
+			// and Abort. Preserve ordinary pre-commit HTTP failures too.
+			if lifecycle.Failed() {
+				return lifecycle.Failure(), false
+			}
+			if _, terminal := ev.(CompletionEvent); terminal {
+				if i != len(evs)-1 {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}, false
+				}
+				// Validate final source state before encoding success.
+				tail, rerr := dec.Close()
+				if rerr != nil {
+					return rerr, false
+				}
+				if len(tail) != 0 {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}, false
+				}
 			}
 			if eerr := enc.Encode(w, flush, ev); eerr != nil {
 				if eerr.WriteFailed {
 					return eerr.Err, true
 				}
 				return eerr.Err, false
-			}
-			if lifecycle.Failed() {
-				return lifecycle.Failure(), false
 			}
 		}
 		return nil, false
@@ -145,19 +160,6 @@ func TranslateStream(frames FrameSource, dec StreamDecoder, enc EventEncoder, w 
 		// Never read past the source terminal: a valid completion
 		// ends upstream consumption immediately.
 		if lifecycle.Completed() {
-			if lifecycle.Failed() {
-				return fail(lifecycle.Failure())
-			}
-			tail, rerr := dec.Close()
-			if rerr != nil {
-				return fail(rerr)
-			}
-			if rerr, writeFailed := feed(tail); rerr != nil {
-				if writeFailed {
-					return rerr
-				}
-				return fail(rerr)
-			}
 			if lifecycle.Failed() {
 				return fail(lifecycle.Failure())
 			}
