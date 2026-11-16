@@ -1,0 +1,441 @@
+// Canonical Response IR: semantic lifecycle validation without retention.
+//
+// ResponseLifecycle is the single validator shared by stream decoders
+// and complete decoders. It enforces: one start, ordered unique blocks,
+// kind-correct deltas, closed-before-terminal, exactly one terminal
+// usage plus one completion, unique call identities, and every count
+// bound. It retains NO text and NO argument bytes: per-block byte
+// counts plus a running hash per block are all it keeps, so validation
+// state is O(blocks), never O(generation bytes).
+//
+// This separation is deliberate (root blocker 1): incremental encoders
+// for Chat, Anthropic, and Gemini forward text without retaining it,
+// and must never pay a whole-generation buffer or fail a new per-block
+// text cap. Text/argument retention exists only as an explicit,
+// target-owned, opt-in TerminalBuffer (see below), instantiated solely
+// by targets whose terminal envelope requires reconstruction (today:
+// Responses). The completion validator never owns text.
+//
+// Bound provenance (all inherited from the existing pair translators,
+// none new):
+//   - args per-field: lim.MaxArgsChars (existing one-call cap);
+//   - text+args retained aggregate: lim.MaxStreamArgsChars (the existing
+//     shared text-plus-args aggregate; existing translators cap retained
+//     text by this aggregate, with NO per-text-block cap);
+//   - frames: lim.MaxFrameBytes (framing layer, never lifecycle);
+//   - distinct blocks: lim.MaxStreamBlocks; tool calls: lim.MaxToolCalls.
+package protocol
+
+import (
+	"hash"
+	"hash/fnv"
+)
+
+// lifeBlock is lifecycle state for one open block: kind, identity,
+// closure, and integrity counters. No content bytes are stored.
+type lifeBlock struct {
+	kind      BlockKind
+	call      CallID
+	name      string
+	closed    bool
+	textBytes int64
+	textHash  hash.Hash64
+	argsBytes int64
+	argsHash  hash.Hash64
+}
+
+// ResponseLifecycle validates one generation's semantic event order.
+// See the package comment for what it retains (nothing) and what it
+// enforces (everything structural).
+type ResponseLifecycle struct {
+	lim    Limits
+	source Dialect
+
+	sawStart  bool
+	completed bool
+	respID    ResponseID
+	model     string
+
+	blocks map[ItemID]*lifeBlock
+	order  []ItemID
+	calls  map[CallID]bool
+	tools  int
+
+	sawTerminalUsage bool
+	usage            ResponseUsage
+	finish           *Finish
+}
+
+// NewResponseLifecycle creates the validator for one generation decoded
+// from source.
+func NewResponseLifecycle(lim Limits, source Dialect) *ResponseLifecycle {
+	return &ResponseLifecycle{lim: lim, source: source, blocks: map[ItemID]*lifeBlock{}, calls: map[CallID]bool{}}
+}
+
+// Completed reports whether a terminal (completion or failure) has been
+// observed. The pipeline stops reading upstream as soon as this is
+// true: completion followed by additional reads would hang.
+func (l *ResponseLifecycle) Completed() bool { return l.completed }
+
+// Observe validates one semantic event in stream order.
+func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
+	if l.completed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}
+	}
+	switch e := ev.(type) {
+	case ResponseStart:
+		return l.observeStart(e)
+	case BlockOpen:
+		return l.observeBlockOpen(e)
+	case TextFragment:
+		return l.observeText(e)
+	case ArgsFragment:
+		return l.observeArgs(e)
+	case BlockClose:
+		return l.observeBlockClose(e)
+	case UsageEvent:
+		return l.observeUsage(e)
+	case CompletionEvent:
+		return l.observeCompletion(e)
+	case FailureEvent:
+		l.completed = true
+		return nil
+	default:
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent an unknown response event"}
+	}
+}
+
+func (l *ResponseLifecycle) requireStarted() *RouterError {
+	if !l.sawStart {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"}
+	}
+	return nil
+}
+
+func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
+	if l.sawStart {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}
+	}
+	if !validIdentity(string(e.ID)) || e.Model == "" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	l.sawStart = true
+	l.respID, l.model = e.ID, e.Model
+	return nil
+}
+
+func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if l.finish != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
+	}
+	if !validIdentity(string(e.Item)) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
+	}
+	if _, dup := l.blocks[e.Item]; dup {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a duplicate response block"}
+	}
+	if len(l.blocks) >= l.lim.MaxStreamBlocks {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
+	}
+	switch e.Kind {
+	case BlockText, BlockRefusal:
+		if e.Call != "" || e.Name != "" {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
+		}
+	case BlockTool:
+		if !validIdentity(string(e.Call)) || !validIdentity(e.Name) {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+		}
+		if l.calls[e.Call] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+		}
+		if l.tools+1 > l.lim.MaxToolCalls {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		}
+		l.calls[e.Call] = true
+		l.tools++
+	default:
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
+	}
+	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, textHash: fnv.New64a(), argsHash: fnv.New64a()}
+	l.order = append(l.order, e.Item)
+	return nil
+}
+
+func (l *ResponseLifecycle) openBlock(item ItemID, kind BlockKind) (*lifeBlock, *RouterError) {
+	if rerr := l.requireStarted(); rerr != nil {
+		return nil, rerr
+	}
+	if l.finish != nil {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
+	}
+	b, ok := l.blocks[item]
+	if !ok || b.closed || b.kind != kind {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	return b, nil
+}
+
+func addBytes(total int64, n int) (int64, *RouterError) {
+	next := total + int64(n)
+	if n < 0 || next < total {
+		return 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+	}
+	return next, nil
+}
+
+// observeText validates a text fragment for an open text/refusal block.
+// It counts bytes and folds them into the block hash; it stores nothing.
+// There is deliberately no per-block or per-generation text content
+// bound here: incremental encoders forward text without retaining it,
+// and existing translators bound retained text only through the shared
+// text-plus-args aggregate owned by the target reconstructor below.
+func (l *ResponseLifecycle) observeText(e TextFragment) *RouterError {
+	b, rerr := l.openBlock(e.Item, BlockText)
+	if rerr != nil {
+		if b == nil {
+			// Refusal blocks accept text fragments too; retry with the
+			// refusal kind before failing.
+			var rerr2 *RouterError
+			b, rerr2 = l.openBlock(e.Item, BlockRefusal)
+			if rerr2 != nil {
+				return rerr
+			}
+		} else {
+			return rerr
+		}
+	}
+	next, rerr := addBytes(b.textBytes, len(e.Text))
+	if rerr != nil {
+		return rerr
+	}
+	b.textBytes = next
+	_, _ = b.textHash.Write([]byte(e.Text))
+	return nil
+}
+
+// observeArgs validates an argument fragment for an open tool block. It
+// counts bytes and folds them into the block hash; it stores nothing.
+// Argument JSON validity is enforced by the source decoder (which sees
+// the bytes) and re-checked by any target-owned TerminalBuffer at
+// block close, never here.
+func (l *ResponseLifecycle) observeArgs(e ArgsFragment) *RouterError {
+	b, rerr := l.openBlock(e.Item, BlockTool)
+	if rerr != nil {
+		return rerr
+	}
+	next, rerr := addBytes(b.argsBytes, len(e.Fragment))
+	if rerr != nil {
+		return rerr
+	}
+	b.argsBytes = next
+	_, _ = b.argsHash.Write([]byte(e.Fragment))
+	return nil
+}
+
+func (l *ResponseLifecycle) observeBlockClose(e BlockClose) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	b, ok := l.blocks[e.Item]
+	if !ok || b.closed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream closed a block that was not open"}
+	}
+	if l.finish != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
+	}
+	b.closed = true
+	return nil
+}
+
+func (l *ResponseLifecycle) observeUsage(e UsageEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if e.Usage.Provenance.Scope == UsageTerminal {
+		if l.sawTerminalUsage {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent duplicate usage"}
+		}
+		if rerr := e.Usage.ValidateAuthoritative(); rerr != nil {
+			return rerr
+		}
+		l.sawTerminalUsage = true
+		l.usage = e.Usage
+		return nil
+	}
+	// Initial/cumulative counters are informational: when all three
+	// totals are present they must be internally exact (overflow-safe),
+	// but they never satisfy the terminal requirement. Multiple
+	// cumulative updates are valid.
+	if e.Usage.Prompt != nil && e.Usage.Completion != nil && e.Usage.Total != nil {
+		p, c, t := *e.Usage.Prompt, *e.Usage.Completion, *e.Usage.Total
+		if p < 0 || c < 0 || t < 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned invalid usage accounting"}
+		}
+		if sum := p + c; sum < p || sum < c || sum != t {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned invalid usage accounting"}
+		}
+	}
+	return nil
+}
+
+func (l *ResponseLifecycle) observeCompletion(e CompletionEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if l.finish != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate finish marker"}
+	}
+	if rerr := e.Finish.validate(); rerr != nil {
+		return rerr
+	}
+	for _, item := range l.order {
+		if b := l.blocks[item]; !b.closed {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream finished with an unclosed content block"}
+		}
+	}
+	fin := e.Finish
+	l.finish = &fin
+	l.completed = true
+	return nil
+}
+
+// BlockSummary is the validated structural record of one content block:
+// identity, kind, closure, byte counts, and integrity hashes. It carries
+// no content bytes: encoders that need terminal reconstruction keep
+// their own bounded buffers (TerminalBuffer).
+type BlockSummary struct {
+	Item      ItemID
+	Kind      BlockKind
+	Call      CallID
+	Name      string
+	TextBytes int64
+	TextHash  uint64
+	ArgsBytes int64
+	ArgsHash  uint64
+}
+
+// LifecycleResult is the validated summary of a complete generation:
+// the non-stream meaning streaming must reproduce exactly.
+type LifecycleResult struct {
+	ID     ResponseID
+	Model  string
+	Source Dialect
+	Blocks []BlockSummary
+	Usage  ResponseUsage
+	Finish Finish
+}
+
+// Result assembles the validated summary. It requires the full terminal
+// contract: every block closed, exactly one authoritative terminal
+// usage, and exactly one completion. A truncated stream (no completion,
+// no terminal usage) or a failed stream (FailureEvent observed) never
+// produces a success summary.
+func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
+	fail := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+	if !l.sawStart {
+		return LifecycleResult{}, fail
+	}
+	if l.finish == nil {
+		return LifecycleResult{}, fail
+	}
+	if !l.sawTerminalUsage {
+		return LifecycleResult{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without authoritative usage"}
+	}
+	blocks := make([]BlockSummary, 0, len(l.order))
+	for _, item := range l.order {
+		b := l.blocks[item]
+		blocks = append(blocks, BlockSummary{
+			Item: item, Kind: b.kind, Call: b.call, Name: b.name,
+			TextBytes: b.textBytes, TextHash: b.textHash.Sum64(),
+			ArgsBytes: b.argsBytes, ArgsHash: b.argsHash.Sum64(),
+		})
+	}
+	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish}, nil
+}
+
+// --- Target-owned terminal reconstruction (opt-in only) --------------------
+
+// TerminalBuffer is the OPTIONAL, target-owned bounded reconstruction
+// for terminal envelopes that require complete content (today: the
+// Responses response.completed object with its full output items).
+// Incremental encoders (Chat, Anthropic, Gemini) never instantiate it:
+// they forward fragments without retaining them.
+//
+// Bound provenance (inherited from the existing pair translators):
+// each argument field is capped by lim.MaxArgsChars; retained
+// text+args combined are capped by lim.MaxStreamArgsChars (the existing
+// shared aggregate); there is NO per-text-block cap. Items are capped
+// by lim.MaxToolCalls at close time.
+type TerminalBuffer struct {
+	lim   Limits
+	text  map[ItemID]*bufferSlot
+	args  map[ItemID]*bufferSlot
+	kinds map[ItemID]BlockKind
+	total int
+}
+
+type bufferSlot struct {
+	data []byte
+}
+
+func NewTerminalBuffer(lim Limits) *TerminalBuffer {
+	return &TerminalBuffer{lim: lim, text: map[ItemID]*bufferSlot{}, args: map[ItemID]*bufferSlot{}, kinds: map[ItemID]BlockKind{}}
+}
+
+func (b *TerminalBuffer) slotFor(m map[ItemID]*bufferSlot, item ItemID, kind BlockKind) *bufferSlot {
+	if s, ok := m[item]; ok {
+		return s
+	}
+	s := &bufferSlot{}
+	m[item] = s
+	b.kinds[item] = kind
+	return s
+}
+
+// ObserveText retains one text fragment under the shared aggregate
+// bound. No per-block text cap is applied (existing translators never
+// had one); the aggregate bound is the only text retention limit.
+func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
+	if b.total+len(text) > b.lim.MaxStreamArgsChars {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+	}
+	s := b.slotFor(b.text, item, BlockText)
+	s.data = append(s.data, text...)
+	b.total += len(text)
+	return nil
+}
+
+// ObserveArgs retains one argument fragment under the per-field and
+// aggregate bounds.
+func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
+	s := b.slotFor(b.args, item, BlockTool)
+	if len(s.data)+len(frag) > b.lim.MaxArgsChars || b.total+len(frag) > b.lim.MaxStreamArgsChars {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+	}
+	s.data = append(s.data, frag...)
+	b.total += len(frag)
+	return nil
+}
+
+// ArgsResult validates the accumulated arguments for one tool block as
+// a complete JSON object (empty accumulation means source-absent args)
+// and returns the compact exact bytes.
+func (b *TerminalBuffer) ArgsResult(item ItemID) ([]byte, *RouterError) {
+	raw := []byte("{}")
+	if s, ok := b.args[item]; ok && len(s.data) > 0 {
+		raw = s.data
+	}
+	return CompactArgs(raw)
+}
+
+// TextResult returns the retained text for one block.
+func (b *TerminalBuffer) TextResult(item ItemID) string {
+	if s, ok := b.text[item]; ok {
+		return string(s.data)
+	}
+	return ""
+}

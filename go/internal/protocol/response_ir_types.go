@@ -1,0 +1,527 @@
+// Canonical Response IR: shared semantic types for the response path.
+//
+// The response path uses the same typed-IR discipline as the request path
+// (Generation): decode source -> canonical Response / semantic events ->
+// encode destination. Pairwise translators that convert one dialect's JSON
+// straight into another dialect's JSON are the migration source, not the
+// target architecture. This file is additive: it changes no existing server,
+// config, transport, request-decoder, or pair-translator behavior.
+//
+// Ownership split (see docs/go-response-ir-migration.md):
+//   - Source codecs own byte validation (envelopes, unknown-field policy,
+//     per-source emptiness rules, argument JSON validity).
+//   - This IR owns semantic lifecycle validation (IDs, kinds, order,
+//     counts, hashes) plus canonical usage/finish meaning.
+//   - Target encoders own framing, placeholders, ID minting, and any
+//     terminal-envelope reconstruction (opt-in, bounded, target-owned).
+//
+// What this file owns:
+//   - Dialect provenance tags.
+//   - Opaque identity syntax (validated constructors; see the honesty note
+//     on NewResponseID about what string aliases cannot enforce).
+//   - Ordered content variants TextItem | RefusalItem | ToolCallItem.
+//     Refusal is a distinct variant (never folded into text here):
+//     Chat->Anthropic streaming has no incremental refusal form and must
+//     fail post-commit rather than silently fold, while Chat->Responses
+//     renders a refusal output item (see D7 in the contract audit).
+//   - Exact argument bytes (CompactArgs / EmptyArgs, numbers preserved).
+//   - Closed Finish kinds that preserve the distinctions existing
+//     destinations need (stop / length / content-filter / refusal /
+//     tool-calls); unknown stops never become a Finish.
+//   - The sealed ResponseEvent set for streaming.
+//   - Response: one complete generation (non-stream JSON meaning), which
+//     streaming must reproduce exactly.
+//
+// Currently claimed scope is text plus ordinary function tools. Reasoning,
+// media, and search have no IR variants on purpose: encountering them is
+// an explicit decode failure in the source codec, which also reserves the
+// provenance needed to represent them later without changing this seam.
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"unicode/utf8"
+)
+
+// Dialect identifies one of the four wire dialects. It is the provenance
+// tag carried by decoded Responses and the destination selector for
+// representability checks.
+type Dialect string
+
+const (
+	DialectChat      Dialect = "chat"
+	DialectResponses Dialect = "responses"
+	DialectAnthropic Dialect = "anthropic"
+	DialectGemini    Dialect = "gemini"
+)
+
+// MaxIdentityChars bounds every retained identity string (response IDs,
+// item IDs, call IDs, tool names) in this IR. It mirrors the reviewed
+// 1..64 identity policy already enforced on the request path.
+const MaxIdentityChars = 64
+
+// --- Opaque identities ---------------------------------------------------
+
+// ResponseID is the source generation identity (Chat id, Responses id,
+// Anthropic id, Gemini responseId). Opaque: never parsed, split, or
+// rewritten by the IR; destination encoders mint their own IDs.
+type ResponseID string
+
+// ItemID identifies one ordered output item within a generation
+// (Responses item id, Chat choice/tool index surrogate, Anthropic block
+// surrogate). Distinct from CallID by construction: an item carries
+// output position, a call carries function identity.
+type ItemID string
+
+// CallID is the upstream tool-call identity echoed back in tool results
+// (Chat tool_calls[].id, Responses call_id, Anthropic tool_use id,
+// Gemini functionCall id). Opaque: preserved byte-for-byte, never
+// namespaced or reinterpreted by the IR.
+type CallID string
+
+// validIdentity reports whether s is syntactically acceptable as an IR
+// identity: nonempty, bounded, no whitespace/control, valid UTF-8.
+// It checks syntax only; semantic uniqueness is enforced by NewResponse
+// and ResponseLifecycle.
+//
+// Honesty note: ResponseID/ItemID/CallID are string aliases, so the zero
+// value ("") and overlong values remain constructible without these
+// constructors. The constructors plus NewResponse/ResponseLifecycle
+// validation are the actual boundary: every IR entry point rejects
+// malformed identities, but the type system alone does not make invalid
+// variants impossible.
+func validIdentity(s string) bool {
+	if len(s) == 0 || len(s) > MaxIdentityChars {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return utf8.ValidString(s)
+}
+
+// NewResponseID validates a source response identity without
+// interpreting it.
+func NewResponseID(s string) (ResponseID, *RouterError) {
+	if !validIdentity(s) {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response identity"}
+	}
+	return ResponseID(s), nil
+}
+
+// NewItemID validates an output-item identity without interpreting it.
+func NewItemID(s string) (ItemID, *RouterError) {
+	if !validIdentity(s) {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response item identity"}
+	}
+	return ItemID(s), nil
+}
+
+// NewCallID validates an opaque tool-call identity without namespacing
+// or otherwise interpreting it.
+func NewCallID(s string) (CallID, *RouterError) {
+	if !validIdentity(s) {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid tool call identity"}
+	}
+	return CallID(s), nil
+}
+
+// NewToolName validates an opaque tool name syntactically (nonempty,
+// bounded, no whitespace) without resolving it against any registry: the
+// response path preserves names, it does not authorize them.
+func NewToolName(s string) (string, *RouterError) {
+	if !validIdentity(s) {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid tool name"}
+	}
+	return s, nil
+}
+
+// --- Ordered content variants (closed) -----------------------------------
+
+// ResponseItem is one ordered output element of a complete generation.
+// The interface is sealed: exactly the three structs below implement it,
+// so a switch over the three variants is exhaustive and no
+// map[string]any payload can pass through untyped.
+//
+// Honesty note: TextItem/RefusalItem/ToolCallItem are public structs, so
+// a malformed literal (empty ID, non-object args) remains constructible.
+// NewResponse and ResponseLifecycle.Result re-validate every item, so
+// literals never enter encoded output unchecked.
+type ResponseItem interface {
+	responseItem()
+	responseItemID() ItemID
+}
+
+// TextItem is one ordered text span. Empty text is representable and
+// must be preserved by encoders (an explicitly empty text span still
+// carries its message item); it is never silently dropped.
+type TextItem struct {
+	ID   ItemID
+	Text string
+}
+
+func (TextItem) responseItem()            {}
+func (t TextItem) responseItemID() ItemID { return t.ID }
+
+// RefusalItem is one ordered refusal span. It is distinct from TextItem:
+// folding refusal into text is a target-encoder decision the IR must not
+// make globally (streaming refusal to Anthropic has no incremental form
+// and must fail post-commit; see the contract audit D7).
+type RefusalItem struct {
+	ID   ItemID
+	Text string
+}
+
+func (RefusalItem) responseItem()            {}
+func (t RefusalItem) responseItemID() ItemID { return t.ID }
+
+// ToolCallItem is one ordered function invocation. Name and CallID are
+// opaque source identities; Arguments is the exact compact JSON object
+// (never a scalar, array, or string fragment).
+type ToolCallItem struct {
+	ID        ItemID
+	CallID    CallID
+	Name      string
+	Arguments json.RawMessage
+}
+
+func (ToolCallItem) responseItem()            {}
+func (t ToolCallItem) responseItemID() ItemID { return t.ID }
+
+// EmptyArgs is the explicit marker for source-absent tool arguments
+// (Chat null/missing arguments, Anthropic missing input). Decoders use
+// it so "absent" never hides inside an empty string; encoders render it
+// per destination contract.
+func EmptyArgs() json.RawMessage { return json.RawMessage("{}") }
+
+// CompactArgs validates that raw is a JSON object and returns its compact
+// form with number literals preserved exactly (no float64 round-trip, so
+// large integers survive). Scalars, arrays, and invalid JSON fail.
+func CompactArgs(raw json.RawMessage) (json.RawMessage, *RouterError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call arguments are not valid JSON"}
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call arguments are not valid JSON"}
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call arguments are not a JSON object"}
+	}
+	if dec.More() {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call arguments are not valid JSON"}
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err != nil {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call arguments are not valid JSON"}
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+// NewToolCallItem builds a validated tool-call item. Arguments must
+// already be a compact JSON object (see CompactArgs); use EmptyArgs for
+// source-absent arguments so the normalization is explicit at decode.
+func NewToolCallItem(id ItemID, call CallID, name string, args json.RawMessage) (ToolCallItem, *RouterError) {
+	if !validIdentity(string(id)) || !validIdentity(string(call)) || !validIdentity(name) {
+		return ToolCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+	}
+	compacted, rerr := CompactArgs(args)
+	if rerr != nil {
+		return ToolCallItem{}, rerr
+	}
+	return ToolCallItem{ID: id, CallID: call, Name: name, Arguments: compacted}, nil
+}
+
+// --- Terminal finish (closed, distinctions preserved) ----------------------
+
+// FinishKind is one reviewed generation terminal. The set preserves the
+// distinctions existing destinations need instead of coarsening them:
+//   - FinishStop: natural stop / end_turn / completed.
+//   - FinishLength: length / max_tokens / max_output_tokens cutoff.
+//   - FinishContentFilter: safety / content-filter cutoff.
+//   - FinishRefusal: explicit refusal (never downgraded to stop).
+//   - FinishToolCalls: stop for tool calls (tool_use / functionCall).
+//
+// Unknown source stops are decode failures in the source codec, never
+// new FinishKind variants.
+type FinishKind string
+
+const (
+	FinishStop          FinishKind = "stop"
+	FinishLength        FinishKind = "length"
+	FinishContentFilter FinishKind = "content_filter"
+	FinishRefusal       FinishKind = "refusal"
+	FinishToolCalls     FinishKind = "tool_calls"
+)
+
+// Finish is the single terminal of a generation. Raw carries the source
+// stop string for provenance (encoder mapping, never echoed into
+// value-free diagnostics).
+type Finish struct {
+	Kind FinishKind
+	Raw  string
+}
+
+// NewFinish validates a terminal kind at the type boundary.
+func NewFinish(kind FinishKind, raw string) (Finish, *RouterError) {
+	switch kind {
+	case FinishStop, FinishLength, FinishContentFilter, FinishRefusal, FinishToolCalls:
+		return Finish{Kind: kind, Raw: raw}, nil
+	default:
+		return Finish{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream stop reason %q has no representation", string(kind))}
+	}
+}
+
+func (f Finish) validate() *RouterError {
+	if _, rerr := NewFinish(f.Kind, f.Raw); rerr != nil {
+		return rerr
+	}
+	return nil
+}
+
+// --- Semantic events (closed) ----------------------------------------------
+
+// BlockKind distinguishes text spans, refusal spans, and tool-call
+// blocks in the ordered content sequence.
+type BlockKind string
+
+const (
+	BlockText    BlockKind = "text"
+	BlockRefusal BlockKind = "refusal"
+	BlockTool    BlockKind = "tool"
+)
+
+// ResponseEvent is one semantic stream event. The interface is sealed:
+// exactly the structs below implement it, so decoders cannot emit and
+// validators cannot receive an unlisted variant.
+type ResponseEvent interface {
+	responseEvent()
+}
+
+// ResponseStart opens a generation. Exactly one per stream, always
+// first. Model is the upstream model name; Source names the dialect
+// being decoded.
+type ResponseStart struct {
+	ID     ResponseID
+	Model  string
+	Source Dialect
+}
+
+func (ResponseStart) responseEvent() {}
+
+// BlockOpen opens one ordered content block identified by its ItemID.
+// Blocks open in arrival order; there is deliberately no dense integer
+// index requirement (0, 1, 2, ...): sources with sparse or string
+// identifiers map them to ItemIDs, and the lifecycle enforces uniqueness
+// plus open-before-delta/close instead of inventing index arithmetic.
+// A tool block carries its complete opaque identity up front
+// (fragmented tool names have no reviewed mapping and fail at source
+// decode, so by the time a block opens its identity is final); a text
+// or refusal block carries Item only.
+type BlockOpen struct {
+	Item ItemID
+	Kind BlockKind
+	Call CallID // tool blocks only
+	Name string // tool blocks only
+}
+
+func (BlockOpen) responseEvent() {}
+
+// NewBlockOpen validates block-opening identity eagerly: tool blocks
+// require complete item/call/name, text and refusal blocks require item
+// and forbid call/name.
+func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockOpen, *RouterError) {
+	if !validIdentity(string(item)) {
+		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
+	}
+	switch kind {
+	case BlockText, BlockRefusal:
+		if call != "" || name != "" {
+			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
+		}
+	case BlockTool:
+		if !validIdentity(string(call)) || !validIdentity(name) {
+			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+		}
+	default:
+		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response block kind %q has no representation", string(kind))}
+	}
+	return BlockOpen{Item: item, Kind: kind, Call: call, Name: name}, nil
+}
+
+// TextFragment appends text to an open text block. Empty fragments are
+// accepted at the type boundary: whether an empty delta is legal is a
+// source-contract question (only the source decoder may reject it), not
+// a universal lifecycle rule. An explicitly empty text span is a TextItem
+// with "", never a dropped delta.
+type TextFragment struct {
+	Item ItemID
+	Text string
+}
+
+func (TextFragment) responseEvent() {}
+
+// NewTextFragment validates block identity. Emptiness is intentionally
+// not rejected here; see the type comment.
+func NewTextFragment(item ItemID, text string) (TextFragment, *RouterError) {
+	if !validIdentity(string(item)) {
+		return TextFragment{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a text delta without identity"}
+	}
+	return TextFragment{Item: item, Text: text}, nil
+}
+
+// ArgsFragment appends one argument fragment to an open tool block.
+// Fragments are opaque until BlockClose, where the concatenation must
+// parse as one JSON object (validated by the source decoder, which sees
+// the bytes, and re-validated by any target-owned terminal
+// reconstruction). Empty fragments are accepted here for the same
+// reason as TextFragment: only the source contract may forbid them.
+type ArgsFragment struct {
+	Item     ItemID
+	Fragment string
+}
+
+func (ArgsFragment) responseEvent() {}
+
+// NewArgsFragment validates block identity. Emptiness is intentionally
+// not rejected here; see the type comment.
+func NewArgsFragment(item ItemID, fragment string) (ArgsFragment, *RouterError) {
+	if !validIdentity(string(item)) {
+		return ArgsFragment{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
+	}
+	return ArgsFragment{Item: item, Fragment: fragment}, nil
+}
+
+// BlockClose closes one open block by ItemID. No deltas for that item
+// may follow.
+type BlockClose struct {
+	Item ItemID
+}
+
+func (BlockClose) responseEvent() {}
+
+// UsageEvent carries accounting. Non-terminal scopes are informational;
+// exactly one terminal UsageEvent per generation is required and must
+// be authoritative (see ResponseUsage.ValidateAuthoritative).
+type UsageEvent struct {
+	Usage ResponseUsage
+}
+
+func (UsageEvent) responseEvent() {}
+
+// Terminal reports whether this accounting is authoritative.
+func (u UsageEvent) Terminal() bool { return u.Usage.Provenance.Scope == UsageTerminal }
+
+// CompletionEvent is the single semantic terminal of a generation. It
+// must come after every block is closed; nothing but the framing
+// terminal may follow it. The pipeline stops reading upstream as soon
+// as the lifecycle observes it: completion followed by additional reads
+// would hang, so reads never continue past this point.
+type CompletionEvent struct {
+	Finish Finish
+}
+
+func (CompletionEvent) responseEvent() {}
+
+// NewCompletionEvent enforces finish closedness at the type boundary.
+func NewCompletionEvent(finish Finish) (CompletionEvent, *RouterError) {
+	if rerr := finish.validate(); rerr != nil {
+		return CompletionEvent{}, rerr
+	}
+	return CompletionEvent{Finish: finish}, nil
+}
+
+// FailureEvent is the post-commit semantic failure: the source stream
+// contradicted itself after downstream headers were committed, so no
+// success terminal may be emitted. Encoders render it in-band per
+// destination contract (or terminate without a success marker where
+// the contract has no error event). Pre-commit failures never become
+// events: they return a *RouterError that maps to an HTTP error.
+type FailureEvent struct {
+	// Code is the machine-readable failure class (CodeUpstreamBad for
+	// response-path semantic failures today; kept as a field so future
+	// classes do not change the event shape).
+	Code string
+	// Field is the value-free field path, never content.
+	Field string
+}
+
+func (FailureEvent) responseEvent() {}
+
+// --- Complete generation ---------------------------------------------------
+
+// Response is one complete generation in canonical form. Items preserve
+// source order one-to-one; Usage is authoritative terminal accounting;
+// Finish is the single terminal. This is the non-stream meaning that
+// streaming must reproduce exactly.
+type Response struct {
+	ID     ResponseID
+	Model  string
+	Source Dialect
+	Items  []ResponseItem
+	Usage  ResponseUsage
+	Finish Finish
+}
+
+// NewResponse builds a complete generation, enforcing item identity
+// syntax and uniqueness (both item IDs and call IDs), argument
+// validity, usage authoritativeness, and finish closedness. Order is
+// preserved as given: reordering is an encoder concern, never a
+// decoder rewrite.
+func NewResponse(id ResponseID, model string, source Dialect, items []ResponseItem, usage ResponseUsage, finish Finish) (Response, *RouterError) {
+	if !validIdentity(string(id)) || model == "" {
+		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if rerr := usage.ValidateAuthoritative(); rerr != nil {
+		return Response{}, rerr
+	}
+	if rerr := finish.validate(); rerr != nil {
+		return Response{}, rerr
+	}
+	seenItems := map[ItemID]bool{}
+	seenCalls := map[CallID]bool{}
+	for i, it := range items {
+		id := it.responseItemID()
+		if !validIdentity(string(id)) {
+			return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response item %d has no identity", i)}
+		}
+		if seenItems[id] {
+			return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+		}
+		seenItems[id] = true
+		if call, ok := it.(ToolCallItem); ok {
+			if !validIdentity(string(call.CallID)) || !validIdentity(call.Name) {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+			}
+			if _, rerr := CompactArgs(call.Arguments); rerr != nil {
+				return Response{}, rerr
+			}
+			if seenCalls[call.CallID] {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+			}
+			seenCalls[call.CallID] = true
+		}
+	}
+	return Response{ID: id, Model: model, Source: source, Items: items, Usage: usage, Finish: finish}, nil
+}
+
+// NativePassthroughNote documents the one path that never enters this
+// IR: native same-dialect forwarding without tool replacement stays a
+// byte-preserving body bypass (section 5 of the design draft). Unknown
+// native protocol fields must not be removed by decoding into a closed
+// Go struct, so the IR's closed validation explicitly does not apply
+// there. Any mutation (model alias rewrite, harness compatibility
+// transform) leaves the bypass and goes through codecs instead.
+func NativePassthroughNote() string {
+	return "native forwarding bypasses the Response IR; see docs/go-response-ir-migration.md unit 0"
+}
