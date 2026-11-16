@@ -417,8 +417,8 @@ func c2gemUsage(raw json.RawMessage) (map[string]any, *RouterError) {
 			if isNull(v) {
 				continue
 			}
-			// Any present detail is a billed or unmapped bucket: only the
-			// cached share has a Gemini counterpart.
+			// Zero known buckets add no accounting. Nonzero unmapped
+			// buckets fail rather than silently understating usage.
 			n, rerr := responseInt(v)
 			if rerr != nil {
 				return nil, bad
@@ -427,7 +427,9 @@ func c2gemUsage(raw json.RawMessage) (map[string]any, *RouterError) {
 				cached = n
 				continue
 			}
-			return nil, unrepresentable("response.usage.prompt_tokens_details." + k)
+			if n != 0 {
+				return nil, unrepresentable("response.usage.prompt_tokens_details." + k)
+			}
 		}
 	}
 	if rawDet, ok := obj["completion_tokens_details"]; ok && !isNull(rawDet) {
@@ -451,7 +453,9 @@ func c2gemUsage(raw json.RawMessage) (map[string]any, *RouterError) {
 				thoughts = n
 				continue
 			}
-			return nil, unrepresentable("response.usage.completion_tokens_details." + k)
+			if n != 0 {
+				return nil, unrepresentable("response.usage.completion_tokens_details." + k)
+			}
 		}
 	}
 	if cached < 0 || cached > prompt {
