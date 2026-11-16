@@ -311,3 +311,114 @@ func TestAnthropicDecodeToolStrictLoss(t *testing.T) {
 	decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],
 		"tools":[{"name":"a","input_schema":{"type":"object"},"strict":"yes"}]}`, 400)
 }
+
+func TestAnthropicEncodeChatWire(t *testing.T) {
+	g, _ := mustDecodeAnthropic(t, `{"model":"public","max_tokens":64,
+		"system":[{"type":"text","text":"Be helpful."}],
+		"messages":[
+			{"role":"user","content":"What time?"},
+			{"role":"assistant","content":[
+				{"type":"text","text":"Checking."},
+				{"type":"tool_use","id":"call_1","name":"get_time","input":{"tz":"UTC"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"noon"}]}],
+		"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["END"],"stream":true,
+		"tools":[{"name":"get_time","description":"clock",
+			"input_schema":{"type":"object","properties":{"tz":{"type":"string"}}}}],
+		"tool_choice":{"type":"tool","name":"get_time","disable_parallel_tool_use":true}}`)
+	out, rerr := EncodeChatRequest(g, "upstream-model")
+	if rerr != nil {
+		t.Fatalf("encode failed: %v", rerr)
+	}
+	var body struct {
+		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
+		Messages []struct {
+			Role      string `json:"role"`
+			Content   any    `json:"content"`
+			ToolCalls []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+			ToolCallID string `json:"tool_call_id"`
+		} `json:"messages"`
+		MaxTokens   *int     `json:"max_tokens"`
+		Temperature *float64 `json:"temperature"`
+		TopP        *float64 `json:"top_p"`
+		Stop        []string `json:"stop"`
+		Tools       []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name       string          `json:"name"`
+				Parameters json.RawMessage `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+		ToolChoice        map[string]any `json:"tool_choice"`
+		ParallelToolCalls *bool          `json:"parallel_tool_calls"`
+		StreamOptions     map[string]any `json:"stream_options"`
+		ExtraBody         map[string]any `json:"extra_body"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Model != "upstream-model" {
+		t.Fatalf("model not replaced: %v", body.Model)
+	}
+	if !body.Stream || body.StreamOptions["include_usage"] != true {
+		t.Fatalf("streaming must request upstream usage: %+v", body.StreamOptions)
+	}
+	if len(body.Messages) != 4 {
+		t.Fatalf("messages wrong: %s", out)
+	}
+	if body.Messages[0].Role != "system" {
+		t.Fatalf("system first: %s", out)
+	}
+	if body.Messages[2].Role != "assistant" || len(body.Messages[2].ToolCalls) != 1 {
+		t.Fatalf("assistant calls wrong: %s", out)
+	}
+	tc := body.Messages[2].ToolCalls[0]
+	if tc.ID != "call_1" || tc.Type != "function" || tc.Function.Name != "get_time" {
+		t.Fatalf("call identity lost: %+v", tc)
+	}
+	var args map[string]string
+	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil || args["tz"] != "UTC" {
+		t.Fatalf("args wrong: %q", tc.Function.Arguments)
+	}
+	if body.Messages[3].Role != "tool" || body.Messages[3].ToolCallID != "call_1" {
+		t.Fatalf("tool result wrong: %s", out)
+	}
+	if body.ToolChoice["type"] != "function" || body.ToolChoice["function"].(map[string]any)["name"] != "get_time" {
+		t.Fatalf("choice wrong: %v", body.ToolChoice)
+	}
+	if body.ParallelToolCalls == nil || *body.ParallelToolCalls {
+		t.Fatalf("parallel mapping wrong: %v", body.ParallelToolCalls)
+	}
+	if body.ExtraBody["top_k"] != float64(3) {
+		t.Fatalf("top_k wrong: %v", body.ExtraBody)
+	}
+	if body.MaxTokens == nil || *body.MaxTokens != 64 {
+		t.Fatalf("max_tokens wrong: %s", out)
+	}
+}
+
+func TestAnthropicEncodeNonStreamOmitsUsage(t *testing.T) {
+	g, _ := mustDecodeAnthropic(t, `{"model":"m","max_tokens":8,
+		"messages":[{"role":"user","content":"hi"}]}`)
+	out, rerr := EncodeChatRequest(g, "up")
+	if rerr != nil {
+		t.Fatalf("encode: %v", rerr)
+	}
+	if strings.Contains(string(out), "stream_options") {
+		t.Fatalf("non-streaming must not request usage: %s", out)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["tools"]; ok {
+		t.Fatalf("no tools must mean no tools key: %s", out)
+	}
+}
