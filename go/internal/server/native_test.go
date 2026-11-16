@@ -261,13 +261,11 @@ func TestResponsesByteIdenticalWhenAliasMatches(t *testing.T) {
 }
 
 func TestResponsesCrossDialectRefusedBeforeUpstream(t *testing.T) {
-	cfg := nativeCfg(t)
-	// Use claude-haiku (anthropic) under the Responses ingress: Responses
-	// -> Chat is bridged, but Responses -> Anthropic has no codec and must
-	// refuse before upstream I/O.
-	h := newNativeHarness(t, cfg)
+	h := newNativeHarness(t, nativeCfg(t))
+	// Responses -> Chat and Responses -> Anthropic are now bridged; gemini
+	// remains without a codec and must be refused before any upstream I/O.
 	status, _, data := postNative(t, h.router.URL+"/v1/responses",
-		`{"model":"claude-haiku","input":"Hi"}`, nil)
+		`{"model":"gem-flash","input":"Hi"}`, nil)
 	if status != 400 {
 		t.Fatalf("cross-dialect must be 400, got %d body %s", status, data)
 	}

@@ -15,8 +15,10 @@ import (
 // handleResponses serves POST /v1/responses (and the /responses alias) by
 // natively forwarding to an openai-responses upstream. Stateful generation
 // fields (previous_response_id, conversation, background, store, ...) pass
-// through untouched: the router keeps no conversation store. Cross-dialect
-// routes without a codec are refused before upstream I/O.
+// through untouched: the router keeps no conversation store. Responses->Chat
+// and Responses->Anthropic routes translate via serveResponsesTranslated and
+// serveResponsesToAnthropic; cross-dialect routes without a codec are refused
+// before upstream I/O.
 func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	status := 0
@@ -39,6 +41,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == "responses_to_chat" {
 		status = s.serveResponsesTranslated(w, r, p.provider, p.model, p.body)
+		return
+	}
+	if mode == "responses_to_anthropic" {
+		status = s.serveResponsesToAnthropic(w, r, p.provider, p.model, p.body)
 		return
 	}
 	if mode != "native" {
