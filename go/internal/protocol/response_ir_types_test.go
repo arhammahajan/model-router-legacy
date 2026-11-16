@@ -240,3 +240,17 @@ func TestResponseIRNewResponse(t *testing.T) {
 		t.Error("unknown finish accepted")
 	}
 }
+
+func TestResponseIRAbsentModelOrigin(t *testing.T) {
+	usage, err := NewTerminalUsage(DialectGemini, 1, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := NewResponse("router-id", "", DialectGemini, nil, usage, mustFinish(t, FinishStop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ModelOrigin != IdentityRouterMinted {
+		t.Fatalf("absent model origin = %q, want router", resp.ModelOrigin)
+	}
+}

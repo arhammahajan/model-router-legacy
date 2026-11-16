@@ -555,7 +555,8 @@ type Response struct {
 // encoder concern, never a decoder rewrite.
 //
 // Identity provenance defaults to provider: IDOrigin and ModelOrigin
-// are set to IdentityProvider. The Gemini source decoder overrides
+// are set to IdentityProvider when supplied; an absent Gemini model has
+// IdentityRouterMinted origin. The Gemini source decoder overrides
 // them (plus RouterMintedCalls) when the provider omits responseId,
 // modelVersion, or functionCall.id. Empty Model is accepted only for
 // the Gemini source (absent modelVersion expresses absence as "" with
@@ -568,10 +569,9 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 	if model == "" && source != DialectGemini {
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
+	modelOrigin := IdentityProvider
 	if model == "" {
-		// Gemini absent-model path below resets the origin to router;
-		// direct hand-built Gemini literals with "" keep the provider
-		// default here and must set the origin explicitly.
+		modelOrigin = IdentityRouterMinted
 	}
 	if rerr := usage.ValidateAuthoritative(); rerr != nil {
 		return Response{}, rerr
@@ -605,5 +605,5 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 		}
 	}
 	return Response{ID: id, Model: model, Source: source, Items: items, Usage: usage, Finish: finish,
-		IDOrigin: IdentityProvider, ModelOrigin: IdentityProvider}, nil
+		IDOrigin: IdentityProvider, ModelOrigin: modelOrigin}, nil
 }
