@@ -60,7 +60,7 @@ Architecture correction (priority before further feature expansion):
   incomplete IDs/names now have a separate bounded retention budget.
 - [x] Stage shared Anthropic source decoder and reusable Chat target encoder.
   Preserve omitted Anthropic model metadata; root enforces the message_delta
-  content-phase boundary. These codecs have no runtime callers yet.
+  content-phase boundary. Runtime callers migrated in the following cutover.
 - [x] Integrate staged Responses source boundary/lineage corrections: validate
   created cores, done payloads, raw terminal item IDs/positions, canonical empty
   args, pending IDs, and unchanged per-item terminal status.
@@ -71,11 +71,13 @@ Architecture correction (priority before further feature expansion):
   remains pending, including explicit provider-versus-router identity origins.
 - [x] Flush the validated shared Chat encoder start immediately; the main race
   suite and the held Anthropic cutover's upstream-close/flush regression pass.
-- [ ] Anthropic-source runtime cutover is implemented in its worktree but held
-  for shared Gemini encoder corrections: emit completed tools promptly and
-  preserve block order. Existing delivery/order assertions remain required.
-  Responses cutover can follow the shared encoder corrections; Gemini source
-  migration remains pending.
+- [x] Anthropic-source runtime streams use shared framing, source decoder,
+  pipeline, and target encoders; replaced pair-owned stream state is deleted.
+  Gemini tools release promptly at block close with mixed-block order barriers;
+  closed empty text blocks cannot delay calls. Existing delivery/order assertions
+  pass, along with the full race suite and 234 conformance cases.
+- [ ] Cut over Responses-source runtime streams (delegated). Gemini source
+  implementation is delegated separately; runtime cutover follows its review.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

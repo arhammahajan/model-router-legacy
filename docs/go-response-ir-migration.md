@@ -591,3 +591,27 @@ response.created traces omit model and report it later. That refinement is
 delegated; no fixtures may invent a value to satisfy the IR. Anthropic runtime
 cutover is delegated separately. No additional source-row runtime migration is
 claimed at this staging checkpoint.
+
+## Anthropic streaming row runtime accepted
+
+Anthropic-upstream streams now select NewAnthropicStreamDecoder and the shared
+Chat, Responses, or Gemini event encoder through TranslateStream. Pair-owned
+Anthropic stream parsing/state and the duplicate terminal handlers are deleted.
+The shared Chat target flushes the validated start role immediately, preserving
+flush-failure cancellation even when the provider stalls before content.
+
+The cutover was held until the shared Gemini encoder preserved early tool
+delivery and mixed-block order. Tools now release at block close in logical
+source-index order; lower unfinished blocks hold calls and prevent crossing text.
+Closed empty text blocks resolve their barrier without emitting content. Typed
+source indices now cover all block kinds, without deriving indices from IDs.
+Gated-reader regressions prove delivery before reading the terminal, exactly-once
+calls, and both SSE and array framing. Existing Anthropic delivery/order tests
+remain intact. Prompt-return testing explicitly proves trailing bytes are unread.
+
+Late Responses model reporting is also integrated as ResponseModelEvent: all four
+target encoders update source metadata without writing another frame. Missing
+created-model metadata remains absent until reported; complete wire validation
+still requires the authoritative model. Responses and Gemini source runtime
+stream migrations remain outstanding. This is two migrated streaming source
+rows, not architectural completion.
