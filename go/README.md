@@ -1,14 +1,14 @@
-# model-router-go (milestones 1–2 complete, milestone 3 partial: native slice + eight bridges)
+# model-router-go (milestones 1–2 complete, milestone 3 partial: native slice + ten bridges)
 
 A separate Go executable alongside the pinned Python router. It implements
 **four native same-protocol paths** (OpenAI Chat, OpenAI Responses,
 Anthropic Messages, Gemini `generateContent`/`streamGenerateContent`, plus
-Anthropic `count_tokens` passthrough) and **eight cross-dialect bridges**:
-Chat↔Anthropic, Chat↔Responses, Anthropic↔Responses and Chat↔Gemini, each
-in both directions over HTTP. The remaining four pairs
-(Responses↔Gemini and Anthropic↔Gemini, both directions) return
-`unsupported_route` before any upstream I/O. Milestone 3 is not complete
-and Python remains the production baseline.
+Anthropic `count_tokens` passthrough) and **ten cross-dialect bridges**:
+Chat↔Anthropic, Chat↔Responses, Chat↔Gemini, Anthropic↔Responses and
+Responses↔Gemini, each in both directions over HTTP. The remaining pair
+(Anthropic↔Gemini, both directions) returns `unsupported_route` before any
+upstream I/O. Milestone 3 is not complete and Python remains the production
+baseline.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else
@@ -82,9 +82,19 @@ Ingress dispatch on the resolved route:
 - Gemini ingress + `openai-chat` route → **translated** (typed IR,
   Chat-destination loss plan, strict/lossy policy; commitment-aware SSE or
   incremental JSON-array downstream following the requested `alt`).
+- Responses ingress + `gemini` route → **translated** (typed IR,
+  Gemini-destination loss plan, strict/lossy policy; URL-owned
+  `generateContent` / `streamGenerateContent?alt=sse`; upstream Content-Type
+  selects the SSE vs JSON-array decoder; Responses `store:false` enforced,
+  stateful references refused pre-I/O).
+- Gemini ingress + `openai-responses` route → **translated** (typed IR,
+  Responses-destination loss plan, strict/lossy policy; model/method from the
+  URL, downstream framing follows the requested `alt`: `alt=sse` → SSE,
+  otherwise incremental JSON array).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
-  ingress envelope **before any upstream I/O** (remaining: Responses↔Gemini
-  and Anthropic↔Gemini in both directions).
+  ingress envelope **before any upstream I/O** (remaining: Anthropic↔Gemini
+  in both directions; pure Anthropic↔Gemini codecs are in progress in
+  parallel worktrees, not integrated or routed here).
 
 ## Supported configuration subset
 
@@ -329,6 +339,80 @@ sanitized ingress-native 502). The JSON downstream body stays within the
 existing bounds too (MaxFrameBytes per frame/element, 1 MiB per argument
 field, 8 MiB aggregate, 1024 calls). No goroutines, no dry-run encode.
 
+## Translation scope (Responses ↔ Gemini)
+
+Typed IR only (`internal/protocol`); same no-`map[string]any` rule. JSON
+translators are `TranslateResponsesJSONToGemini` (Responses ingress →
+Gemini upstream) and `TranslateGeminiJSONToResponses` (Gemini ingress →
+Responses upstream). Covered: ordered text messages, ordinary function
+tools (definitions, `none`/`auto`/`required`/named choice, parallel-call
+identity in history and streamed output), `temperature`, `top_p`,
+`max_output_tokens`/`maxOutputTokens`, `stream`. Destination loss plans are
+enforced against the provider compatibility only (the client cannot select
+lossy); strict refuses any planned loss pre-I/O with 400, before any
+upstream request.
+
+Request rules: Responses `store:false` is forced on the Gemini wire
+(explicit `store:true` is a diagnosed loss); Responses stateful references
+(`previous_response_id`, `conversation`, `prompt`, `background:true`) are
+refused pre-I/O — no conversation store. Gemini source `stopSequences`
+shape is validated (array of non-empty strings, malformed 400 in both
+modes), then diagnosed as a dropped loss for the Responses destination,
+which has no stop-sequence contract. Gemini model/method ride the upstream
+URL only (`generateContent`, or `streamGenerateContent` with `?alt=sse`);
+the wire body never carries `model`/`stream`. Gemini upstream Content-Type
+selects the framed decoder (`text/event-stream` vs `application/json`
+array, never body sniffing); anything else is a pre-commit 502. Gemini
+downstream framing follows the requested `alt` (`?alt=sse` → SSE data-only
+frames; missing/`alt=json` → incremental JSON array).
+
+History: a Gemini `FunctionResponse.response` object maps to a Responses
+`function_call_output` whose `output` keeps the entire object serialized
+as a compact JSON string (never unwrapping an `output` member, never
+parsing a JSON-looking inner string). The reverse keeps a Responses output
+string verbatim in `response.output`. IDs are opaque bounded strings,
+preserved exactly; missing ids mint router-local compat ids
+(`g2r-call-N` scope; stream path skips seen ids and fails closed on a late
+supplied-id collision); present invalid members are rejected, including a
+minimal legacy `created_at` allowance. Ordered parts: Gemini→Responses
+emits `text → call → text` in response-part order in JSON and streams;
+Responses→Gemini holds pending complete calls until all lower output items
+close and emits in logical `output_index` order — higher text crossing an
+unfinished lower item is refused before the order changes (no whole-
+generation buffer); duplicate terminal text is fixed. Stream terminals
+check `id`/`status`/`kind`/`args`/hash consistency.
+
+Reasoning/cache: nonzero Gemini `thoughtsTokenCount`/`toolUsePromptTokenCount`
+has no Responses representation and fails closed (502) in both modes.
+Responses `reasoning_tokens` scalar maps to Gemini `thoughtsTokenCount`;
+cached `cached_tokens` maps to `cachedContentTokenCount` inside the prompt
+total (never double-counted); totals are exact (`total == input+output`).
+Responses OUTPUT `reasoning` items remain unmapped and are refused. The
+top-level Responses `reasoning` request echo is validated by the shared
+helper for Chat/Anthropic/Gemini destinations (enum `summary` /
+`generate_summary` / `context` / `effort`, plus string `mode` per the
+Responses create reference); it never executes reasoning or claims
+chain-of-thought controls.
+
+Streaming commitment mirrors the other bridges with dialect-native
+failures: lazy commit, sticky flush failure (close upstream, cancel,
+reclaim slot, no goroutines), deadline 504 vs invalid/truncated 502
+pre-commit. Post-commit Responses downstream emits exactly one framed
+`response.failed` (translator-owned where reviewed; boundary emits once
+when missing, reusing the committed id and next sequence; never a
+fabricated `completed` or duplicate codec error). Post-commit Gemini SSE
+emits one sanitized `data: {error}` frame (no `[DONE]`, no invented STOP or
+usage); the Gemini JSON array ends without the closing `]` (no repair).
+A valid terminal returns promptly without EOF; a Gemini array requires its
+closing `]` (trailing comma rejected). Only a framed `event:` line counts
+as an event. Translated JSON in both directions is bounded by
+`max_body_bytes` after translation; Responses downstream reuses the
+validated typed tools/tool_choice echo after enrichment within bounds.
+
+Unfinished review item: Gemini-source `stopSequences` length cap (>5) is a
+known TODO owned by the parallel Gemini→Anthropic worker, not enforced in
+this tree — do not treat >5 Gemini-source sequences as rejected here.
+
 ## Transport and security posture
 
 - Client auth: `Authorization: Bearer`, `x-api-key`, `api-key`,
@@ -455,10 +539,10 @@ field, 8 MiB aggregate, 1024 calls). No goroutines, no dry-run encode.
 
 ## Not implemented (later milestones)
 
-Native four paths plus the eight-bridge Chat↔Anthropic / Chat↔Responses /
-Anthropic↔Responses / Chat↔Gemini matrix are done; count_tokens passthrough and
-raw-listener admission are implemented. Remaining: 4 cross-dialect pairs
-(Responses↔Gemini and Anthropic↔Gemini in both directions), then
+Native four paths plus the ten-bridge Chat↔Anthropic / Chat↔Responses /
+Anthropic↔Responses / Chat↔Gemini / Responses↔Gemini matrix are done;
+count_tokens passthrough and raw-listener admission are implemented.
+Remaining: 1 cross-dialect pair (Anthropic↔Gemini in both directions), then
 milestones 4–6 (operational parity, tool expansion, cutover). Milestone 3 is
 not complete and Python remains the production baseline: the Gemini bridges
 cover ordinary JSON-schema function tools only (no media/reasoning variants,
@@ -484,17 +568,19 @@ go build -o /tmp/model-router-go ./cmd/model-router
 go vet ./... && gofmt -l internal cmd                    # must be empty
 go test -count=1 ./...                                   # unit + fake-upstream
 go test -race -count=1 ./...                             # concurrency checks
-python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 117 cases
+python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 143 cases
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-Current verification: 117/117 Go conformance cases, 78 runner unit tests,
+Current verification: 143/143 Go conformance cases, 78 runner unit tests,
 fresh Go race tests, build, vet and formatting checks pass. Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
-arrays are supported; scalar reasoning-token accounting is supported for
-Responses→Chat, while Responses→Anthropic refuses nonzero reasoning usage.
+arrays are supported; scalar reasoning-token accounting maps Responses
+`reasoning_tokens` to Gemini `thoughtsTokenCount` (reverse nonzero thought /
+tool-use refuses), Responses→Chat carries the scalar, while
+Responses→Anthropic refuses nonzero reasoning usage.
 Translated stateful requests retain `unsupported_responses_state`.
 Tool-result content is checked for exact preservation across the reviewed bridges.
 

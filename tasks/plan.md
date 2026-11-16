@@ -75,17 +75,17 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 
 ## Next ordered roadmap (not claimed done)
 
-Milestone 3 is NOT complete: 4/4 natives + eight bridges (Chat↔Anthropic,
-Chat↔Responses, Anthropic↔Responses, Chat↔Gemini, both directions) are
-routed; the remaining **4 cross-dialect translation pairs**
-(Responses↔Gemini, Anthropic↔Gemini in both directions) each need one
-decoder/encoder/loss-plan plus stream event codecs. Each item below ships
-with wire/runtime tests and new `go/conformance/cases/*.json` cases; the
-acceptance block above must stay green (runner is source of count). No live
-calls. Current integrated acceptance: 117/117 Go external cases, 78 runner
-unit tests, full fresh Go race suite, build, vet and formatting checks pass.
-Pure Gemini↔Responses codecs running in parallel worktrees are NOT
-integrated or routed here and are not marked done.
+Milestone 3 is NOT complete: 4/4 natives + ten bridges (Chat↔Anthropic,
+Chat↔Responses, Anthropic↔Responses, Chat↔Gemini, Responses↔Gemini, both
+directions) are routed; the remaining **2 cross-dialect directions**
+(Anthropic↔Gemini in both directions) each need one decoder/encoder/
+loss-plan plus stream event codecs. Each item below ships with wire/runtime
+tests and new `go/conformance/cases/*.json` cases; the acceptance block
+above must stay green (runner is source of count). No live calls. Current
+integrated acceptance: 143/143 Go external cases, 78 runner unit tests,
+full fresh Go race suite, build, vet and formatting checks pass. Pure
+Anthropic↔Gemini codecs running in parallel worktrees are NOT integrated
+or routed here and are not marked done.
 
 10. **Responses→Chat** — done (server `responses_to_chat` disposition:
     decode via `DecodeResponsesRequest`, policy via provider compatibility
@@ -99,7 +99,14 @@ integrated or routed here and are not marked done.
     JSON via `TranslateAnthropicJSONToResponses`; commitment-aware SSE with
     the shared Responses lazy committer, validated tools/tool_choice echo,
     typed pre-commit 502/504, post-commit single `response.failed`). [done]
-12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
+12. **Responses→Gemini** — done (server `responses_to_gemini` disposition:
+    decode via `DecodeResponsesForGemini`, policy via provider compatibility
+    only, encode once via `EncodeGeminiRequest`; URL-owned
+    `generateContent` / `streamGenerateContent?alt=sse`; JSON via
+    `TranslateResponsesJSONToGemini`; upstream Content-Type selects the SSE
+    vs array decoder; lazy Responses committer, typed pre-commit 502/504,
+    post-commit single `response.failed`; post-translation JSON bound to
+    `max_body_bytes`). [done]
 13. **Chat→Responses** — done (server `chat_to_responses` disposition:
     decode via `DecodeChatForResponses`, encode once via
     `EncodeResponsesRequest` with forced `store:false` + explicit
@@ -154,7 +161,15 @@ integrated or routed here and are not marked done.
     pre-commit 502/504 in the `google.rpc.Status` shape, post-commit SSE one
     sanitized `data: {error}` frame, array truncation without `]`; translated
     JSON bodies bounded by `max_body_bytes` after translation). [done]
-19. **Gemini→Responses**.
+19. **Gemini→Responses** — done (server `gemini_to_responses` disposition,
+    branched before native forwarding in `handleGemini`: decode via
+    `DecodeGeminiForResponses` with the URL-owned public model and
+    method-derived stream mode, policy via provider compatibility only,
+    encode once via `EncodeResponsesRequest` with forced `store:false`;
+    JSON via `TranslateGeminiJSONToResponses`; commitment-aware streams via
+    SSE or incremental-JSON-array translators following the requested `alt`;
+    typed pre-commit 502/504, post-commit single `response.failed`; translated
+    JSON bounded by `max_body_bytes` after translation). [done]
 20. **Gemini→Anthropic**.
     Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named
     conformance cases `chat_to_responses_*`, `responses_to_*`, `anthropic_to_*`, `gemini_to_*`

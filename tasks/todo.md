@@ -42,11 +42,11 @@ Milestone-3 native slice (this worktree):
 - [x] Native Gemini ingress (model+method URL routing/escaping, alt=sse allowlist + key auth-only, body model/stream rejection, 404/501 methods, JSON-array + SSE opaque streams)
 - [x] count_tokens passthrough (Anthropic-only: explicit `true` or exact first-party automatic supported, explicit `false` disables, undeclared non-first-party 400; no generation slot, 64KiB input_tokens validation, no estimate)
 - [x] Shared dispatch routes Chat↔Anthropic, Chat↔Responses,
-  Anthropic↔Responses and Chat↔Gemini (eight bridges via
+  Anthropic↔Responses, Chat↔Gemini and Responses↔Gemini (ten bridges via
   `dispatchNativeOrTranslated`, reusing the shared downstream committers,
   echo and error helpers with no duplicated committer types)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
-- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count; 117/117 pass)
+- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count; 143/143 pass)
 - [x] Raw listener admission integrated: HTTP/1 socket scope,
   distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
   synchronous minimal 503 with 500ms bounded write documented as limitation
@@ -63,7 +63,7 @@ Milestone-3 native slice (this worktree):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + conformance green (runner is source of count).
-- [x] Chat↔Gemini integration verified: 117/117 Go conformance cases, 78
+- [x] Chat↔Gemini integration verified: 143/143 Go conformance cases, 78
   runner unit tests, fresh Go race tests, build, vet and formatting pass.
   Grounded semantics (see `go/README.md`): supplied opaque call ids
   preserved exactly (empty/oversize 400 in both modes; only missing ids mint
@@ -71,8 +71,8 @@ Milestone-3 native slice (this worktree):
   collision fail-closed; no provider-private signatures invented);
   `FunctionResponse.response` required object with exact string
   `response.output`; narrow `FunctionResponsePart` media union with closed
-  enum/string-vs-Part metadata rules (malformed 400 both modes); stop ≤ 5
-  with explicit-`true` strict diagnosed as loss; nonzero upstream
+  enum/string-vs-Part metadata rules (malformed 400 both modes); Chat-source stop ≤ 5
+  with explicit-`true` strict diagnosed as loss (Gemini-source length cap untouched, see open item); nonzero upstream
   thought/tool-use accounting refused while Chat scalar `reasoning_tokens`
   maps forward to `thoughtsTokenCount`; every terminal carries its own
   usage (SSE returns at finish, array requires `]` without waiting for EOF, Chat downstream
@@ -81,14 +81,15 @@ Milestone-3 native slice (this worktree):
   frame/argument/aggregate caps; genuine model-malformed args → 200 +
   `MALFORMED_FUNCTION_CALL`, envelope/bound/truncation failures → 502/abort;
   translated responses carry the public model name.
-- [ ] Milestone-3 remaining 4 Gemini cross pairs (Responses↔Gemini,
-  Anthropic↔Gemini in both directions), then milestones 4–6 per plan.md
-  roadmap (native four paths + eight-bridge Chat↔Anthropic /
-  Chat↔Responses / Anthropic↔Responses / Chat↔Gemini matrix done;
+- [ ] Milestone-3 remaining 2 Gemini cross directions (Anthropic↔Gemini
+  in both directions), then milestones 4–6 per plan.md
+  roadmap (native four paths + ten-bridge Chat↔Anthropic /
+  Chat↔Responses / Anthropic↔Responses / Chat↔Gemini /
+  Responses↔Gemini matrix done;
   count_tokens + raw admission implemented).
 
-Four native paths and eight cross-dialect directions are implemented.
-Four Gemini cross-dialect directions (Gemini↔Responses, Gemini↔Anthropic),
+Four native paths and ten cross-dialect directions are implemented.
+Two Gemini cross-dialect directions (Anthropic↔Gemini),
 operational parity, expanded tools and cutover remain unfinished; see
 plan.md. Milestone 3 is not complete and Python remains the production
 baseline: ordinary function tools only, no media/reasoning variants,
@@ -115,3 +116,35 @@ call ids, no thought controls.
   504, early-invalid 502, post-commit truncation/mid-stream failure framing
   with model-text framing guards, valid-terminal prompt return, flush-failure
   cancel with slot reclaim, and no duplicate failure frames.
+
+- [x] Responses↔Gemini integration verified: full Go conformance suite
+  (143/143), runner unit tests (78), fresh race tests, build, vet and
+  formatting pass. Request loss plan pre-I/O via provider compatibility
+  only; `store:false` forced upstream, stateful refs refused. Gemini URL
+  owns model/method (`generateContent` / `streamGenerateContent?alt=sse`);
+  upstream Content-Type selects SSE vs array decoding; downstream follows
+  requested `alt` (SSE data-only vs incremental JSON array, public alias
+  preserved). JSON both ways bounded by `max_body_bytes` post-translation;
+  Responses downstream reuses validated typed tools/choice echo within
+  bounds. Deadlines 504 early / 502 lazy-commit with sticky flush failure
+  (close/cancel/slot reclaim). Post-commit: one framed `response.failed`
+  (stable id + next seq), Gemini SSE one sanitized error / array unclosed,
+  no `[DONE]`/usage repair. Valid terminal returns without EOF; array
+  requires `]`. Reasoning: nonzero Gemini thought/tool-use refused;
+  Responses scalar maps to `thoughtsTokenCount`, cache inside prompt,
+  totals exact; OUTPUT reasoning items refused; shared echo helper
+  validates `summary`/`generate_summary`/`context`/`effort` + string `mode`.
+  History: Gemini `FunctionResponse.response` object → compact-JSON string
+  `output` (never unwrap/parse); reverse keeps the string in
+  `response.output`. IDs opaque bounded; stream checks terminal
+  id/status/kind/args/hash; Gemini→Responses keeps text→call→text order;
+  Responses→Gemini holds pending calls in logical `output_index` order and
+  refuses crossing text before reorder; duplicate terminal text fixed.
+  JSON translators: `TranslateResponsesJSONToGemini` (Responses ingress →
+  Gemini upstream), `TranslateGeminiJSONToResponses` (Gemini ingress →
+  Responses upstream). Codec modules stay <700 lines each after the order
+  helper extraction.
+- [ ] Unfinished review item: Gemini-source `stopSequences` length cap (>5)
+  validation is a known TODO owned by the parallel Gemini→Anthropic worker,
+  not enforced in this tree; do not claim >5 Gemini-source sequences are
+  rejected here.
