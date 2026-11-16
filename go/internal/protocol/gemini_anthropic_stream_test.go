@@ -9,15 +9,15 @@ import (
 
 // RED: Anthropic upstream SSE translated to Gemini downstream framing.
 
-func sseInput(lines ...string) string {
+func a2gemSseInput(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func startEvent() string {
+func a2gemStartEvent() string {
 	return `event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}` + "\n"
 }
 
-func translateSSE(t *testing.T, input string) string {
+func a2gemTranslateSSE(t *testing.T, input string) string {
 	t.Helper()
 	tr := &AnthropicToGeminiSSETranslator{PublicModel: "public-model", Limits: DefaultLimits()}
 	var buf bytes.Buffer
@@ -27,7 +27,7 @@ func translateSSE(t *testing.T, input string) string {
 	return buf.String()
 }
 
-func sseFrames(t *testing.T, out string) []map[string]any {
+func a2gemSseFrames(t *testing.T, out string) []map[string]any {
 	t.Helper()
 	var frames []map[string]any
 	for _, chunk := range strings.Split(out, "data: ") {
@@ -46,8 +46,8 @@ func sseFrames(t *testing.T, out string) []map[string]any {
 
 // Text streams immediately; the terminal carries finish + usage only.
 func TestAnthropicSSEToGeminiText(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 		``,
@@ -67,11 +67,11 @@ func TestAnthropicSSEToGeminiText(t *testing.T) {
 		`data: {"type":"message_stop"}`,
 		``,
 	)
-	out := translateSSE(t, in)
+	out := a2gemTranslateSSE(t, in)
 	if strings.Contains(out, "[DONE]") {
 		t.Fatalf("Gemini SSE must not use DONE: %q", out)
 	}
-	frames := sseFrames(t, out)
+	frames := a2gemSseFrames(t, out)
 	if len(frames) != 3 {
 		t.Fatalf("two text frames plus terminal required, got %d: %q", len(frames), out)
 	}
@@ -103,8 +103,8 @@ func TestAnthropicSSEToGeminiText(t *testing.T) {
 
 // A tool_use emits exactly once, complete, at block stop.
 func TestAnthropicSSEToGeminiTool(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{}}}`,
 		``,
@@ -124,7 +124,7 @@ func TestAnthropicSSEToGeminiTool(t *testing.T) {
 		`data: {"type":"message_stop"}`,
 		``,
 	)
-	frames := sseFrames(t, translateSSE(t, in))
+	frames := a2gemSseFrames(t, a2gemTranslateSSE(t, in))
 	if len(frames) != 2 {
 		t.Fatalf("one tool frame plus terminal required, got %d", len(frames))
 	}
@@ -145,8 +145,8 @@ func TestAnthropicSSEToGeminiTool(t *testing.T) {
 
 // Parallel complete calls release by logical index.
 func TestAnthropicSSEToGeminiParallelOrder(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}`,
 		``,
@@ -166,7 +166,7 @@ func TestAnthropicSSEToGeminiParallelOrder(t *testing.T) {
 		`data: {"type":"message_stop"}`,
 		``,
 	)
-	frames := sseFrames(t, translateSSE(t, in))
+	frames := a2gemSseFrames(t, a2gemTranslateSSE(t, in))
 	if len(frames) != 3 {
 		t.Fatalf("two ordered tool frames plus terminal required, got %d", len(frames))
 	}
@@ -179,8 +179,8 @@ func TestAnthropicSSEToGeminiParallelOrder(t *testing.T) {
 
 // A block that arrives whole (seeded args, no deltas) is preserved.
 func TestAnthropicSSEToGeminiSeededTool(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"calc","input":{"n":9007199254740993}}}`,
 		``,
@@ -194,11 +194,11 @@ func TestAnthropicSSEToGeminiSeededTool(t *testing.T) {
 		`data: {"type":"message_stop"}`,
 		``,
 	)
-	out := translateSSE(t, in)
+	out := a2gemTranslateSSE(t, in)
 	if !strings.Contains(out, "9007199254740993") {
 		t.Fatalf("seeded args must survive raw: %q", out)
 	}
-	frames := sseFrames(t, out)
+	frames := a2gemSseFrames(t, out)
 	if len(frames) != 2 {
 		t.Fatalf("one tool frame plus terminal required, got %d: %q", len(frames), out)
 	}
@@ -206,8 +206,8 @@ func TestAnthropicSSEToGeminiSeededTool(t *testing.T) {
 
 // Later text while an earlier call is incomplete fails closed.
 func TestAnthropicSSEToGeminiReorderFails(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}`,
 		``,
@@ -231,27 +231,27 @@ func TestAnthropicSSEToGeminiStrictness(t *testing.T) {
 		{"data only frame", []string{"data: {}", ""}},
 		{"unknown event", []string{"event: bogus", `data: {"type":"bogus"}`, ""}},
 		{"thinking delta", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: content_block_start`,
 			`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
 			``,
 		}},
-		{"duplicate start", []string{startEvent(), startEvent()}},
+		{"duplicate start", []string{a2gemStartEvent(), a2gemStartEvent()}},
 		{"delta unknown block", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: content_block_delta`,
 			`data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"x"}}`,
 			``,
 		}},
-		{"truncated", []string{startEvent()}},
+		{"truncated", []string{a2gemStartEvent()}},
 		{"stop without accounting", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: message_stop`,
 			`data: {"type":"message_stop"}`,
 			``,
 		}},
 		{"refusal stop", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: message_delta`,
 			`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":1}}`,
 			``,
@@ -260,7 +260,7 @@ func TestAnthropicSSEToGeminiStrictness(t *testing.T) {
 			``,
 		}},
 		{"unfinished block at stop", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: content_block_start`,
 			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"x"}}`,
 			``,
@@ -272,7 +272,7 @@ func TestAnthropicSSEToGeminiStrictness(t *testing.T) {
 			``,
 		}},
 		{"error event", []string{
-			startEvent(),
+			a2gemStartEvent(),
 			`event: error`,
 			`data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}`,
 			``,
@@ -281,7 +281,7 @@ func TestAnthropicSSEToGeminiStrictness(t *testing.T) {
 	for _, tc := range cases {
 		tr := &AnthropicToGeminiSSETranslator{PublicModel: "p", Limits: DefaultLimits()}
 		var buf bytes.Buffer
-		if rerr := tr.Translate(strings.NewReader(sseInput(tc.lines...)), &buf, nil); rerr == nil || rerr.Status != 502 {
+		if rerr := tr.Translate(strings.NewReader(a2gemSseInput(tc.lines...)), &buf, nil); rerr == nil || rerr.Status != 502 {
 			t.Fatalf("%s must fail closed, got %v", tc.name, rerr)
 		}
 	}
@@ -290,8 +290,8 @@ func TestAnthropicSSEToGeminiStrictness(t *testing.T) {
 // The JSON-array framer writes one incremental array; failures after the
 // first frame leave it unclosed, and usage rides on the terminal object.
 func TestAnthropicJSONArrayToGemini(t *testing.T) {
-	in := sseInput(
-		startEvent(),
+	in := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}`,
 		``,
@@ -327,8 +327,8 @@ func TestAnthropicJSONArrayToGemini(t *testing.T) {
 	}
 
 	// Mid-array failure leaves the array unclosed and carries no success.
-	bad := sseInput(
-		startEvent(),
+	bad := a2gemSseInput(
+		a2gemStartEvent(),
 		`event: content_block_start`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}`,
 		``,
@@ -344,5 +344,191 @@ func TestAnthropicJSONArrayToGemini(t *testing.T) {
 	partial := strings.TrimSpace(buf2.String())
 	if !strings.HasPrefix(partial, "[") || strings.HasSuffix(partial, "]") {
 		t.Fatalf("failed array must stay unclosed: %q", partial)
+	}
+}
+
+func a2gemTranslateFails(t *testing.T, input string) (string, *RouterError) {
+	t.Helper()
+	tr := &AnthropicToGeminiSSETranslator{PublicModel: "p", Limits: DefaultLimits()}
+	var buf bytes.Buffer
+	rerr := tr.Translate(strings.NewReader(input), &buf, nil)
+	if rerr == nil {
+		t.Fatalf("expected 502, got success: %q", buf.String())
+	}
+	if rerr.Status != 502 {
+		t.Fatalf("expected 502, got %v", rerr)
+	}
+	return buf.String(), rerr
+}
+
+func TestAnthropicSSEToGeminiPingValidation(t *testing.T) {
+	base := func(extra string) string {
+		return a2gemSseInput(
+			a2gemStartEvent(),
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}`,
+			``,
+			extra,
+			`event: content_block_stop`,
+			`data: {"type":"content_block_stop","index":0}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+		)
+	}
+	// Empty keepalive and strict ping object pass.
+	for _, extra := range []string{
+		"event: ping\n" + `data: ` + "\n\n",
+		"event: ping\n" + `data: {"type":"ping"}` + "\n\n",
+	} {
+		tr := &AnthropicToGeminiSSETranslator{PublicModel: "p", Limits: DefaultLimits()}
+		var buf bytes.Buffer
+		if rerr := tr.Translate(strings.NewReader(base(extra)), &buf, nil); rerr != nil {
+			t.Fatalf("valid ping must pass: %v", rerr)
+		}
+	}
+	// Mismatched semantic payload, malformed JSON, non-object and unknown
+	// members fail closed.
+	for _, payload := range []string{
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"s"}}`,
+		`{bad`,
+		`[]`,
+		`{"type":"pong"}`,
+		`{"type":"ping","extra":1}`,
+	} {
+		out, _ := a2gemTranslateFails(t, base("event: ping\n"+`data: `+payload+"\n\n"))
+		if strings.Contains(out, `"thinking":"s"`) {
+			t.Fatalf("ping payload must not leak semantics: %q", out)
+		}
+	}
+}
+
+func TestAnthropicSSEToGeminiInterleavedTextFails(t *testing.T) {
+	in := a2gemSseInput(
+		a2gemStartEvent(),
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"B"}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"c"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	)
+	out, _ := a2gemTranslateFails(t, in)
+	if strings.Contains(out, `"text":"B"`) {
+		t.Fatalf("higher text must not emit before refusal: %q", out)
+	}
+}
+
+func TestAnthropicSSEToGeminiTextBehindPendingTool(t *testing.T) {
+	in := a2gemSseInput(
+		a2gemStartEvent(),
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"f","input":{}}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":"late"}}`,
+		``,
+	)
+	out, _ := a2gemTranslateFails(t, in)
+	if strings.Contains(out, `"text":"late"`) {
+		t.Fatalf("text behind unfinished lower blocks must not emit: %q", out)
+	}
+}
+
+func TestAnthropicSSEToGeminiLateIndexRegression(t *testing.T) {
+	in := a2gemSseInput(
+		a2gemStartEvent(),
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"B"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}}`,
+		``,
+	)
+	a2gemTranslateFails(t, in)
+}
+
+func TestAnthropicSSEToGeminiEmptyArgsAggregate(t *testing.T) {
+	in := a2gemSseInput(
+		a2gemStartEvent(),
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call1","name":"f","input":{}}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	)
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 1
+	tr := &AnthropicToGeminiSSETranslator{PublicModel: "p", Limits: lim}
+	var buf bytes.Buffer
+	if rerr := tr.Translate(strings.NewReader(in), &buf, nil); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("empty args fallback (2 bytes) must exceed aggregate 1, got %v", rerr)
+	}
+}
+
+func TestAnthropicSSEToGeminiReuseResets(t *testing.T) {
+	tr := &AnthropicToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	mk := func(id string) string {
+		return a2gemSseInput(
+			"event: message_start",
+			`data: {"type":"message_start","message":{"id":"`+id+`","type":"message","role":"assistant","model":"c","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}`,
+			``,
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}`,
+			``,
+			`event: content_block_stop`,
+			`data: {"type":"content_block_stop","index":0}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+		)
+	}
+	for i, id := range []string{"m1", "m2"} {
+		var out bytes.Buffer
+		if rerr := tr.Translate(strings.NewReader(mk(id)), &out, nil); rerr != nil {
+			t.Fatalf("generation %d rejected: %v", i, rerr)
+		}
+		if !strings.Contains(out.String(), id) {
+			t.Fatalf("generation %d must carry its own id: %q", i, out.String())
+		}
 	}
 }

@@ -32,7 +32,7 @@ func (s *a2gemStream) handleEvent(ev a2gemEvent, emit func(map[string]any) *Rout
 	case "message_stop":
 		return s.handleMessageStop(ev, emit)
 	case "ping":
-		return false, nil
+		return false, s.handlePing(ev)
 	case "error":
 		return false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream reported an error"}
 	default:
@@ -41,16 +41,24 @@ func (s *a2gemStream) handleEvent(ev a2gemEvent, emit func(map[string]any) *Rout
 	}
 }
 
-// earlierOpenTool reports whether any still-open tool block precedes idx.
-// Later text with an incomplete earlier call fails closed instead of
-// jumping ahead of it.
-func (s *a2gemStream) earlierOpenTool(idx int) bool {
-	for oidx, blk := range s.open {
-		if oidx < idx && blk.kind == "tool" {
-			return true
-		}
+func (s *a2gemStream) handlePing(ev a2gemEvent) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if ev.data == "" {
+		return nil
 	}
-	return false
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	top, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{"type": true}, "ping")
+	if rerr != nil {
+		return rerr
+	}
+	var typ string
+	if rawT, ok := top["type"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &typ) != nil || typ != "ping" {
+		return bad
+	}
+	return nil
 }
 
 // emitText order-checks and immediately emits one downstream text object.
@@ -58,11 +66,15 @@ func (s *a2gemStream) emitText(idx int, text string, emit func(map[string]any) *
 	if text == "" {
 		return nil
 	}
-	if s.earlierOpenTool(idx) {
+	if s.lowerBlocksText(idx) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream text precedes an incomplete tool call with no Gemini representation"}
+			Msg: "Upstream stream text precedes an incomplete block with no Gemini representation"}
 	}
-	return emit(s.frame([]any{map[string]any{"text": text}}))
+	if rerr := emit(s.frame([]any{map[string]any{"text": text}})); rerr != nil {
+		return rerr
+	}
+	s.markEmitted(idx)
+	return nil
 }
 
 // release emits closed tool calls in ascending logical index order. A
@@ -93,6 +105,7 @@ func (s *a2gemStream) release(emit func(map[string]any) *RouterError) *RouterErr
 		if rerr := emit(s.frame([]any{map[string]any{"functionCall": call}})); rerr != nil {
 			return rerr
 		}
+		s.markEmitted(best)
 	}
 }
 
@@ -241,6 +254,10 @@ func (s *a2gemStream) handleBlockStart(ev a2gemEvent, emit func(map[string]any) 
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream reused a content block index"}
 	}
+	if s.hasEmitted && idx <= s.maxEmitted {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream reused a content block index"}
+	}
 	if len(s.seenIdx) >= s.lim.MaxStreamBlocks {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream exceeds the content block bound"}
@@ -315,27 +332,27 @@ func (s *a2gemStream) handleBlockStart(ev a2gemEvent, emit func(map[string]any) 
 				Msg: "Upstream returned conflicting tool call identities"}
 		}
 		blk := &a2gemBlock{kind: "tool", toolID: toolID, toolName: toolName}
-		if rawInput, ok := cb["input"]; ok && !isNull(rawInput) {
-			compacted, rerr := compactObject(rawInput)
-			if rerr != nil {
-				return rerr
+		rawInput, ok := cb["input"]
+		if !ok || isNull(rawInput) {
+			return bad
+		}
+		compacted, rerr := compactObject(rawInput)
+		if rerr != nil {
+			return rerr
+		}
+		// The primary streaming contract always carries input ({} as the
+		// placeholder for deltas to come). A non-empty start carries the
+		// whole payload with no deltas to follow; {} seeds nothing so
+		// later fragment concatenation stays valid.
+		if string(compacted) != "{}" {
+			if len(compacted) > s.lim.MaxArgsChars {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
-			// Seed the argument buffer with a non-empty start input (a
-			// block that arrives whole carries its payload here with no
-			// deltas to follow). An empty-object start is the streaming
-			// placeholder for deltas to come, so it seeds nothing:
-			// retaining "{}" verbatim would corrupt the later fragment
-			// concatenation.
-			if string(compacted) != "{}" {
-				if len(compacted) > s.lim.MaxArgsChars {
-					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-				}
-				blk.args.Write(compacted)
-				blk.argsLen = len(compacted)
-				s.totalArgs += len(compacted)
-				if s.totalArgs > s.lim.MaxStreamArgsChars {
-					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-				}
+			blk.args.Write(compacted)
+			blk.argsLen = len(compacted)
+			s.totalArgs += len(compacted)
+			if s.totalArgs > s.lim.MaxStreamArgsChars {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
 		}
 		s.toolCount++
@@ -489,8 +506,13 @@ func (s *a2gemStream) handleBlockStop(ev a2gemEvent, emit func(map[string]any) *
 	if blk.kind == "tool" {
 		// Validate the reconstructed call: an unfinished or invalid tool
 		// stream is a translation failure, never a fabricated completion.
+		// Seed plus fragments were counted incrementally; json.Compact
+		// never expands so the prechecked bound holds. An empty fragment
+		// stream falls back to exactly "{}" (2 bytes), counted once and
+		// bounded here before emission.
 		raw := blk.args.String()
-		if raw == "" {
+		fallback := raw == ""
+		if fallback {
 			raw = "{}"
 		}
 		compacted, rerr := compactObject(json.RawMessage(raw))
@@ -499,6 +521,12 @@ func (s *a2gemStream) handleBlockStop(ev a2gemEvent, emit func(map[string]any) *
 		}
 		if len(compacted) > s.lim.MaxArgsChars {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+		}
+		if fallback {
+			s.totalArgs += len(compacted)
+			if s.totalArgs > s.lim.MaxStreamArgsChars {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
 		}
 		s.pending[idx] = a2gemCompleted{id: blk.toolID, name: blk.toolName, args: compacted}
 	}

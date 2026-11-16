@@ -29,7 +29,7 @@
 //	emitted exactly once, as complete validated functionCall parts.
 //	Complete parallel calls release by logical index: a closed call waits
 //	while any smaller index is still open, so emission order always
-//	matches content order. Later text while an earlier call is still
+//	matches content order. Later text while an earlier block is still
 //	incomplete fails closed — emitting it would change the order, and the
 //	generation is never buffered whole to reorder it.
 //	The terminal object is written only after message_stop with all blocks
@@ -38,7 +38,7 @@
 //	are sanitized 502s with no success marker (no terminal object; for the
 //	array path no `]`). A downstream write failure stops upstream reads
 //	immediately. A valid message_stop returns promptly without requiring
-//	EOF; bytes after it belong to the next generation and are left unread.
+//	EOF.
 //
 // Source contracts (verified November 2026):
 //
@@ -156,15 +156,40 @@ type a2gemStream struct {
 	totalArgs   int
 	frameBytes  int
 	done        bool
+	maxEmitted  int
+	hasEmitted  bool
 }
 
 func (s *a2gemStream) reset(publicModel string, lim Limits) {
-	s.publicModel = publicModel
-	s.lim = lim
-	s.seenIdx = map[int]bool{}
-	s.open = map[int]*a2gemBlock{}
-	s.pending = map[int]a2gemCompleted{}
-	s.seenToolIDs = map[string]bool{}
+	*s = a2gemStream{
+		publicModel: publicModel,
+		lim:         lim,
+		seenIdx:     map[int]bool{},
+		open:        map[int]*a2gemBlock{},
+		pending:     map[int]a2gemCompleted{},
+		seenToolIDs: map[string]bool{},
+	}
+}
+
+func (s *a2gemStream) markEmitted(idx int) {
+	if !s.hasEmitted || idx > s.maxEmitted {
+		s.maxEmitted = idx
+		s.hasEmitted = true
+	}
+}
+
+func (s *a2gemStream) lowerBlocksText(idx int) bool {
+	for oidx := range s.open {
+		if oidx < idx {
+			return true
+		}
+	}
+	for pidx := range s.pending {
+		if pidx < idx {
+			return true
+		}
+	}
+	return false
 }
 
 // frame renders one non-terminal Gemini GenerateContentResponse object.

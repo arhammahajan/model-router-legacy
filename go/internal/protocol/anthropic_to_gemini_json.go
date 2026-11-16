@@ -181,7 +181,12 @@ func a2gemToolName(name string) *RouterError {
 // a2gemResponseParts validates Anthropic content blocks and renders the
 // ordered Gemini parts. Text comes through in block order, then complete
 // tool_use blocks become functionCall parts with raw-exact arguments.
-// Anything without a Gemini representation fails closed.
+// Validation is closed per kind: text allows only type/text/citations and
+// tool_use allows only type/id/name/input; cross-kind members and unknown
+// members fail closed (null policy matches c2gemStrictObject: unknown
+// members are never ignored). Complete tool_use requires a present input
+// object — missing or null never invents {} — verified against the primary
+// Messages contract. Anything without a Gemini representation fails closed.
 func a2gemResponseParts(blocks []json.RawMessage, lim Limits) ([]any, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
@@ -193,19 +198,23 @@ func a2gemResponseParts(blocks []json.RawMessage, lim Limits) ([]any, *RouterErr
 	toolCount := 0
 	seenIDs := map[string]bool{}
 	for bi, braw := range blocks {
-		b, rerr := c2gemStrictObject(braw, map[string]bool{
-			"type": true, "text": true, "citations": true,
-			"id": true, "name": true, "input": true,
-		}, fmt.Sprintf("response.content[%d]", bi))
-		if rerr != nil {
-			return nil, rerr
-		}
-		var btype string
-		if rawT, ok := b["type"]; !ok || json.Unmarshal(rawT, &btype) != nil {
+		var kindProbe map[string]json.RawMessage
+		if err := json.Unmarshal(braw, &kindProbe); err != nil || kindProbe == nil {
 			return nil, bad
 		}
+		var btype string
+		if rawT, ok := kindProbe["type"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &btype) != nil {
+			return nil, bad
+		}
+		what := fmt.Sprintf("response.content[%d]", bi)
 		switch btype {
 		case "text":
+			b, rerr := c2gemStrictObject(braw, map[string]bool{
+				"type": true, "text": true, "citations": true,
+			}, what)
+			if rerr != nil {
+				return nil, rerr
+			}
 			rawText, ok := b["text"]
 			if !ok || isNull(rawText) {
 				return nil, bad
@@ -224,6 +233,12 @@ func a2gemResponseParts(blocks []json.RawMessage, lim Limits) ([]any, *RouterErr
 				parts = append(parts, map[string]any{"text": text})
 			}
 		case "tool_use":
+			b, rerr := c2gemStrictObject(braw, map[string]bool{
+				"type": true, "id": true, "name": true, "input": true,
+			}, what)
+			if rerr != nil {
+				return nil, rerr
+			}
 			toolCount++
 			if toolCount > lim.MaxToolCalls {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
@@ -251,17 +266,18 @@ func a2gemResponseParts(blocks []json.RawMessage, lim Limits) ([]any, *RouterErr
 					Msg: "Upstream returned conflicting tool call identities"}
 			}
 			seenIDs[toolID] = true
-			args := json.RawMessage("{}")
-			if rawInput, ok := b["input"]; ok && !isNull(rawInput) {
-				compacted, rerr := compactObject(rawInput)
-				if rerr != nil {
-					return nil, rerr
-				}
-				if len(compacted) > lim.MaxArgsChars {
-					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-				}
-				args = compacted
+			rawInput, ok := b["input"]
+			if !ok || isNull(rawInput) {
+				return nil, bad
 			}
+			compacted, rerr := compactObject(rawInput)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if len(compacted) > lim.MaxArgsChars {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			args := compacted
 			totalArgs += len(args)
 			if totalArgs > lim.MaxStreamArgsChars {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}

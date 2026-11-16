@@ -9,7 +9,7 @@ import (
 // RED: Anthropic upstream JSON responses translated to Gemini
 // GenerateContentResponse objects.
 
-func anthropicJSON(t *testing.T, body string) []byte {
+func a2gemAnthropicJSON(t *testing.T, body string) []byte {
 	t.Helper()
 	raw := []byte(body)
 	out, rerr := TranslateAnthropicJSONToGemini(raw, "public-model", DefaultLimits())
@@ -19,7 +19,7 @@ func anthropicJSON(t *testing.T, body string) []byte {
 	return out
 }
 
-func geminiCandidate(t *testing.T, out []byte) (map[string]any, map[string]any) {
+func a2gemGeminiCandidate(t *testing.T, out []byte) (map[string]any, map[string]any) {
 	t.Helper()
 	var top map[string]any
 	if err := json.Unmarshal(out, &top); err != nil {
@@ -38,11 +38,11 @@ func geminiCandidate(t *testing.T, out []byte) (map[string]any, map[string]any) 
 
 // Text with end_turn maps to STOP with conserved usage.
 func TestAnthropicJSONToGeminiText(t *testing.T) {
-	out := anthropicJSON(t, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",
+	out := a2gemAnthropicJSON(t, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",
 		"content":[{"type":"text","text":"hello"}],
 		"stop_reason":"end_turn","stop_sequence":null,
 		"usage":{"input_tokens":10,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":7}}`)
-	top, cand := geminiCandidate(t, out)
+	top, cand := a2gemGeminiCandidate(t, out)
 	if top["modelVersion"] != "public-model" {
 		t.Fatalf("public model must be stamped as modelVersion: %s", out)
 	}
@@ -79,10 +79,10 @@ func TestAnthropicJSONToGeminiStopReasons(t *testing.T) {
 		"tool_use":      "STOP",
 		"max_tokens":    "MAX_TOKENS",
 	} {
-		out := anthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
+		out := a2gemAnthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
 			"content":[{"type":"text","text":"t"}],"stop_reason":"`+stop+`",
 			"usage":{"input_tokens":1,"output_tokens":1}}`)
-		_, cand := geminiCandidate(t, out)
+		_, cand := a2gemGeminiCandidate(t, out)
 		if cand["finishReason"] != want {
 			t.Fatalf("%s must map to %s: %s", stop, want, out)
 		}
@@ -100,7 +100,7 @@ func TestAnthropicJSONToGeminiStopReasons(t *testing.T) {
 
 // Tool calls keep order, identities and exact argument literals.
 func TestAnthropicJSONToGeminiTools(t *testing.T) {
-	out := anthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
+	out := a2gemAnthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
 		"content":[
 			{"type":"text","text":"lead"},
 			{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"n":9007199254740993}},
@@ -108,7 +108,7 @@ func TestAnthropicJSONToGeminiTools(t *testing.T) {
 		],
 		"stop_reason":"tool_use","stop_sequence":null,
 		"usage":{"input_tokens":5,"output_tokens":9}}`)
-	_, cand := geminiCandidate(t, out)
+	_, cand := a2gemGeminiCandidate(t, out)
 	parts := cand["content"].(map[string]any)["parts"].([]any)
 	if len(parts) != 3 {
 		t.Fatalf("blocks must stay ordered: %s", out)
@@ -165,10 +165,10 @@ func TestAnthropicJSONToGeminiUsagePolicy(t *testing.T) {
 		}
 	}
 	// Null billing members and a missing cache breakdown are absent.
-	out := anthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
+	out := a2gemAnthropicJSON(t, `{"id":"m","type":"message","role":"assistant","model":"c",
 		"content":[{"type":"text","text":"t"}],"stop_reason":"end_turn",
 		"usage":{"input_tokens":2,"output_tokens":3,"server_tool_use":null,"service_tier":null}}`)
-	top, _ := geminiCandidate(t, out)
+	top, _ := a2gemGeminiCandidate(t, out)
 	usage := top["usageMetadata"].(map[string]any)
 	if usage["promptTokenCount"] != float64(2) || usage["totalTokenCount"] != float64(5) {
 		t.Fatalf("null billing members must be absent: %s", out)
@@ -192,6 +192,35 @@ func TestAnthropicJSONToGeminiUsagePolicy(t *testing.T) {
 			"content":[{"type":"text","text":"t"}],"stop_reason":"end_turn",` + usage + `}`)
 		if _, rerr := TranslateAnthropicJSONToGemini(raw, "p", DefaultLimits()); rerr == nil || rerr.Status != 502 {
 			t.Fatalf("missing accounting must fail: %s -> %v", usage, rerr)
+		}
+	}
+}
+
+func TestAnthropicJSONToGeminiBlockUnionClosed(t *testing.T) {
+	// Cross-kind members are never ignored: text with tool input fails,
+	// tool_use with text/citations fails, and unknown members fail.
+	for _, content := range []string{
+		`[{"type":"text","text":"x","input":{"a":1}}]`,
+		`[{"type":"text","text":"x","id":"a"}]`,
+		`[{"type":"tool_use","id":"toolu_1","name":"f","input":{},"text":"x"}]`,
+		`[{"type":"tool_use","id":"toolu_1","name":"f","input":{},"citations":[]}]`,
+		`[{"type":"text","text":"x","bogus":1}]`,
+	} {
+		raw := []byte(`{"id":"m","type":"message","role":"assistant","model":"c","content":` + content + `,"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		if _, rerr := TranslateAnthropicJSONToGemini(raw, "p", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("cross-kind block must fail closed: %s -> %v", content, rerr)
+		}
+	}
+	// Complete tool_use requires a present input object: missing and null
+	// never invent {}.
+	for _, content := range []string{
+		`[{"type":"tool_use","id":"toolu_1","name":"f"}]`,
+		`[{"type":"tool_use","id":"toolu_1","name":"f","input":null}]`,
+		`[{"type":"tool_use","id":"toolu_1","name":"f","input":[]}]`,
+	} {
+		raw := []byte(`{"id":"m","type":"message","role":"assistant","model":"c","content":` + content + `,"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		if _, rerr := TranslateAnthropicJSONToGemini(raw, "p", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("missing tool input must fail, never invent {}: %s -> %v", content, rerr)
 		}
 	}
 }
