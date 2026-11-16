@@ -325,6 +325,13 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 	}
 	nonzero := func(n *int) bool { return n != nil && *n != 0 }
 	usage, source := resp.Usage, resp.Source
+	if source == DialectResponses && dest == DialectAnthropic {
+		for _, item := range resp.Items {
+			if _, refusal := item.(RefusalItem); refusal {
+				return unrep("response.output.refusal")
+			}
+		}
+	}
 	// Preserve the reviewed distinction: a matched Anthropic stop sequence
 	// maps to Chat/Gemini stop, but has no approved Responses mapping yet.
 	if source == DialectAnthropic && dest == DialectResponses && resp.Finish.Raw == "stop_sequence" {

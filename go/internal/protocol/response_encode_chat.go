@@ -117,6 +117,11 @@ func chatResponseFinish(resp Response) (string, *RouterError) {
 	}
 	switch resp.Finish.Kind {
 	case FinishStop:
+		for _, it := range resp.Items {
+			if _, ok := it.(RefusalItem); ok {
+				return "content_filter", nil
+			}
+		}
 		if hasCalls {
 			return "tool_calls", nil
 		}
