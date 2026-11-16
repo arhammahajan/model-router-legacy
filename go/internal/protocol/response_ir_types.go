@@ -348,11 +348,18 @@ type ResponseEvent interface {
 
 // ResponseStart opens a generation. Exactly one per stream, always
 // first. Model is the upstream model name; Source names the dialect
-// being decoded.
+// being decoded. InitialUsage is optional start-time accounting for
+// future sources that report it: nil means absent (Chat never reports
+// start accounting; the Anthropic target renders its zero placeholder).
+// When present it is preserved verbatim by target encoders via the
+// shared usage accounting (never fabricated when nil).
 type ResponseStart struct {
 	ID     ResponseID
 	Model  string
 	Source Dialect
+	// InitialUsage carries start-time accounting when the source
+	// reports it. Nil means the source reported nothing at start.
+	InitialUsage *ResponseUsage
 }
 
 func (ResponseStart) responseEvent() {}
