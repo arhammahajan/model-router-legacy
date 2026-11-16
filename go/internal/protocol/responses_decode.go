@@ -1,0 +1,1336 @@
+// Responses ingress decoding: closed, typed validation of a Responses API
+// request into the semantic IR. Unknown fields are validation errors, never
+// silent accepts. Known fields without a Chat bridge mapping become Loss
+// records for the strict/lossy policy — but only when they are well-formed:
+// malformed types/values and unknown nested members are validation errors
+// in both modes, before any upstream I/O.
+//
+// Null policy mirrors the Chat and Anthropic decoders: explicit null on an
+// optional field means "absent" and is skipped, except for `stream` (whose
+// contract is an explicit bool) and nested boolean controls, where null is
+// a type error. Omitted, null, zero and false are therefore distinguished
+// explicitly at every boundary.
+//
+// Statelessness: the bridge carries no conversation store. Any request that
+// refers to upstream-owned state (previous_response_id, conversation,
+// prompt templates) or asks for background execution is refused before any
+// upstream I/O, in both strict and lossy modes. Lossy mode is not
+// permission to invent state the router does not keep.
+//
+// Scope (milestone 3, Responses -> Chat): text plus ordinary JSON-schema
+// function tools, history and results. Anything else with a reviewed shape
+// becomes a loss; anything without a reviewed Chat mapping (namespaces,
+// hosted tools, reasoning, file/image inputs beyond the reviewed rules)
+// is refused specifically, in both modes.
+//
+// Source: OpenAI Responses create reference
+// (https://developers.openai.com/api/reference/resources/responses/methods/create).
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// DecodeResponsesRequest decodes raw JSON Responses request bytes into the
+// IR plus the planned losses. It performs no I/O.
+func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterError) {
+	var top map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&top); err != nil {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'body' must be a JSON object"}
+	}
+	if top == nil {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'body' must be a JSON object"}
+	}
+	var losses []Loss
+	lose := func(field, reason string, approx bool) {
+		action := "dropped"
+		if approx {
+			action = "approximated"
+		}
+		losses = append(losses, Loss{Field: field, Reason: reason, Action: action})
+	}
+	loseDrop := func(field, reason string) { lose(field, reason, false) }
+
+	g := &Generation{}
+
+	// model: required for routing.
+	rawModel, ok := top["model"]
+	if !ok {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "A model ID is required"}
+	}
+	var model string
+	if err := json.Unmarshal(rawModel, &model); err != nil || strings.TrimSpace(model) == "" {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "A model ID is required"}
+	}
+	g.Model = model
+
+	// stream: explicit bool only; null is a type error, not false.
+	if rawStream, ok := top["stream"]; ok {
+		if isNull(rawStream) {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'stream' must be bool"}
+		}
+		var b bool
+		if err := json.Unmarshal(rawStream, &b); err != nil {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'stream' must be bool"}
+		}
+		g.Stream = b
+	}
+
+	// Closed field gate. Stateful references are refused before any loss
+	// accounting; known-but-unbridged fields are validated for shape first
+	// (a malformed value is a 400 even in lossy mode).
+	for key := range top {
+		switch key {
+		case "model", "input", "instructions", "temperature", "top_p",
+			"max_output_tokens", "stream", "stream_options",
+			"tools", "tool_choice", "parallel_tool_calls":
+			// handled below
+		case "previous_response_id", "conversation", "prompt", "background":
+			if rerr := refuseResponsesStateful(key, top[key]); rerr != nil {
+				return nil, nil, rerr
+			}
+		case "metadata":
+			if !isNull(top[key]) {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: "OpenAI metadata requires a same-protocol route"}
+			}
+		case "reasoning":
+			if !isNull(top[key]) {
+				// Reasoning configuration has no Chat bridge mapping and
+				// must never be silently disabled: refuse, in both modes.
+				if _, isObj := responsesNullableObject(top[key]); !isObj {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: "'reasoning' must be an object or null"}
+				}
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: "Responses reasoning requires a same-protocol route"}
+			}
+		default:
+			if knownResponsesField(key) {
+				if isNull(top[key]) {
+					continue // explicit null means absent.
+				}
+				if rerr := validateResponsesLossField(key, top[key], loseDrop); rerr != nil {
+					return nil, nil, rerr
+				}
+				continue
+			}
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", key)}
+		}
+	}
+
+	num := func(key string, min, max float64) (*float64, *RouterError) {
+		raw, ok := top[key]
+		if !ok || isNull(raw) {
+			return nil, nil
+		}
+		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
+		if rerr != nil {
+			return nil, rerr
+		}
+		if f < min || f > max {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s' is outside the supported numeric range", key)}
+		}
+		v := f
+		return &v, nil
+	}
+	var rerr *RouterError
+	// Responses temperature spans 0-2 and top_p spans 0-1 per the create
+	// reference.
+	if g.Temperature, rerr = num("temperature", 0, 2); rerr != nil {
+		return nil, nil, rerr
+	}
+	if g.TopP, rerr = num("top_p", 0, 1); rerr != nil {
+		return nil, nil, rerr
+	}
+	if rawMax, ok := top["max_output_tokens"]; ok && !isNull(rawMax) {
+		i, rerr := jsonInt(rawMax, "'max_output_tokens' must be a positive integer")
+		if rerr != nil || i <= 0 {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'max_output_tokens' must be a positive integer"}
+		}
+		mt := int(i)
+		g.MaxTokens = &mt
+	}
+
+	// stream_options: only include_obfuscation is bridged as a diagnosed
+	// loss; anything else is a validation error in both modes.
+	if rawSO, ok := top["stream_options"]; ok && !isNull(rawSO) {
+		var so map[string]json.RawMessage
+		if err := json.Unmarshal(rawSO, &so); err != nil || so == nil {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'stream_options' must be an object"}
+		}
+		for k, v := range so {
+			if k != "include_obfuscation" {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "stream_options."+k)}
+			}
+			if isNull(v) {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'stream_options.include_obfuscation' must be bool"}
+			}
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'stream_options.include_obfuscation' must be bool"}
+			}
+			loseDrop("stream_options."+k, "no reviewed bridge mapping")
+		}
+	}
+
+	// instructions: a system/developer message inserted into the context.
+	// A string is exact; an array of message items is concatenated in order.
+	// The bridge carries it as one leading system message.
+	if rawInstr, ok := top["instructions"]; ok && !isNull(rawInstr) {
+		var single string
+		if err := json.Unmarshal(rawInstr, &single); err == nil {
+			if single != "" {
+				g.Messages = append(g.Messages, Message{Role: RoleSystem, Texts: []TextContent{{Text: single}}})
+			}
+		} else {
+			var items []json.RawMessage
+			if err := json.Unmarshal(rawInstr, &items); err != nil {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'instructions' must be a string or an array of message items"}
+			}
+			var sb strings.Builder
+			for ii, item := range items {
+				t, rerr := decodeResponsesInstructionItem(ii, item, lose, lim)
+				if rerr != nil {
+					return nil, nil, rerr
+				}
+				sb.WriteString(t)
+			}
+			if sb.Len() > 0 {
+				g.Messages = append([]Message{{Role: RoleSystem, Texts: []TextContent{{Text: sb.String()}}}}, g.Messages...)
+			}
+		}
+	}
+
+	// input: string shorthand or an ordered array of items. Item order is
+	// preserved one-to-one in the IR; each item becomes exactly one message.
+	if rawInput, ok := top["input"]; ok && !isNull(rawInput) {
+		var single string
+		if err := json.Unmarshal(rawInput, &single); err == nil {
+			if single != "" {
+				g.Messages = append(g.Messages, Message{Role: RoleUser, Texts: []TextContent{{Text: single}}})
+			}
+		} else {
+			var items []json.RawMessage
+			if err := json.Unmarshal(rawInput, &items); err != nil {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'input' must be a string or an array of input items"}
+			}
+			for i, item := range items {
+				if len(bytes.TrimSpace(item)) == 0 || isNull(item) {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'input[%d]' must be an input item object", i)}
+				}
+				m, rerr := decodeResponsesInputItem(i, item, lose, lim)
+				if rerr != nil {
+					return nil, nil, rerr
+				}
+				g.Messages = append(g.Messages, *m)
+			}
+		}
+	}
+	if len(g.Messages) == 0 {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'input' must contain at least one translatable message"}
+	}
+
+	// tools: ordinary JSON-schema function tools only. Hosted, versioned,
+	// namespaced and custom tools have no Chat bridge mapping and are
+	// rejected specifically, in both modes.
+	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
+		var arr []map[string]json.RawMessage
+		if err := json.Unmarshal(rawTools, &arr); err != nil {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tools' must contain objects"}
+		}
+		names := map[string]bool{}
+		for i, item := range arr {
+			if item == nil {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'tools' must contain objects"}
+			}
+			def, rerr := decodeResponsesTool(i, item, lose, lim)
+			if rerr != nil {
+				return nil, nil, rerr
+			}
+			if names[def.Name] {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'tools[%d].name' conflicts with another tool definition", i)}
+			}
+			names[def.Name] = true
+			g.Tools = append(g.Tools, *def)
+		}
+		g.HasTools = true
+	}
+
+	// tool_choice.
+	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
+		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		if !dropped {
+			g.Choice = choice
+		}
+	}
+
+	// parallel_tool_calls: explicit bool; null means absent.
+	if rawPTC, ok := top["parallel_tool_calls"]; ok && !isNull(rawPTC) {
+		var b bool
+		if err := json.Unmarshal(rawPTC, &b); err != nil {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'parallel_tool_calls' must be bool"}
+		}
+		g.ParallelToolCalls = &b
+	}
+
+	if (g.Choice != nil && (g.Choice.Mode == "specific" || g.Choice.Mode == "any")) && !g.HasTools {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'tool_choice' requires 'tools'"}
+	}
+	if g.Choice != nil && g.Choice.Mode == "specific" {
+		found := false
+		for _, t := range g.Tools {
+			if t.Name == g.Choice.Name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice' names an unknown tool"}
+		}
+	}
+
+	// Historical call/result identities must match: every tool result must
+	// reference a known assistant call ID, and IDs must not collide.
+	callIDs := map[string]bool{}
+	for mi, m := range g.Messages {
+		for _, tc := range m.ToolCalls {
+			if callIDs[tc.ID] {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'input[%d]' uses a conflicting call identity", mi)}
+			}
+			callIDs[tc.ID] = true
+		}
+	}
+	seenResults := map[string]bool{}
+	for mi, m := range g.Messages {
+		for _, r := range m.Results {
+			if !callIDs[r.CallID] {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'input[%d]' references an unmatched tool call identity", mi)}
+			}
+			if seenResults[r.CallID] {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'input[%d]' has a conflicting tool result identity", mi)}
+			}
+			seenResults[r.CallID] = true
+		}
+	}
+
+	return g, boundResponsesLosses(losses), nil
+}
+
+// boundResponsesLosses sorts losses by field path for deterministic
+// diagnostics and caps the record count so headers and error text stay
+// finite. It shares the bound with the Chat and Anthropic decoders.
+func boundResponsesLosses(losses []Loss) []Loss {
+	sort.SliceStable(losses, func(i, j int) bool { return losses[i].Field < losses[j].Field })
+	if len(losses) <= maxLossRecords {
+		return losses
+	}
+	kept := append([]Loss(nil), losses[:maxLossRecords-1]...)
+	return append(kept, Loss{Field: "losses", Reason: "additional losses truncated at bound", Action: "dropped"})
+}
+
+// refuseResponsesStateful validates a stateful request field and always
+// refuses it: the stateless bridge keeps no conversation store, runs no
+// background generations, and resolves no prompt templates. Explicit null
+// means absent; anything else is refused before any upstream I/O, in both
+// strict and lossy modes.
+func refuseResponsesStateful(key string, raw json.RawMessage) *RouterError {
+	if isNull(raw) {
+		return nil
+	}
+	bad := func(msg string) *RouterError {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
+	refuse := func(msg string) *RouterError {
+		return &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: msg}
+	}
+	switch key {
+	case "previous_response_id":
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || s == "" {
+			return bad("'previous_response_id' must be a response ID string or null")
+		}
+		return refuse("Responses conversation state requires a same-protocol route; the bridge is stateless")
+	case "conversation":
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			if s == "" {
+				return bad("'conversation' must be a conversation ID, object or null")
+			}
+			return refuse("Responses conversation state requires a same-protocol route; the bridge is stateless")
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return bad("'conversation' must be a conversation ID, object or null")
+		}
+		return refuse("Responses conversation state requires a same-protocol route; the bridge is stateless")
+	case "prompt":
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return bad("'prompt' must be a prompt template object or null")
+		}
+		return refuse("Responses prompt templates require a same-protocol route; the bridge is stateless")
+	case "background":
+		var b bool
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return bad("'background' must be bool")
+		}
+		if !b {
+			return nil
+		}
+		return refuse("Responses background execution requires a same-protocol route")
+	}
+	return nil
+}
+
+// responsesNullableObject reports whether raw is a JSON object (null counts
+// as absent and returns false without an error signal here).
+func responsesNullableObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+// knownResponsesField is the closed universe of Responses request fields
+// recognized by the generation contract. Fields here without a Chat bridge
+// become diagnosed losses when well-formed; anything else is a validation
+// error.
+func knownResponsesField(key string) bool {
+	switch key {
+	case "model", "input", "instructions", "tools", "tool_choice",
+		"parallel_tool_calls", "temperature", "top_p", "max_output_tokens",
+		"max_tool_calls", "stream", "stream_options", "store", "metadata",
+		"truncation", "reasoning", "text", "include", "service_tier",
+		"safety_identifier", "prompt_cache_key", "prompt_cache_retention",
+		"prompt_cache_options", "user", "context_management", "moderation",
+		"access_programs", "image", "top_logprobs",
+		"previous_response_id", "conversation", "prompt", "background":
+		return true
+	}
+	return false
+}
+
+// validateResponsesLossField strictly validates a known-but-unbridged field:
+// a well-formed value becomes a loss, a malformed one is a 400 in both
+// modes. Only reviewed shapes reach the loss plan; nothing here is
+// forwarded to the Chat upstream.
+func validateResponsesLossField(key string, raw json.RawMessage, lose func(string, string)) *RouterError {
+	bad := func(msg string) *RouterError {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
+	loss := func(reason string) *RouterError {
+		lose(key, reason)
+		return nil
+	}
+	mustStr := func(nonEmpty bool) *RouterError {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || (nonEmpty && s == "") {
+			return bad(fmt.Sprintf("'%s' must be a string", key))
+		}
+		return loss("no reviewed bridge mapping")
+	}
+	mustBool := func() *RouterError {
+		var b bool
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return bad(fmt.Sprintf("'%s' must be bool", key))
+		}
+		return loss("no reviewed bridge mapping")
+	}
+	mustObj := func() (map[string]json.RawMessage, *RouterError) {
+		obj, ok := responsesNullableObject(raw)
+		if !ok {
+			return nil, bad(fmt.Sprintf("'%s' must be an object", key))
+		}
+		return obj, nil
+	}
+	switch key {
+	case "store":
+		return mustBool()
+	case "max_tool_calls":
+		if i, rerr := jsonInt(raw, ""); rerr != nil || i < 0 {
+			return bad("'max_tool_calls' must be a non-negative integer")
+		}
+		return loss("no reviewed bridge mapping")
+	case "top_logprobs":
+		if i, rerr := jsonInt(raw, ""); rerr != nil || i < 0 || i > 20 {
+			return bad("'top_logprobs' must be an integer between 0 and 20")
+		}
+		return loss("no reviewed bridge mapping")
+	case "truncation":
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || (s != "auto" && s != "disabled") {
+			return bad("'truncation' must be 'auto' or 'disabled'")
+		}
+		return loss("no reviewed bridge mapping")
+	case "service_tier":
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return bad("'service_tier' must be a string")
+		}
+		switch s {
+		case "auto", "default", "flex", "scale", "priority", "fast", "ultrafast":
+			return loss("no reviewed bridge mapping")
+		}
+		return bad("'service_tier' must be 'auto', 'default', 'flex', 'scale', 'priority', 'fast' or 'ultrafast'")
+	case "safety_identifier", "prompt_cache_key":
+		return mustStr(true)
+	case "user":
+		return mustStr(false)
+	case "prompt_cache_retention":
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || (s != "in_memory" && s != "24h") {
+			return bad("'prompt_cache_retention' must be 'in_memory' or '24h'")
+		}
+		return loss("no reviewed bridge mapping")
+	case "prompt_cache_options":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for k, v := range obj {
+			switch k {
+			case "mode":
+				var m string
+				if err := json.Unmarshal(v, &m); err != nil || (m != "implicit" && m != "explicit") {
+					return bad("'prompt_cache_options.mode' must be 'implicit' or 'explicit'")
+				}
+			case "ttl":
+				var ttl string
+				if err := json.Unmarshal(v, &ttl); err != nil || (ttl != "30m" && ttl != "12h") {
+					return bad("'prompt_cache_options.ttl' must be '30m' or '12h'")
+				}
+			case "prewarm":
+				var b bool
+				if err := json.Unmarshal(v, &b); err != nil {
+					return bad("'prompt_cache_options.prewarm' must be bool")
+				}
+			case "comparison_response_id":
+				if isNull(v) {
+					continue
+				}
+				var s string
+				if err := json.Unmarshal(v, &s); err != nil || s == "" {
+					return bad("'prompt_cache_options.comparison_response_id' must be a string")
+				}
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "prompt_cache_options."+k))
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "text":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for k, v := range obj {
+			switch k {
+			case "format":
+				fobj, ok := responsesNullableObject(v)
+				if !ok {
+					return bad("'text.format' must be an object")
+				}
+				var typ string
+				rawT, ok := fobj["type"]
+				if !ok || isNull(rawT) {
+					return bad("'text.format.type' is required")
+				}
+				if err := json.Unmarshal(rawT, &typ); err != nil ||
+					(typ != "text" && typ != "json_object" && typ != "json_schema") {
+					return bad("'text.format.type' must be 'text', 'json_object' or 'json_schema'")
+				}
+				for fk := range fobj {
+					switch fk {
+					case "type", "name", "description", "schema", "strict":
+					default:
+						return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "text.format."+fk))
+					}
+				}
+			case "verbosity":
+				if isNull(v) {
+					continue
+				}
+				var s string
+				if err := json.Unmarshal(v, &s); err != nil || (s != "low" && s != "medium" && s != "high") {
+					return bad("'text.verbosity' must be 'low', 'medium' or 'high'")
+				}
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "text."+k))
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "include":
+		var arr []json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return bad("'include' must be an array of strings")
+		}
+		for _, e := range arr {
+			var s string
+			if err := json.Unmarshal(e, &s); err != nil {
+				return bad("'include' must be an array of strings")
+			}
+			switch s {
+			case "file_search_call.results", "web_search_call.results",
+				"web_search_call.action.sources", "message.input_image.image_url",
+				"computer_call_output.output.image_url", "code_interpreter_call.outputs",
+				"reasoning.encrypted_content", "message.output_text.logprobs":
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "include value "+s))
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "context_management":
+		var arr []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return bad("'context_management' must be an array of objects")
+		}
+		for i, e := range arr {
+			if e == nil {
+				return bad("'context_management' must be an array of objects")
+			}
+			prefix := fmt.Sprintf("'context_management[%d]'", i)
+			for k := range e {
+				if k != "type" && k != "compact_threshold" {
+					return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", fmt.Sprintf("context_management[%d].%s", i, k)))
+				}
+			}
+			var typ string
+			if rawT, ok := e["type"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &typ) != nil || typ != "compaction" {
+				return bad(prefix + ".type' must be 'compaction'")
+			}
+			if rawC, ok := e["compact_threshold"]; ok && !isNull(rawC) {
+				if c, rerr := jsonInt(rawC, ""); rerr != nil || c < 1000 {
+					return bad(prefix + ".compact_threshold' must be an integer of at least 1000")
+				}
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "moderation":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for k, v := range obj {
+			switch k {
+			case "model":
+				var s string
+				if err := json.Unmarshal(v, &s); err != nil || s == "" {
+					return bad("'moderation.model' must be a non-empty string")
+				}
+			case "policy":
+				pobj, ok := responsesNullableObject(v)
+				if !ok {
+					return bad("'moderation.policy' must be an object")
+				}
+				for pk, pv := range pobj {
+					if pk != "input" && pk != "output" {
+						return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "moderation.policy."+pk))
+					}
+					mobj, ok := responsesNullableObject(pv)
+					if !ok {
+						return bad(fmt.Sprintf("'moderation.policy.%s' must be an object", pk))
+					}
+					for mk, mv := range mobj {
+						if mk != "mode" {
+							return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", fmt.Sprintf("moderation.policy.%s.%s", pk, mk)))
+						}
+						var mode string
+						if err := json.Unmarshal(mv, &mode); err != nil || (mode != "score" && mode != "block") {
+							return bad(fmt.Sprintf("'moderation.policy.%s.mode' must be 'score' or 'block'", pk))
+						}
+					}
+				}
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "moderation."+k))
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "access_programs":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for k, v := range obj {
+			if k != "cyber" {
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "access_programs."+k))
+			}
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil ||
+				(s != "standard" && s != "daybreak_blue" && s != "daybreak_red") {
+				return bad("'access_programs.cyber' must be 'standard', 'daybreak_blue' or 'daybreak_red'")
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	case "image":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for k, v := range obj {
+			if k != "context_compression" {
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "image."+k))
+			}
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil || (s != "auto" && s != "enabled" && s != "disabled") {
+				return bad("'image.context_compression' must be 'auto', 'enabled' or 'disabled'")
+			}
+		}
+		return loss("no reviewed bridge mapping")
+	default:
+		lose(key, "no reviewed bridge mapping")
+		return nil
+	}
+}
+
+// decodeResponsesInstructionItem validates one element of an array-form
+// `instructions` value and returns its text. Order across elements is
+// preserved by the caller's concatenation.
+func decodeResponsesInstructionItem(ii int, raw json.RawMessage, lose func(string, string, bool), lim Limits) (string, *RouterError) {
+	prefix := fmt.Sprintf("'instructions[%d]'", ii)
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: prefix + " must be a string or a message item object"}
+	}
+	return responsesInstructionText(prefix, obj, lose, lim)
+}
+
+// responsesInstructionText extracts ordered text from an instruction message
+// item. Only text content has a Chat mapping; image parts are diagnosed,
+// file parts have no reviewed mapping and are refused.
+func responsesInstructionText(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (string, *RouterError) {
+	_ = lim
+	for k := range obj {
+		switch k {
+		case "role", "content", "type", "phase", "status":
+		default:
+			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
+		var t string
+		if err := json.Unmarshal(rawT, &t); err != nil || t != "message" {
+			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
+		}
+	}
+	if rawR, ok := obj["role"]; ok && !isNull(rawR) {
+		var role string
+		if err := json.Unmarshal(rawR, &role); err != nil {
+			return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: prefix + ".role' must be a string"}
+		}
+		switch role {
+		case "system", "developer", "user":
+		default:
+			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf(prefix+".role %q requires a same-protocol route", role)}
+		}
+	}
+	for _, k := range []string{"phase", "status"} {
+		if rawV, ok := obj[k]; ok && !isNull(rawV) {
+			var s string
+			if err := json.Unmarshal(rawV, &s); err != nil || s == "" {
+				return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: prefix + "." + k + "' must be a string"}
+			}
+			lose(prefix+"."+k, "no reviewed bridge mapping", false)
+		}
+	}
+	rawC, ok := obj["content"]
+	if !ok || isNull(rawC) {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: prefix + ".content' is required"}
+	}
+	return responsesOrderedText(prefix, rawC, lose)
+}
+
+// responsesOrderedText extracts ordered text from a string or an array of
+// input content parts. Unknown part types and malformed members are 400s in
+// both modes; image parts are diagnosed losses; file parts are refused.
+func responsesOrderedText(prefix string, raw json.RawMessage, lose func(string, string, bool)) (string, *RouterError) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s, nil
+	}
+	var parts []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: prefix + ".content' must be a string or an array of content parts"}
+	}
+	var sb strings.Builder
+	for pi, p := range parts {
+		if p == nil {
+			return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: prefix + ".content' must contain content part objects"}
+		}
+		pp := fmt.Sprintf("%s.content[%d]", prefix, pi)
+		var typ string
+		if rawT, ok := p["type"]; ok && !isNull(rawT) {
+			_ = json.Unmarshal(rawT, &typ)
+		}
+		switch typ {
+		case "input_text":
+			for k := range p {
+				switch k {
+				case "type", "text":
+				default:
+					return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", pp+"."+k)}
+				}
+			}
+			var text string
+			if rawT, ok := p["text"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &text) != nil {
+				return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: pp + ".text' must be a string"}
+			}
+			sb.WriteString(text)
+		case "input_image":
+			if rerr := validateResponsesImagePart(pp, p); rerr != nil {
+				return "", rerr
+			}
+			lose(pp+"."+typ, "no reviewed bridge mapping", false)
+		case "input_file":
+			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("%s file inputs require a same-protocol route", pp)}
+		default:
+			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", pp+".type")}
+		}
+	}
+	return sb.String(), nil
+}
+
+// validateResponsesImagePart checks the reviewed image wrapper shape: at
+// least one of file_id/image_url, string members only, known detail enum.
+func validateResponsesImagePart(prefix string, p map[string]json.RawMessage) *RouterError {
+	for k := range p {
+		switch k {
+		case "type", "detail", "file_id", "image_url":
+		default:
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	if rawD, ok := p["detail"]; ok && !isNull(rawD) {
+		var d string
+		if err := json.Unmarshal(rawD, &d); err != nil ||
+			(d != "low" && d != "high" && d != "auto" && d != "original") {
+			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: prefix + ".detail' must be 'low', 'high', 'auto' or 'original'"}
+		}
+	}
+	hasRef := false
+	for _, k := range []string{"file_id", "image_url"} {
+		if rawV, ok := p[k]; ok && !isNull(rawV) {
+			var s string
+			if err := json.Unmarshal(rawV, &s); err != nil || s == "" {
+				return &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: prefix + "." + k + "' must be a non-empty string"}
+			}
+			hasRef = true
+		}
+	}
+	if !hasRef {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: prefix + "' requires 'file_id' or 'image_url'"}
+	}
+	return nil
+}
+
+// decodeResponsesInputItem decodes one ordered `input` array element into
+// exactly one IR message, preserving the caller's item order.
+func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits) (*Message, *RouterError) {
+	prefix := fmt.Sprintf("input[%d]", i)
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s' must be an input item object", prefix)}
+	}
+	var typ string
+	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
+		if err := json.Unmarshal(rawT, &typ); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
+		}
+	}
+	switch typ {
+	case "", "message":
+		return decodeResponsesMessageItem(prefix, obj, lose)
+	case "function_call":
+		return decodeResponsesFunctionCall(prefix, obj, lim)
+	case "function_call_output":
+		return decodeResponsesFunctionCallOutput(prefix, obj, lose, lim)
+	default:
+		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("'%s' block type %q requires a same-protocol route", prefix, typ)}
+	}
+}
+
+// decodeResponsesMessageItem decodes a text message input. The Chat IR
+// carries no developer role, so developer inputs are rejected with routing
+// guidance rather than silently relabeled.
+func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool)) (*Message, *RouterError) {
+	for k := range obj {
+		switch k {
+		case "type", "role", "content", "status", "phase", "id":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
+		var t string
+		_ = json.Unmarshal(rawT, &t)
+		if t != "message" {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
+		}
+	}
+	var role string
+	if rawR, ok := obj["role"]; ok && !isNull(rawR) {
+		_ = json.Unmarshal(rawR, &role)
+	}
+	if role == "" {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.role' is required", prefix)}
+	}
+	// Upstream item IDs are same-dialect artifacts; the bridge preserves
+	// call identity through call_id, so a well-formed id is accepted here.
+	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
+		var id string
+		if err := json.Unmarshal(rawID, &id); err != nil || id == "" {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
+		}
+	}
+	for _, k := range []string{"status", "phase"} {
+		if rawV, ok := obj[k]; ok && !isNull(rawV) {
+			var s string
+			if err := json.Unmarshal(rawV, &s); err != nil || s == "" {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.%s' must be a string", prefix, k)}
+			}
+		}
+	}
+	m := &Message{}
+	switch role {
+	case "system":
+		m.Role = RoleSystem
+	case "user":
+		m.Role = RoleUser
+	case "assistant":
+		m.Role = RoleAssistant
+	case "developer":
+		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("'%s.role' %q requires a same-protocol route", prefix, role)}
+	default:
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.role' must be 'user', 'system', 'developer' or 'assistant'", prefix)}
+	}
+	rawC, ok := obj["content"]
+	if !ok || isNull(rawC) {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.content' is required", prefix)}
+	}
+	text, rerr := responsesOrderedText("'"+prefix+"'", rawC, lose)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if text != "" {
+		m.Texts = append(m.Texts, TextContent{Text: text})
+	}
+	return m, nil
+}
+
+// decodeResponsesFunctionCall decodes one historical function_call item into
+// an assistant message carrying one tool call. The stable call identity is
+// call_id; the upstream item id (when present) is validated but not carried
+// over the Chat bridge, which has no separate item-identity field.
+func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, lim Limits) (*Message, *RouterError) {
+	for k := range obj {
+		switch k {
+		case "type", "id", "call_id", "name", "arguments", "status", "namespace", "caller":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
+		var id string
+		if err := json.Unmarshal(rawID, &id); err != nil || id == "" {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
+		}
+	}
+	var callID string
+	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
+		_ = json.Unmarshal(rawC, &callID)
+	}
+	if err := validateToolName(callID); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	}
+	var name string
+	if rawN, ok := obj["name"]; ok && !isNull(rawN) {
+		_ = json.Unmarshal(rawN, &name)
+	}
+	if err := validateToolName(name); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.name' %s", prefix, err.Error())}
+	}
+	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
+		var ns string
+		if err := json.Unmarshal(rawNS, &ns); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.namespace' must be a string", prefix)}
+		}
+		if ns != "" {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("'%s.namespace' namespaced tools require a same-protocol route", prefix)}
+		}
+	}
+	if rawCaller, ok := obj["caller"]; ok && !isNull(rawCaller) {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("'%s.caller' programmatic invocation requires a same-protocol route", prefix)}
+	}
+	if rawS, ok := obj["status"]; ok && !isNull(rawS) {
+		var s string
+		if err := json.Unmarshal(rawS, &s); err != nil ||
+			(s != "in_progress" && s != "completed" && s != "incomplete") {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.status' must be 'in_progress', 'completed' or 'incomplete'", prefix)}
+		}
+	}
+	args, rerr := decodeResponsesArguments(prefix, obj["arguments"], lim)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return &Message{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: callID, Name: name, Arguments: args}}}, nil
+}
+
+// decodeResponsesFunctionCallOutput decodes one function_call_output item
+// into a tool message carrying one result. String output is exact; an array
+// of text parts is concatenated in order as an approximation; any other
+// output shape requires a same-protocol route.
+func decodeResponsesFunctionCallOutput(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*Message, *RouterError) {
+	for k := range obj {
+		switch k {
+		case "type", "id", "call_id", "output", "status", "name", "namespace", "caller":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	var callID string
+	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
+		_ = json.Unmarshal(rawC, &callID)
+	}
+	if err := validateToolName(callID); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	}
+	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
+		var id string
+		if err := json.Unmarshal(rawID, &id); err != nil || id == "" {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
+		}
+	}
+	for _, k := range []string{"status", "name", "namespace"} {
+		if rawV, ok := obj[k]; ok && !isNull(rawV) {
+			var s string
+			if err := json.Unmarshal(rawV, &s); err != nil || s == "" {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.%s' must be a string", prefix, k)}
+			}
+		}
+	}
+	if rawCaller, ok := obj["caller"]; ok && !isNull(rawCaller) {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("'%s.caller' programmatic invocation requires a same-protocol route", prefix)}
+	}
+	content := ""
+	if rawOut, ok := obj["output"]; ok && !isNull(rawOut) {
+		var s string
+		if err := json.Unmarshal(rawOut, &s); err == nil {
+			content = s
+		} else {
+			var parts []map[string]json.RawMessage
+			if err := json.Unmarshal(rawOut, &parts); err != nil {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.output' must be a string or an array of text parts", prefix)}
+			}
+			var sb strings.Builder
+			for pi, p := range parts {
+				if p == nil {
+					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.output' must contain content part objects", prefix)}
+				}
+				var typ string
+				if rawT, ok := p["type"]; ok && !isNull(rawT) {
+					_ = json.Unmarshal(rawT, &typ)
+				}
+				if typ != "input_text" {
+					return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: fmt.Sprintf("'%s.output[%d]' block type %q requires a same-protocol route", prefix, pi, typ)}
+				}
+				var text string
+				if rawT, ok := p["text"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &text) != nil {
+					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.output[%d].text' must be a string", prefix, pi)}
+				}
+				sb.WriteString(text)
+			}
+			content = sb.String()
+			lose(prefix+".output", "tool result parts are concatenated to text", true)
+		}
+	}
+	if len(content) > lim.MaxArgsChars {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.output' exceeds the size bound", prefix)}
+	}
+	return &Message{Role: RoleTool, Results: []ToolResult{{CallID: callID, Content: content}}}, nil
+}
+
+// decodeResponsesArguments validates a JSON-stringified tool argument value:
+// it must decode to a JSON object (never a scalar or array) and is
+// preserved as compact raw JSON without a float64 round-trip, so large
+// integers and number literals survive exactly. Absent, null or empty input
+// means "no arguments" and is carried as an explicit empty object so empty
+// tools never vanish.
+func decodeResponsesArguments(prefix string, raw json.RawMessage, lim Limits) (json.RawMessage, *RouterError) {
+	bad := &RouterError{Status: 400, Code: CodeInvalidRequest,
+		Msg: fmt.Sprintf("'%s.arguments' must be a JSON string holding an object", prefix)}
+	if len(raw) == 0 || isNull(raw) {
+		return json.RawMessage("{}"), nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, bad
+	}
+	if strings.TrimSpace(s) == "" {
+		return json.RawMessage("{}"), nil
+	}
+	if len(s) > lim.MaxArgsChars {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.arguments' exceeds the size bound", prefix)}
+	}
+	trimmed := bytes.TrimSpace([]byte(s))
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, bad
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(s)); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.arguments' must be valid JSON", prefix)}
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+// decodeResponsesTool validates one ordinary function tool definition. Any
+// other tool type — hosted search, computer use, MCP, code execution,
+// image generation, custom freeform tools — has no Chat bridge mapping and
+// is rejected specifically, in both modes.
+func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolDef, *RouterError) {
+	prefix := fmt.Sprintf("tools[%d]", i)
+	for k := range item {
+		switch k {
+		case "type", "name", "description", "parameters", "strict":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
+	}
+	var typ string
+	if raw, ok := item["type"]; ok && !isNull(raw) {
+		if err := json.Unmarshal(raw, &typ); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
+		}
+	}
+	if typ != "" && typ != "function" {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", typ)}
+	}
+	var name string
+	if rawN, ok := item["name"]; ok && !isNull(rawN) {
+		_ = json.Unmarshal(rawN, &name)
+	}
+	if err := validateToolName(name); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.name' %s", prefix, err.Error())}
+	}
+	var desc string
+	if rawD, ok := item["description"]; ok && !isNull(rawD) {
+		if err := json.Unmarshal(rawD, &desc); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.description' must be a string", prefix)}
+		}
+	}
+	schema := json.RawMessage(`{"type":"object"}`)
+	if rawP, ok := item["parameters"]; ok && !isNull(rawP) {
+		if len(rawP) > lim.MaxArgsChars {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.parameters' exceeds the size bound", prefix)}
+		}
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(rawP))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.parameters' must be valid JSON", prefix)}
+		}
+		if _, isObj := v.(map[string]any); !isObj {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.parameters' must be a JSON object", prefix)}
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, rawP); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.parameters' must be valid JSON", prefix)}
+		}
+		schema = append(json.RawMessage(nil), compact.Bytes()...)
+	}
+	if rawS, ok := item["strict"]; ok && !isNull(rawS) {
+		var b bool
+		if err := json.Unmarshal(rawS, &b); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
+		}
+		if b {
+			lose(prefix+".strict", "strict schema adherence is not carried over the bridge", false)
+		}
+	}
+	return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
+}
+
+// decodeResponsesToolChoice validates the tool_choice control. The string
+// union maps onto the IR exactly; a named function choice must reference a
+// retained tool (checked by the caller). An allowed_tools set has no Chat
+// bridge contract: it is validated, then reported as a dropped loss so
+// strict policy refuses it and lossy mode reconciles to no forced choice.
+// Hosted-tool choices have no mapping and are refused.
+func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool)) (*ToolChoice, bool, *RouterError) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		switch s {
+		case "none":
+			return &ToolChoice{Mode: "none"}, false, nil
+		case "auto":
+			return &ToolChoice{Mode: "auto"}, false, nil
+		case "required":
+			return &ToolChoice{Mode: "any"}, false, nil
+		default:
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice' must be 'none', 'auto', 'required' or a tool reference"}
+		}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'tool_choice' must be 'none', 'auto', 'required' or a tool reference"}
+	}
+	for k := range obj {
+		switch k {
+		case "type", "name", "mode", "tools", "server_label":
+		default:
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice."+k)}
+		}
+	}
+	var typ string
+	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
+		_ = json.Unmarshal(rawT, &typ)
+	}
+	switch typ {
+	case "function":
+		var name string
+		if rawN, ok := obj["name"]; ok && !isNull(rawN) {
+			_ = json.Unmarshal(rawN, &name)
+		}
+		if err := validateToolName(name); err != nil {
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'tool_choice.name' %s", err.Error())}
+		}
+		for _, k := range []string{"mode", "tools", "server_label"} {
+			if rawV, ok := obj[k]; ok && !isNull(rawV) {
+				return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice."+k)}
+			}
+		}
+		return &ToolChoice{Mode: "specific", Name: name}, false, nil
+	case "allowed_tools":
+		var mode string
+		if rawM, ok := obj["mode"]; ok && !isNull(rawM) {
+			_ = json.Unmarshal(rawM, &mode)
+		}
+		if mode != "auto" && mode != "required" {
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice.mode' must be 'auto' or 'required'"}
+		}
+		rawT, ok := obj["tools"]
+		if !ok || isNull(rawT) {
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice.tools' is required for allowed tool sets"}
+		}
+		var refs []map[string]json.RawMessage
+		if err := json.Unmarshal(rawT, &refs); err != nil {
+			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice.tools' must be an array of tool references"}
+		}
+		for ti, ref := range refs {
+			for k := range ref {
+				if k != "type" && k != "name" {
+					return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", fmt.Sprintf("tool_choice.tools[%d].%s", ti, k))}
+				}
+			}
+		}
+		lose("tool_choice", "allowed tool sets have no Chat bridge mapping", false)
+		return nil, true, nil
+	case "file_search", "web_search_preview", "computer", "computer_use_preview",
+		"mcp", "code_interpreter", "image_generation", "custom",
+		"apply_patch", "shell", "programmatic_tool_calling":
+		return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: fmt.Sprintf("Tool choice type %q requires a same-protocol route", typ)}
+	default:
+		return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'tool_choice.type' must be a reviewed tool reference"}
+	}
+}
