@@ -140,10 +140,9 @@ call ids, no thought controls.
   id/status/kind/args/hash; Gemini→Responses keeps text→call→text order;
   Responses→Gemini holds pending calls in logical `output_index` order and
   refuses crossing text before reorder; duplicate terminal text fixed.
-  JSON translators: `TranslateResponsesJSONToGemini` (Responses ingress →
-  Gemini upstream), `TranslateGeminiJSONToResponses` (Gemini ingress →
-  Responses upstream). Codec modules stay <700 lines each after the order
-  helper extraction.
+  JSON response translators follow the upstream→client mapping in
+  `go/README.md`. Codec modules stay <700 lines each after the order helper
+  extraction.
 - [ ] Unfinished review item: Gemini-source `stopSequences` length cap (>5)
   validation is a known TODO owned by the parallel Gemini→Anthropic worker,
   not enforced in this tree; do not claim >5 Gemini-source sequences are

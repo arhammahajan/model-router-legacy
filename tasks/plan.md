@@ -103,7 +103,7 @@ or routed here and are not marked done.
     decode via `DecodeResponsesForGemini`, policy via provider compatibility
     only, encode once via `EncodeGeminiRequest`; URL-owned
     `generateContent` / `streamGenerateContent?alt=sse`; JSON via
-    `TranslateResponsesJSONToGemini`; upstream Content-Type selects the SSE
+    `TranslateGeminiJSONToResponses`; upstream Content-Type selects the SSE
     vs array decoder; lazy Responses committer, typed pre-commit 502/504,
     post-commit single `response.failed`; post-translation JSON bound to
     `max_body_bytes`). [done]
@@ -166,9 +166,10 @@ or routed here and are not marked done.
     `DecodeGeminiForResponses` with the URL-owned public model and
     method-derived stream mode, policy via provider compatibility only,
     encode once via `EncodeResponsesRequest` with forced `store:false`;
-    JSON via `TranslateGeminiJSONToResponses`; commitment-aware streams via
+    JSON via `TranslateResponsesJSONToGemini`; commitment-aware streams via
     SSE or incremental-JSON-array translators following the requested `alt`;
-    typed pre-commit 502/504, post-commit single `response.failed`; translated
+    typed pre-commit 502/504, post-commit Gemini SSE sanitized error or
+    unclosed JSON array; translated
     JSON bounded by `max_body_bytes` after translation). [done]
 20. **Gemini→Anthropic**.
     Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named

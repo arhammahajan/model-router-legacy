@@ -341,10 +341,15 @@ field, 8 MiB aggregate, 1024 calls). No goroutines, no dry-run encode.
 
 ## Translation scope (Responses ↔ Gemini)
 
-Typed IR only (`internal/protocol`); same no-`map[string]any` rule. JSON
-translators are `TranslateResponsesJSONToGemini` (Responses ingress →
-Gemini upstream) and `TranslateGeminiJSONToResponses` (Gemini ingress →
-Responses upstream). Covered: ordered text messages, ordinary function
+Typed IR only (`internal/protocol`); same no-`map[string]any` rule. Response
+translators run from the upstream dialect back to the client:
+
+| Client ingress | Upstream | JSON response translator |
+| --- | --- | --- |
+| Responses | Gemini | `TranslateGeminiJSONToResponses` |
+| Gemini | Responses | `TranslateResponsesJSONToGemini` |
+
+Covered: ordered text messages, ordinary function
 tools (definitions, `none`/`auto`/`required`/named choice, parallel-call
 identity in history and streamed output), `temperature`, `top_p`,
 `max_output_tokens`/`maxOutputTokens`, `stream`. Destination loss plans are
@@ -352,8 +357,9 @@ enforced against the provider compatibility only (the client cannot select
 lossy); strict refuses any planned loss pre-I/O with 400, before any
 upstream request.
 
-Request rules: Responses `store:false` is forced on the Gemini wire
-(explicit `store:true` is a diagnosed loss); Responses stateful references
+Request rules: Gemini ingress forces `store:false` on the Responses upstream
+wire. Responses ingress sends no `store` field to Gemini (explicit source
+`store:true` is a diagnosed loss); Responses stateful references
 (`previous_response_id`, `conversation`, `prompt`, `background:true`) are
 refused pre-I/O — no conversation store. Gemini source `stopSequences`
 shape is validated (array of non-empty strings, malformed 400 in both
@@ -373,8 +379,9 @@ parsing a JSON-looking inner string). The reverse keeps a Responses output
 string verbatim in `response.output`. IDs are opaque bounded strings,
 preserved exactly; missing ids mint router-local compat ids
 (`g2r-call-N` scope; stream path skips seen ids and fails closed on a late
-supplied-id collision); present invalid members are rejected, including a
-minimal legacy `created_at` allowance. Ordered parts: Gemini→Responses
+supplied-id collision). A legacy minimal `response.created` envelope with
+only an id is accepted; any additional supplied members are validated.
+Ordered parts: Gemini→Responses
 emits `text → call → text` in response-part order in JSON and streams;
 Responses→Gemini holds pending complete calls until all lower output items
 close and emits in logical `output_index` order — higher text crossing an
