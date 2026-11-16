@@ -561,3 +561,33 @@ message_start compatibility case omits model metadata; source facts must retain
 that absence, never invent a provider model. Only narrowly justified semantic
 metadata guards may change, and complete-response wire validation must remain
 strict. No additional runtime streaming source row is claimed yet.
+
+## Next source codecs staged and reviewed
+
+The initial Responses source artifact was held out of main after root probes
+accepted contradictory created/done/terminal data. Dependency `f518ba7` and
+correction `29b9d72` now stage the corrected codec: raw terminal array lineage is
+checked before canonicalization; done payloads, source item IDs, content hashes,
+empty argument bytes, ordering limitations, and pending identities are explicit.
+Root `ee3de5d` also preserves each done item status through terminal validation,
+with message/tool regressions. This does not force item status to equal overall
+response status. There are no runtime callers yet.
+
+The probes also exposed pending identity retention before semantic BlockOpen on
+the live Chat source path. Root `2e51011` bounds these unfinished ID/name strings
+separately until they enter lifecycle validation, then releases their pending
+budget. Fail-before/pass-after tests cover both field kinds and the handoff.
+
+Chat target artifact `ca67338` and root absence fix `cdad67f` are staged, unwired.
+Anthropic source artifacts `c78e424`/`85fe0a0` preserve minimal-start model absence
+without changing complete wire validation. Root `eacd6f4` closes the content phase
+at message_delta: blocks must already be closed and later content fails. Multiple
+subsequent cumulative usage updates still retain their established semantics.
+
+Runtime acceptance after the pending-identity fix remains 234/234 external cases,
+78 runner units, and the six-package race suite. Responses source late-model
+compatibility still needs a typed update event: accepted existing minimal
+response.created traces omit model and report it later. That refinement is
+delegated; no fixtures may invent a value to satisfy the IR. Anthropic runtime
+cutover is delegated separately. No additional source-row runtime migration is
+claimed at this staging checkpoint.

@@ -56,10 +56,18 @@ Architecture correction (priority before further feature expansion):
 - [x] Independent Chat-source streaming cutover review accepted with no
   findings; cross-target name policy, opaque IDs, and Abort-idempotency
   regressions integrated and verified with race detection.
-- [ ] Remaining streaming source rows: Responses and Anthropic source decoders
-  and the reusable Chat target encoder are delegated in isolated worktrees.
-  Preserve real optional upstream metadata; no new runtime source row claimed.
-  Gemini source migration follows.
+- [x] Harden pending Chat tool identities before BlockOpen/lifecycle validation;
+  incomplete IDs/names now have a separate bounded retention budget.
+- [x] Stage shared Anthropic source decoder and reusable Chat target encoder.
+  Preserve omitted Anthropic model metadata; root enforces the message_delta
+  content-phase boundary. These codecs have no runtime callers yet.
+- [x] Integrate staged Responses source boundary/lineage corrections: validate
+  created cores, done payloads, raw terminal item IDs/positions, canonical empty
+  args, pending IDs, and unchanged per-item terminal status.
+- [ ] Preserve late Responses model reporting as typed events; implementation
+  delegated. Do not invent metadata or alter accepted minimal-start fixtures.
+- [ ] Anthropic-source runtime cutover is delegated; Responses cutover waits for
+  the metadata refinement. Gemini source migration remains pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
