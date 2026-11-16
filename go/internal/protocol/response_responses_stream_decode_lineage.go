@@ -273,16 +273,11 @@ func checkRawToolLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterErr
 		return rsBad()
 	}
 	// Source-absent arguments canonicalize to "{}": an empty
-	// accumulation agrees with either "" or "{}" on the wire.
-	want := s.args.String()
-	if want == "" {
-		want = "{}"
-	}
-	got := argsStr
-	if got == "" {
-		got = "{}"
-	}
-	if got != want {
+	// accumulation agrees with either "" or "{}" on the wire. Valid
+	// objects compare canonically (whitespace-insensitive,
+	// numeric-preserving); malformed payloads compare raw so the typed
+	// classification survives.
+	if !responsesCanonicalArgsEqual(argsStr, s.args.String()) {
 		return contradictory
 	}
 	return nil

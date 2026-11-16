@@ -49,16 +49,37 @@ func r2cArgsDone(s string) string {
 }
 
 func r2cTerminalCompleted(text, args string) string {
-	return "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"," +
+	return "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-4.1\",\"status\":\"completed\"," +
 		"\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":" + quoteForR2C(text) + ",\"annotations\":[]}]}," +
 		"{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_abc\",\"name\":\"get_time\",\"arguments\":" + quoteForR2C(args) + "}]," +
 		"\"usage\":{\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":10},\"output_tokens\":12,\"total_tokens\":112}}}\n\n"
 }
 
+// Full-lifecycle done markers required by the official Responses stream
+// contract (output_text.done → content_part.done → output_item.done) and
+// proven by the passing realistic wire test. Legacy minimal fixtures that
+// omitted them contradict the terminal lineage (doneStatus stays empty).
+func r2cTextDone(s string) string {
+	return "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\",\"text\":" + quoteForR2C(s) + "}\n\n"
+}
+
+func r2cPartDone(s string) string {
+	return "event: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\",\"part\":{\"type\":\"output_text\",\"text\":" + quoteForR2C(s) + ",\"annotations\":[]}}\n\n"
+}
+
+func r2cItemDoneMsg(s string) string {
+	return "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":" + quoteForR2C(s) + ",\"annotations\":[]}]}}\n\n"
+}
+
+func r2cItemDoneTool(args string) string {
+	return "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_abc\",\"name\":\"get_time\",\"arguments\":" + quoteForR2C(args) + "}}\n\n"
+}
+
 func TestR2CStreamTextAndTool(t *testing.T) {
 	upstream := r2cCreated() + r2cItemAddedMsg() + r2cPartAdded() +
-		r2cTextDelta("Hello") + r2cFuncAdded() + r2cArgsDelta(`{"tz":"`) + r2cArgsDelta(`UTC"}`) +
-		r2cArgsDone(`{"tz":"UTC"}`) + r2cTerminalCompleted("Hello", `{"tz":"UTC"}`)
+		r2cTextDelta("Hello") + r2cTextDone("Hello") + r2cPartDone("Hello") + r2cItemDoneMsg("Hello") +
+		r2cFuncAdded() + r2cArgsDelta(`{"tz":"`) + r2cArgsDelta(`UTC"}`) +
+		r2cArgsDone(`{"tz":"UTC"}`) + r2cItemDoneTool(`{"tz":"UTC"}`) + r2cTerminalCompleted("Hello", `{"tz":"UTC"}`)
 	out, rerr := runR2CStream(t, upstream, true, DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("stream failed: %v", rerr)
@@ -92,7 +113,8 @@ func TestR2CStreamFailures(t *testing.T) {
 	}
 	// Contradictory terminal fails, no success marker.
 	upstream := r2cCreated() + r2cItemAddedMsg() + r2cPartAdded() + r2cTextDelta("Hello") +
-		r2cFuncAdded() + r2cArgsDelta(`{}`) + r2cArgsDone(`{}`) +
+		r2cTextDone("Hello") + r2cPartDone("Hello") + r2cItemDoneMsg("Hello") +
+		r2cFuncAdded() + r2cArgsDelta(`{}`) + r2cArgsDone(`{}`) + r2cItemDoneTool(`{}`) +
 		r2cTerminalCompleted("DIFFERENT", `{}`)
 	out, rerr := runR2CStream(t, upstream, true, DefaultLimits())
 	if rerr == nil || rerr.Status != 502 {
@@ -116,10 +138,15 @@ func TestR2CStreamFailures(t *testing.T) {
 	if _, rerr := runR2CStream(t, big, true, lim); rerr == nil {
 		t.Fatalf("overlong frame must fail")
 	}
-	// Empty-arg tool still emits identity.
-	upstream = r2cCreated() + r2cFuncAdded() +
-		"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"output_index\":1,\"item_id\":\"fc_1\",\"arguments\":\"\"}\n\n" +
-		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"," +
+	// Empty-arg tool still emits identity. Dense indexing: the single
+	// tool is output_index 0 (position 0 holds output_index 0 per the
+	// terminal lineage contract); the legacy sparse index 1 with a
+	// single-item output contradicts dense positions.
+	upstream = r2cCreated() +
+		"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"in_progress\",\"call_id\":\"call_abc\",\"name\":\"get_time\",\"arguments\":\"\"}}\n\n" +
+		"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc_1\",\"arguments\":\"\"}\n\n" +
+		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_abc\",\"name\":\"get_time\",\"arguments\":\"\"}}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-4.1\",\"status\":\"completed\"," +
 		"\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_abc\",\"name\":\"get_time\",\"arguments\":\"\"}]," +
 		"\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}\n\n"
 	out, rerr = runR2CStream(t, upstream, false, DefaultLimits())
@@ -199,7 +226,8 @@ func TestR2CStreamRealisticEmptyAnnotations(t *testing.T) {
 func TestR2CStreamReasoningUsage(t *testing.T) {
 	upstream := r2cCreated() + r2cItemAddedMsg() + r2cPartAdded() + r2cTextDelta("hi") +
 		"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\",\"text\":\"hi\"}\n\n" +
-		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"," +
+		r2cPartDone("hi") + r2cItemDoneMsg("hi") +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-4.1\",\"status\":\"completed\"," +
 		"\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}]}]," +
 		"\"usage\":{\"input_tokens\":7,\"input_tokens_details\":{\"cached_tokens\":4},\"output_tokens\":3,\"output_tokens_details\":{\"reasoning_tokens\":2},\"total_tokens\":10}}}\n\n"
 	out, rerr := runR2CStream(t, upstream, true, DefaultLimits())

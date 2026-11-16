@@ -395,9 +395,11 @@ func (d *ResponsesStreamDecoder) onArgsDone(body map[string]json.RawMessage) *Ro
 	if err := json.Unmarshal(rawA, &finalArgs); err != nil {
 		return rsBad()
 	}
-	// The done arguments must match the accumulated deltas exactly;
-	// otherwise the stream contradicts itself.
-	if finalArgs != s.args.String() {
+	// The done arguments must agree with the accumulated deltas
+	// canonically (whitespace-insensitive, numeric-preserving); otherwise
+	// the stream contradicts itself. Malformed payloads fall back to raw
+	// exactness and classify later at output_item.done.
+	if !responsesCanonicalArgsEqual(finalArgs, s.args.String()) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream sent contradictory tool arguments"}
 	}

@@ -217,7 +217,7 @@ func TestResponsesReasoningEchoOutputItemsStillRejected(t *testing.T) {
 // same echo contract must hold on the streaming path.
 func rechoChatSSEWithReasoning(t *testing.T, reasoningFrag string) (string, *RouterError) {
 	t.Helper()
-	terminal := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"," +
+	terminal := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-4.1\",\"status\":\"completed\"," +
 		"\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}]}]," +
 		"\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"total_tokens\":10}"
 	if reasoningFrag != "" {
@@ -226,6 +226,7 @@ func rechoChatSSEWithReasoning(t *testing.T, reasoningFrag string) (string, *Rou
 	terminal += "}}\n\n"
 	upstream := r2cCreated() + r2cItemAddedMsg() + r2cPartAdded() + r2cTextDelta("hi") +
 		"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\",\"text\":\"hi\"}\n\n" +
+		r2cPartDone("hi") + r2cItemDoneMsg("hi") +
 		terminal
 	return runR2CStream(t, upstream, true, DefaultLimits())
 }

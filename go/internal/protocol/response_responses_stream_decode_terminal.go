@@ -323,7 +323,7 @@ func (d *ResponsesStreamDecoder) validateToolDoneItem(rawItem json.RawMessage, s
 	if err := json.Unmarshal(rawArgs, &argsStr); err != nil {
 		return rsBad()
 	}
-	if argsStr != s.args.String() {
+	if !responsesCanonicalArgsEqual(argsStr, s.args.String()) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream terminal output contradicts streamed deltas"}
 	}

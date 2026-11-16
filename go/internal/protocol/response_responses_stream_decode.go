@@ -350,6 +350,31 @@ func rsUnrep(what string) *RouterError {
 		Msg: fmt.Sprintf("Upstream response feature %q has no representation", what)}
 }
 
+// responsesCanonicalArgsEqual reports whether two streamed tool-argument
+// payloads agree canonically: source-absent "" normalizes to "{}", valid
+// JSON objects compare via CompactArgs (whitespace-insensitive,
+// numeric-token-preserving via json.Compact), and non-object/malformed
+// payloads fall back to raw exactness so the typed malformed
+// classification at output_item.done survives. This mirrors the legacy
+// Responses→Anthropic canonical compare (compactChatArgs on both sides at
+// arguments.done/item.done/terminal), which is why the long-standing
+// tool-first positive carries arguments.done {"tz":"UTC"} against
+// item.done {"tz": "UTC"}.
+func responsesCanonicalArgsEqual(a, b string) bool {
+	if a == "" {
+		a = "{}"
+	}
+	if b == "" {
+		b = "{}"
+	}
+	ca, errA := CompactArgs(json.RawMessage(a))
+	cb, errB := CompactArgs(json.RawMessage(b))
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return string(ca) == string(cb)
+}
+
 // responsesStreamObject decodes a JSON object under an allowlist with the
 // same-source null-tolerant policy (r2aCheckEventKeys precedent): unknown
 // null members are newer defaults and pass; unknown non-null members fail

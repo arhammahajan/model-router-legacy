@@ -174,10 +174,19 @@ func TestR2AStreamTextLifecycle(t *testing.T) {
 	if strings.Join(r2aEventNames(evs), ",") != strings.Join(want, ",") {
 		t.Fatalf("bad lifecycle: %v", r2aEventNames(evs))
 	}
-	// Start carries usage zeros as documented placeholders.
+	// Start carries usage zeros as documented placeholders. The shared
+	// Anthropic encoder omits zero cache buckets (unified zero-bucket
+	// policy: encodeAnthropicUsage only emits creation/read when >0), so
+	// the Responses row placeholder is the 2-key zero form; absent cache
+	// keys read as zero, never as unknown.
 	startUsage := evs[0].data["message"].(map[string]any)["usage"].(map[string]any)
-	for _, k := range []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+	for _, k := range []string{"input_tokens", "output_tokens"} {
 		if startUsage[k] != float64(0) {
+			t.Fatalf("start usage must be zero placeholder: %v", startUsage)
+		}
+	}
+	for _, k := range []string{"cache_creation_input_tokens", "cache_read_input_tokens"} {
+		if v, ok := startUsage[k]; ok && v != float64(0) {
 			t.Fatalf("start usage must be zero placeholder: %v", startUsage)
 		}
 	}
@@ -346,9 +355,14 @@ func TestR2AStreamIdentity(t *testing.T) {
 }
 
 func TestR2AStreamIncomplete(t *testing.T) {
-	in := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aTextDelta(2, 0, "par") +
-		r2aTextDone(3, 0, "par") + r2aTextItemDone(4, 0, "par") +
-		r2aTerminal(5, true, r2aTextOutput("par"), r2aUsage())
+	// Full official lifecycle: item.added → part.added → delta →
+	// text.done → part.done → item.done → incomplete terminal. Legacy
+	// sparse fixtures omitted part.added/part.done; the source decoder
+	// opens the semantic block at content_part.added (BlockOpen), so
+	// deltas without it contradict the stream.
+	in := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) + r2aTextDelta(3, 0, "par") +
+		r2aTextDone(4, 0, "par") + r2aPartDone(5, 0, "par") + r2aTextItemDone(6, 0, "par") +
+		r2aTerminal(7, true, r2aTextOutput("par"), r2aUsage())
 	out, rerr := runR2AStream(t, in, DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("translate: %+v", rerr)
@@ -415,9 +429,9 @@ func (r *r2aCountReader) Read(p []byte) (int, error) {
 }
 
 func TestR2AStreamWriteFailureStopsReads(t *testing.T) {
-	in := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aTextDelta(2, 0, "Hello") +
-		r2aTextDone(3, 0, "Hello") + r2aTextItemDone(4, 0, "Hello") +
-		r2aTerminal(5, false, r2aTextOutput("Hello"), r2aUsage())
+	in := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) + r2aTextDelta(3, 0, "Hello") +
+		r2aTextDone(4, 0, "Hello") + r2aPartDone(5, 0, "Hello") + r2aTextItemDone(6, 0, "Hello") +
+		r2aTerminal(7, false, r2aTextOutput("Hello"), r2aUsage())
 	var frames []string
 	for _, f := range strings.SplitAfter(in, "\n\n") {
 		if strings.TrimSpace(f) != "" {
@@ -432,8 +446,13 @@ func TestR2AStreamWriteFailureStopsReads(t *testing.T) {
 		t.Fatalf("write failure must fail: %v", rerr)
 	}
 	// The first downstream write fails, so upstream reads must stop
-	// immediately instead of draining the stream.
-	if rdr.idx > 2 {
+	// immediately instead of draining the stream. The semantic block
+	// opens at content_part.added (BlockOpen emits message_start +
+	// content_block_start there; item.added alone emits nothing), so the
+	// valid prefix consumes 3 frames (created, item.added, part.added)
+	// before the first write fails — not 2 as in the legacy sparse
+	// lifecycle where the first delta triggered the start.
+	if rdr.idx > 3 {
 		t.Fatalf("reads continued after write failure: %d frames consumed", rdr.idx)
 	}
 	// No second attempt may emit a success marker after the failure.
@@ -443,9 +462,9 @@ func TestR2AStreamWriteFailureStopsReads(t *testing.T) {
 }
 
 func TestR2AStreamNoReadPastTerminal(t *testing.T) {
-	terminal := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aTextDelta(2, 0, "Hi") +
-		r2aTextDone(3, 0, "Hi") + r2aTextItemDone(4, 0, "Hi") +
-		r2aTerminal(5, false, r2aTextOutput("Hi"), r2aUsage())
+	terminal := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) + r2aTextDelta(3, 0, "Hi") +
+		r2aTextDone(4, 0, "Hi") + r2aPartDone(5, 0, "Hi") + r2aTextItemDone(6, 0, "Hi") +
+		r2aTerminal(7, false, r2aTextOutput("Hi"), r2aUsage())
 	trailing := "data: {not valid json}\n\n"
 	// Each Read delivers one frame; the translator must return right after
 	// the terminal without processing the next generation's bytes (which
