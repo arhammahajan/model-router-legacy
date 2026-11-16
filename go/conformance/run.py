@@ -33,9 +33,11 @@ Optional structured SSE expectations (expect.sse), all keys optional:
                            # repeats (not duplicates) earlier deltas (responses);
                            # stable chunk IDs, stable tool-call indexes/IDs and
                            # a non-null terminal finish reason (chat);
-                           # message_start/stop framing, block lifecycle and
-                           # terminal usage without matching model content as
-                           # event framing (anthropic)
+                           # one message_start/stop pair, event/payload type
+                           # agreement, block lifecycle with matching delta
+                           # types, unique tool ids with exact JSON-object
+                           # arg reassembly, and required terminal usage
+                           # with stop_reason (anthropic)
   "joined_tool_args": {"0": "<args>"}
                            # chat only: fragments at each tool index must join
                            # to exactly this string (chunking-independent)
@@ -327,19 +329,77 @@ def check_chat_integrity(frames: list[dict], where: str,
     return failures
 
 
+_ANTHROPIC_TOP_KEYS = {
+    "message_start": {"type", "message"},
+    "content_block_start": {"type", "index", "content_block"},
+    "content_block_delta": {"type", "index", "delta"},
+    "content_block_stop": {"type", "index"},
+    "message_delta": {"type", "delta", "usage"},
+    "message_stop": {"type"},
+    "ping": {"type"},
+    "error": {"type", "error"},
+}
+
+_ANTHROPIC_STOPS = {"end_turn", "max_tokens", "stop_sequence", "tool_use"}
+
+_ANTHROPIC_COUNTERS = ("input_tokens", "output_tokens",
+                       "cache_creation_input_tokens", "cache_read_input_tokens")
+
+_ANTHROPIC_NULLABLE_USAGE = {"cache_creation", "output_tokens_details",
+                             "server_tool_use", "service_tier", "speed",
+                             "inference_geo"}
+
+_ANTHROPIC_MESSAGE_KEYS = {"id", "type", "role", "model", "content",
+                           "stop_reason", "stop_sequence", "usage"}
+
+_ANTHROPIC_BLOCK_KEYS = {"type", "id", "name", "input", "text", "citations"}
+
+
+def _anthropic_count(value) -> bool:
+    """Non-negative int counter (bool is never a valid count)."""
+    return type(value) is int and value >= 0
+
+
+def _check_anthropic_usage(obj, what: str, where: str, pos: int,
+                           failures: list[str],
+                           require_input: bool, require_output: bool) -> None:
+    """Validate an Anthropic usage object without echoing its values."""
+    if not isinstance(obj, dict):
+        failures.append(f"{where}: {what} usage must be an object at {pos}")
+        return
+    for key, val in obj.items():
+        if key in _ANTHROPIC_COUNTERS:
+            if val is None:
+                continue  # absent
+            if not _anthropic_count(val):
+                failures.append(
+                    f"{where}: {what} usage.{key} must be a non-negative int "
+                    f"at {pos}")
+        elif key in _ANTHROPIC_NULLABLE_USAGE or val is None:
+            continue  # documented nulls, or forward-compatible absence
+        else:
+            failures.append(
+                f"{where}: unexpected {what} usage field {key!r} at {pos}")
+    if require_input and not _anthropic_count(obj.get("input_tokens")):
+        failures.append(
+            f"{where}: {what} usage.input_tokens must be a non-negative int "
+            f"at {pos}")
+    if require_output and not _anthropic_count(obj.get("output_tokens")):
+        failures.append(
+            f"{where}: {what} usage.output_tokens must be a non-negative int "
+            f"at {pos}")
+
+
 def check_anthropic_integrity(frames: list[dict], where: str) -> list[str]:
     """Block lifecycle/identity and terminal usage across an Anthropic stream.
 
-    Success streams open with message_start and close with message_stop.
-    Each content_block_start opens one int index carrying a text or tool_use
-    block; deltas and stops must reference a started, unstopped index; a
-    stop closes its index exactly once. message_delta carries the terminal
-    stop_reason plus output usage; message_start carries input usage (the
-    Responses-upstream bridge may emit input_tokens 0 as an explicit
-    placeholder because Responses usage arrives late, corrected in the
-    terminal delta). Model text that mentions "event:" inside a JSON string
-    is never framing: only line-start event:/data: tokens parsed by
-    parse_sse count here.
+    Success streams open once with message_start and close once with
+    message_stop; the single message_delta between them carries the
+    authoritative usage and stop_reason. Each content_block_start opens one
+    unique non-negative index carrying a text or tool_use block; deltas and
+    stops must reference a started, unstopped index with a matching delta
+    type; tool_use ids are unique and their fragments reassemble to one JSON
+    object. Empty text blocks and fully seeded tool inputs need no deltas.
     """
     failures: list[str] = []
     if not frames:
@@ -347,114 +407,323 @@ def check_anthropic_integrity(frames: list[dict], where: str) -> list[str]:
     tokens = [sse_token(f) for f in frames]
     if "[DONE]" in tokens:
         failures.append(f"{where}: Anthropic stream must not contain data: [DONE]")
-    payloads, errors = _json_frames(frames)
-    failures += [f"{where}: {e}" for e in errors]
-    if not payloads:
-        return failures + [f"{where}: empty Anthropic stream"]
-    events = [f["event"] for f in frames]
-    known = {"message_start", "content_block_start", "content_block_delta",
-             "content_block_stop", "message_delta", "message_stop", "ping", "error"}
-    for ev in events:
-        if ev not in known:
-            failures.append(f"{where}: unknown Anthropic event {ev!r}")
-    if events[0] != "message_start":
-        failures.append(
-            f"{where}: first event {events[0]!r}, want 'message_start'")
-    if events[-1] != "message_stop":
-        failures.append(
-            f"{where}: last event {events[-1]!r}, want 'message_stop'")
-    started: dict[int, str] = {}  # index -> block type
-    stopped: set[int] = set()
-    tool_ids: dict[int, str] = {}
-    tool_names: dict[int, str] = {}
-    seen_delta = False
-    for pos, (frame, p) in enumerate(zip(frames, payloads)):
-        if not isinstance(p, dict):
-            failures.append(f"{where}: frame {pos} not a JSON object")
+    # Decode each frame in place so framing and payload stay aligned: the
+    # event label must equal the payload type, and only line-start event:
+    # tokens parsed by parse_sse count as framing (model text mentioning
+    # "event:" inside a JSON string never does).
+    payloads: list[dict | None] = []
+    for pos, frame in enumerate(frames):
+        event, data = frame.get("event"), frame.get("data", "")
+        if data == "[DONE]":
+            payloads.append(None)
             continue
+        if data == "":
+            if event == "ping":
+                payloads.append({"type": "ping"})
+                continue
+            failures.append(f"{where}: empty SSE data frame at {pos}")
+            payloads.append(None)
+            continue
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            failures.append(f"{where}: non-JSON SSE data frame at {pos}")
+            payloads.append(None)
+            continue
+        if not isinstance(payload, dict):
+            failures.append(f"{where}: frame {pos} not a JSON object")
+            payloads.append(None)
+            continue
+        payloads.append(payload)
+        ptype = payload.get("type")
+        if event is None or not isinstance(ptype, str) or event != ptype:
+            failures.append(f"{where}: event/type mismatch at {pos}")
+            payloads[-1] = None
+        elif ptype not in _ANTHROPIC_TOP_KEYS:
+            failures.append(f"{where}: unknown Anthropic event at {pos}")
+            payloads[-1] = None
+    if not any(p is not None for p in payloads):
+        return failures + [f"{where}: empty Anthropic stream"]
+    live = [(pos, p) for pos, p in enumerate(payloads)
+            if p is not None and p.get("type") != "ping"]
+    if not live:
+        return failures + [f"{where}: empty Anthropic stream"]
+    if live[0][1].get("type") != "message_start":
+        failures.append(
+            f"{where}: first event {live[0][1].get('type')!r}, "
+            "want 'message_start'")
+    if live[-1][1].get("type") != "message_stop":
+        failures.append(
+            f"{where}: last event {live[-1][1].get('type')!r}, "
+            "want 'message_stop'")
+    started: dict[int, str] = {}   # index -> "text" | "tool_use"
+    stopped: set[int] = set()
+    text_frags: dict[int, list[str]] = {}
+    arg_frags: dict[int, list[str]] = {}
+    arg_seed: dict[int, str] = {}
+    seen_tool_ids: set[str] = set()
+    start_count = stop_count = delta_count = 0
+    delta_pos = -1
+    max_content_pos = -1
+    for pos, p in live:
         kind = p.get("type")
+        extra = set(p) - _ANTHROPIC_TOP_KEYS[kind]
+        if extra:
+            failures.append(
+                f"{where}: unexpected {kind} field "
+                f"{sorted(extra)[0]!r} at {pos}")
+            continue
         if kind == "message_start":
-            msg = p.get("message") or {}
-            usage = msg.get("usage") or {}
-            if type(usage.get("input_tokens")) is not int:
+            start_count += 1
+            msg = p.get("message")
+            if not isinstance(msg, dict):
                 failures.append(
-                    f"{where}: message_start usage.input_tokens must be int at {pos}")
-            elif usage["input_tokens"] < 0:
+                    f"{where}: message_start without message at {pos}")
+                continue
+            if set(msg) - _ANTHROPIC_MESSAGE_KEYS:
                 failures.append(
-                    f"{where}: message_start usage.input_tokens negative at {pos}")
-            if not isinstance(msg.get("id"), str) or not msg["id"]:
-                failures.append(f"{where}: message_start without message id at {pos}")
+                    f"{where}: unexpected message_start.message field "
+                    f"{sorted(set(msg) - _ANTHROPIC_MESSAGE_KEYS)[0]!r} "
+                    f"at {pos}")
+                continue
+            ident = msg.get("id")
+            if not isinstance(ident, str) or not ident.strip():
+                failures.append(
+                    f"{where}: message_start without message id at {pos}")
+            for key, want in (("type", "message"), ("role", "assistant")):
+                if msg.get(key) is not None and msg.get(key) != want:
+                    failures.append(
+                        f"{where}: message_start message {key} must be "
+                        f"{want!r} at {pos}")
+            model = msg.get("model")
+            if model is not None and (
+                    not isinstance(model, str) or not model.strip()):
+                failures.append(
+                    f"{where}: message_start without model at {pos}")
+            content = msg.get("content")
+            if content is not None and content != []:
+                failures.append(
+                    f"{where}: message_start content must be empty at {pos}")
+            for key in ("stop_reason", "stop_sequence"):
+                if msg.get(key) is not None:
+                    failures.append(
+                        f"{where}: message_start {key} must be null "
+                        f"at {pos}")
+            _check_anthropic_usage(msg.get("usage"), "message_start", where,
+                                   pos, failures, True, False)
         elif kind == "content_block_start":
+            max_content_pos = pos
             idx = p.get("index")
-            block = p.get("content_block") or {}
-            if type(idx) is not int:
-                failures.append(f"{where}: content_block_start without int index at {pos}")
+            if not _anthropic_count(idx):
+                failures.append(
+                    f"{where}: content_block_start without valid index "
+                    f"at {pos}")
                 continue
             if idx in started:
-                failures.append(f"{where}: duplicate content_block_start index {idx}")
+                failures.append(
+                    f"{where}: duplicate content_block_start index "
+                    f"at {pos}")
+                continue
+            block = p.get("content_block")
+            if not isinstance(block, dict):
+                failures.append(
+                    f"{where}: content_block_start without content block "
+                    f"at {pos}")
+                continue
+            if set(block) - _ANTHROPIC_BLOCK_KEYS:
+                failures.append(
+                    f"{where}: unexpected content_block field "
+                    f"{sorted(set(block) - _ANTHROPIC_BLOCK_KEYS)[0]!r} "
+                    f"at {pos}")
                 continue
             btype = block.get("type")
-            if btype not in ("text", "tool_use"):
+            if btype == "text":
+                text = block.get("text")
+                if text is None:
+                    text = ""
+                if not isinstance(text, str):
+                    failures.append(
+                        f"{where}: text block without text at {pos}")
+                    continue
+                if any(block.get(k) is not None
+                       for k in ("id", "name", "input")):
+                    failures.append(
+                        f"{where}: text block carries tool fields at {pos}")
+                    continue
+                if block.get("citations") is not None and block.get(
+                        "citations") != []:
+                    failures.append(
+                        f"{where}: text block carries citations at {pos}")
+                    continue
+                started[idx] = "text"
+                text_frags[idx] = []
+            elif btype == "tool_use":
+                ident, name = block.get("id"), block.get("name")
+                if not isinstance(ident, str) or not ident.strip():
+                    failures.append(
+                        f"{where}: tool_use block without id at {pos}")
+                    continue
+                if ident in seen_tool_ids:
+                    failures.append(
+                        f"{where}: duplicate tool_use id at {pos}")
+                    continue
+                if not isinstance(name, str) or not name.strip():
+                    failures.append(
+                        f"{where}: tool_use block without name at {pos}")
+                    continue
+                seed = block.get("input")
+                if seed is not None and not isinstance(seed, dict):
+                    failures.append(
+                        f"{where}: tool_use input must be an object "
+                        f"at {pos}")
+                    continue
+                if block.get("text") is not None:
+                    failures.append(
+                        f"{where}: tool_use block carries text at {pos}")
+                    continue
+                seen_tool_ids.add(ident)
+                started[idx] = "tool_use"
+                arg_frags[idx] = []
+                if isinstance(seed, dict):
+                    try:
+                        compact = json.dumps(seed, separators=(",", ":"))
+                    except (TypeError, ValueError):
+                        failures.append(
+                            f"{where}: tool_use input not serializable "
+                            f"at {pos}")
+                        continue
+                    arg_seed[idx] = "" if compact == "{}" else compact
+                else:
+                    arg_seed[idx] = ""
+            else:
                 failures.append(
-                    f"{where}: content_block_start index {idx} type {btype!r} at {pos}")
-                continue
-            started[idx] = btype
-            if btype == "tool_use":
-                if isinstance(block.get("id"), str) and block["id"]:
-                    tool_ids[idx] = block["id"]
-                if isinstance(block.get("name"), str) and block["name"]:
-                    tool_names[idx] = block["name"]
+                    f"{where}: content_block_start has unmapped block type "
+                    f"at {pos}")
         elif kind == "content_block_delta":
+            max_content_pos = pos
             idx = p.get("index")
-            if type(idx) is not int or idx not in started:
+            if not _anthropic_count(idx) or idx not in started:
                 failures.append(
-                    f"{where}: delta for unknown block index {idx!r} at {pos}")
+                    f"{where}: delta for unknown block index at {pos}")
                 continue
             if idx in stopped:
-                failures.append(f"{where}: delta after stop for index {idx} at {pos}")
+                failures.append(
+                    f"{where}: delta after stop for index at {pos}")
                 continue
-            seen_delta = True
-            delta = p.get("delta") or {}
+            delta = p.get("delta")
+            if not isinstance(delta, dict):
+                failures.append(
+                    f"{where}: content_block_delta without delta at {pos}")
+                continue
+            if set(delta) - {"type", "text", "partial_json"}:
+                failures.append(
+                    f"{where}: unexpected content_block_delta.delta field "
+                    f"{sorted(set(delta) - {'type', 'text', 'partial_json'})[0]!r} "
+                    f"at {pos}")
+                continue
             dtype = delta.get("type")
             if dtype == "text_delta":
+                if started[idx] != "text":
+                    failures.append(
+                        f"{where}: text_delta for non-text block at {pos}")
+                    continue
                 if not isinstance(delta.get("text"), str):
-                    failures.append(f"{where}: text_delta without text at {pos}")
+                    failures.append(
+                        f"{where}: text_delta without text at {pos}")
+                    continue
+                text_frags[idx].append(delta["text"])
             elif dtype == "input_json_delta":
+                if started[idx] != "tool_use":
+                    failures.append(
+                        f"{where}: input_json_delta for non-tool block "
+                        f"at {pos}")
+                    continue
                 if not isinstance(delta.get("partial_json"), str):
-                    failures.append(f"{where}: input_json_delta without partial_json at {pos}")
+                    failures.append(
+                        f"{where}: input_json_delta without partial_json "
+                        f"at {pos}")
+                    continue
+                arg_frags[idx].append(delta["partial_json"])
             else:
-                failures.append(f"{where}: unknown delta type {dtype!r} at {pos}")
+                failures.append(f"{where}: unknown delta type at {pos}")
         elif kind == "content_block_stop":
+            max_content_pos = pos
             idx = p.get("index")
-            if type(idx) is not int or idx not in started:
+            if not _anthropic_count(idx) or idx not in started:
                 failures.append(
-                    f"{where}: stop for unknown block index {idx!r} at {pos}")
+                    f"{where}: stop for unknown block index at {pos}")
             elif idx in stopped:
-                failures.append(f"{where}: duplicate stop for index {idx}")
+                failures.append(f"{where}: duplicate stop for index at {pos}")
             else:
                 stopped.add(idx)
         elif kind == "message_delta":
-            out = (p.get("usage") or {}).get("output_tokens")
-            if type(out) is not int or out < 0:
+            delta_count += 1
+            delta_pos = pos
+            delta = p.get("delta")
+            if not isinstance(delta, dict):
                 failures.append(
-                    f"{where}: message_delta usage.output_tokens must be non-negative int at {pos}")
-            if (p.get("delta") or {}).get("stop_reason") is None:
-                failures.append(f"{where}: message_delta without stop_reason at {pos}")
+                    f"{where}: message_delta without delta at {pos}")
+                continue
+            if set(delta) - {"stop_reason", "stop_sequence"}:
+                failures.append(
+                    f"{where}: unexpected message_delta.delta field "
+                    f"{sorted(set(delta) - {'stop_reason', 'stop_sequence'})[0]!r} "
+                    f"at {pos}")
+                continue
+            stop = delta.get("stop_reason")
+            if not isinstance(stop, str) or not stop:
+                failures.append(
+                    f"{where}: message_delta without stop_reason at {pos}")
+            elif stop not in _ANTHROPIC_STOPS:
+                failures.append(
+                    f"{where}: message_delta has unmapped stop_reason "
+                    f"at {pos}")
+            seq = delta.get("stop_sequence")
+            if seq is not None and not isinstance(seq, str):
+                failures.append(
+                    f"{where}: message_delta stop_sequence must be null "
+                    f"or text at {pos}")
+            _check_anthropic_usage(p.get("usage"), "message_delta", where,
+                                   pos, failures, False, True)
         elif kind == "message_stop":
-            pass
-        elif kind == "ping":
-            pass
+            stop_count += 1
         elif kind == "error":
-            failures.append(f"{where}: success stream must not contain error at {pos}")
-        else:
-            failures.append(f"{where}: unexpected payload type {kind!r} at {pos}")
-    if not started:
-        failures.append(f"{where}: no content blocks started")
+            failures.append(
+                f"{where}: success stream must not contain error at {pos}")
+    if start_count == 0:
+        failures.append(f"{where}: stream missing message_start")
+    elif start_count > 1:
+        failures.append(f"{where}: duplicate message_start")
+    if stop_count == 0:
+        failures.append(f"{where}: stream missing message_stop")
+    elif stop_count > 1:
+        failures.append(f"{where}: duplicate message_stop")
+    if delta_count == 0:
+        failures.append(
+            f"{where}: stream missing message_delta with terminal usage")
+    elif delta_count > 1:
+        failures.append(f"{where}: duplicate message_delta")
+    if delta_count == 1 and max_content_pos > delta_pos:
+        failures.append(f"{where}: content after message_delta")
     if set(started) != stopped:
         failures.append(
-            f"{where}: blocks started {sorted(started)!r} != stopped {sorted(stopped)!r}")
-    if not seen_delta:
-        failures.append(f"{where}: stream has no content deltas")
+            f"{where}: blocks started {sorted(started)!r} != stopped "
+            f"{sorted(stopped)!r}")
+    for idx, kind in started.items():
+        if kind != "tool_use":
+            continue
+        assembled = arg_seed.get(idx, "") + "".join(arg_frags.get(idx, []))
+        if assembled in ("", "{}"):
+            continue  # valid empty tool input needs no deltas
+        try:
+            parsed = json.loads(assembled)
+        except ValueError:
+            failures.append(
+                f"{where}: tool_call args not a JSON object at index {idx}")
+            continue
+        if not isinstance(parsed, dict):
+            failures.append(
+                f"{where}: tool_call args not a JSON object at index {idx}")
     return failures
 
 

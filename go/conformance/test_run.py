@@ -106,6 +106,68 @@ def anthropic_text_stream(text="hello"):
     return "".join(frame(name, payload) for name, payload in events)
 
 
+def anthropic_tool_stream(partials=('{"a":1}',), seed_input=None,
+                          stop="tool_use", out_tokens=7):
+    """Canonical Anthropic tool_use lifecycle with fragmented input JSON."""
+    start = {"type": "message_start",
+             "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                         "model": "m", "content": [], "stop_reason": None,
+                         "usage": {"input_tokens": 0}}}
+    events = [("message_start", start)]
+    block = {"type": "tool_use", "id": "call_1", "name": "get_time",
+             "input": {} if seed_input is None else seed_input}
+    events.append(("content_block_start",
+                   {"type": "content_block_start", "index": 0,
+                    "content_block": block}))
+    for frag in partials:
+        events.append(("content_block_delta",
+                       {"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "input_json_delta",
+                                  "partial_json": frag}}))
+    events.append(("content_block_stop",
+                   {"type": "content_block_stop", "index": 0}))
+    events.append(("message_delta",
+                   {"type": "message_delta",
+                    "delta": {"stop_reason": stop},
+                    "usage": {"output_tokens": out_tokens}}))
+    events.append(("message_stop", {"type": "message_stop"}))
+    return "".join(frame(name, payload) for name, payload in events)
+
+
+def _drop_event(body, event, occurrence=1):
+    """Remove the nth frame with the given SSE event name."""
+    kept = []
+    seen = 0
+    for f in runner.parse_sse(body):
+        if f["event"] == event and seen < occurrence:
+            seen += 1
+            if seen == occurrence:
+                continue
+        kept.append(f)
+    out = []
+    for f in kept:
+        head = f"event: {f['event']}\n" if f["event"] is not None else ""
+        out.append(f"{head}data: {f['data']}\n\n")
+    return "".join(out)
+
+
+def _swap_event(body, old, new, occurrence=1):
+    """Rename the nth frame's SSE event label, keeping its payload."""
+    kept = []
+    seen = 0
+    for f in runner.parse_sse(body):
+        if f["event"] == old and seen < occurrence:
+            seen += 1
+            if seen == occurrence:
+                f = {"event": new, "data": f["data"]}
+        kept.append(f)
+    out = []
+    for f in kept:
+        head = f"event: {f['event']}\n" if f["event"] is not None else ""
+        out.append(f"{head}data: {f['data']}\n\n")
+    return "".join(out)
+
+
 class ParseTest(unittest.TestCase):
     def test_event_token_inside_json_text_is_not_framing(self):
         body = ('data: {"type":"output_text","text":"say event: error loudly"}\n\n'
@@ -300,6 +362,177 @@ class AnthropicIntegrityTest(unittest.TestCase):
 
     def test_event_token_inside_json_text_is_not_framing(self):
         body = anthropic_text_stream("say event: message_stop loudly")
+        frames = runner.parse_sse(body)
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+
+    def test_missing_terminal_delta_rejected(self):
+        # Root repro: dropping message_delta must fail (terminal usage is
+        # authoritative and required), not return [].
+        body = _drop_event(anthropic_text_stream(), "message_delta")
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("message_delta" in f for f in failures))
+
+    def test_terminal_delta_without_usage_rejected(self):
+        body = anthropic_text_stream().replace(
+            '"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}',
+            '"delta": {"stop_reason": "end_turn"}', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("usage" in f for f in failures))
+
+    def test_duplicate_start_rejected(self):
+        frames = runner.parse_sse(anthropic_text_stream())
+        doubled = frames[:1] + frames
+        failures = runner.check_anthropic_integrity(doubled, "client")
+        self.assertTrue(any("message_start" in f for f in failures))
+
+    def test_duplicate_stop_rejected(self):
+        frames = runner.parse_sse(anthropic_text_stream())
+        doubled = frames + frames[-1:]
+        failures = runner.check_anthropic_integrity(doubled, "client")
+        self.assertTrue(any("message_stop" in f for f in failures))
+
+    def test_event_type_mismatch_rejected(self):
+        body = _swap_event(anthropic_text_stream(), "message_delta", "ping")
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("mismatch" in f for f in failures))
+
+    def test_negative_indices_rejected(self):
+        # The whole block lifecycle moves to index -1: the old checker
+        # accepts it because it only tests index type, never sign.
+        body = anthropic_text_stream().replace('"index": 0', '"index": -1')
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("index" in f for f in failures))
+
+    def test_duplicate_block_start_rejected(self):
+        frames = runner.parse_sse(anthropic_text_stream())
+        doubled = frames[:2] + frames[1:]
+        failures = runner.check_anthropic_integrity(doubled, "client")
+        self.assertTrue(any("duplicate" in f for f in failures))
+
+    def test_delta_after_stop_rejected(self):
+        frames = runner.parse_sse(anthropic_tool_stream())
+        order = [frames[0], frames[1]] + [frames[3], frames[2]] + frames[4:]
+        failures = runner.check_anthropic_integrity(order, "client")
+        self.assertTrue(any("stop" in f for f in failures))
+
+    def test_content_after_terminal_delta_rejected(self):
+        # A block stop moved past message_delta: framing still opens with
+        # message_start and closes with message_stop, so only an explicit
+        # phase check can catch it.
+        frames = runner.parse_sse(anthropic_text_stream())
+        start, cstart, cdelta, cstop, mdelta, mstop = frames
+        order = [start, cstart, cdelta, mdelta, cstop, mstop]
+        failures = runner.check_anthropic_integrity(order, "client")
+        self.assertTrue(any("message_delta" in f for f in failures))
+
+    def test_reused_tool_id_across_blocks_rejected(self):
+        second_start = frame("content_block_start",
+                            {"type": "content_block_start", "index": 1,
+                             "content_block": {"type": "tool_use", "id": "call_1",
+                                               "name": "other", "input": {}}})
+        second_stop = frame("content_block_stop",
+                            {"type": "content_block_stop", "index": 1})
+        frames = runner.parse_sse(anthropic_tool_stream())
+        injected = (frames[:-2] + runner.parse_sse(second_start + second_stop)
+                    + frames[-2:])
+        failures = runner.check_anthropic_integrity(injected, "client")
+        self.assertTrue(any("tool_use" in f for f in failures))
+
+    def test_tool_block_without_identity_rejected(self):
+        body = anthropic_tool_stream().replace(
+            '"content_block": {"type": "tool_use", "id": "call_1", '
+            '"name": "get_time", "input": {}}',
+            '"content_block": {"type": "tool_use", "input": {}}', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("tool_use" in f for f in failures))
+
+    def test_text_delta_on_tool_block_rejected(self):
+        body = anthropic_tool_stream().replace(
+            '"type": "input_json_delta", "partial_json": "{\\"a\\":1}"',
+            '"type": "text_delta", "text": "hi"', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("delta" in f for f in failures))
+
+    def test_input_json_delta_on_text_block_rejected(self):
+        body = anthropic_text_stream().replace(
+            '"type": "text_delta", "text": "hello"',
+            '"type": "input_json_delta", "partial_json": "{\\"a\\":1}"', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("delta" in f for f in failures))
+
+    def test_malformed_tool_args_rejected(self):
+        frames = runner.parse_sse(anthropic_tool_stream(('{"a":',)))
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("args" in f for f in failures))
+
+    def test_non_object_tool_args_rejected(self):
+        frames = runner.parse_sse(anthropic_tool_stream(('[1,2]',)))
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("args" in f for f in failures))
+
+    def test_split_large_integer_args_reassemble_exactly(self):
+        frags = ('{"tz":"UTC","n":90071992547', '40993}',)
+        frames = runner.parse_sse(anthropic_tool_stream(frags))
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+        joined = "".join(frags)
+        self.assertEqual(json.loads(joined)["n"], 9007199254740993)
+
+    def test_unmapped_stop_reason_rejected(self):
+        body = anthropic_text_stream().replace('"stop_reason": "end_turn"',
+                                               '"stop_reason": "pause_turn"', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("stop_reason" in f for f in failures))
+
+    def test_unexpected_top_level_field_rejected(self):
+        body = anthropic_text_stream().replace(
+            '"type": "message_delta",',
+            '"type": "message_delta", "session": 1,', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("unexpected" in f for f in failures))
+
+    def test_start_shape_rejected(self):
+        for label, good, bad in (
+                ("role", '"role": "assistant"', '"role": "user"'),
+                ("content", '"content": []',
+                 '"content": [{"type": "text"}]'),
+                ("usage", '"input_tokens": 0', '"input_tokens": -2')):
+            body = anthropic_text_stream().replace(good, bad, 1)
+            frames = runner.parse_sse(body)
+            failures = runner.check_anthropic_integrity(frames, "client")
+            self.assertTrue(failures, f"bad start accepted: {label}")
+
+    def test_empty_text_block_without_deltas_passes(self):
+        body = _drop_event(anthropic_text_stream(""), "content_block_delta")
+        frames = runner.parse_sse(body)
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+
+    def test_seeded_text_block_without_deltas_passes(self):
+        seeded = frame("content_block_start",
+                       {"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "text", "text": "seeded"}})
+        frames = runner.parse_sse(anthropic_text_stream("seeded"))
+        rebuilt = [frames[0]] + runner.parse_sse(seeded) + [
+            f for f in frames[1:]
+            if f["event"] not in ("content_block_start", "content_block_delta")]
+        self.assertEqual(runner.check_anthropic_integrity(rebuilt, "client"), [])
+
+    def test_seeded_tool_input_without_deltas_passes(self):
+        frames = runner.parse_sse(
+            anthropic_tool_stream((), {"n": 9007199254740993}))
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+
+    def test_ping_frames_allowed(self):
+        ping = frame("ping", {"type": "ping"})
+        body = ping + anthropic_text_stream() + ping
         frames = runner.parse_sse(body)
         self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
 
