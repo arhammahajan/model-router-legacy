@@ -203,7 +203,7 @@ func TestResponsesStreamPromptReturnAndCounters(t *testing.T) {
 	events, rerr := runResponsesStream(t, []string{
 		respChatChunk(`{"content":"Hi"}`, ""),
 		respChatChunk(`{}`, "stop"),
-		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"u","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_tokens_details":{"cached_tokens":40}}}`,
+		`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"u","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_tokens_details":{"cached_tokens":40}}}`,
 		"[DONE]",
 	})
 	if rerr != nil {
