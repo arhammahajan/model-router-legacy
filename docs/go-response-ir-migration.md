@@ -406,7 +406,8 @@ Streams baseline unchanged (same stream cases green).
 
 The integrated four-source complete-response migration passes build, vet,
 formatting, the full six-package race suite, all 222 external conformance cases,
-and 78 runner unit tests. An independent delegated review remains pending.
+and 78 runner unit tests. Independent review probes are integrated; the Chat
+unknown-finish diagnostic leak is fixed and unused complete-only types removed.
 Streaming source-decoder and framing work is isolated and has no runtime
 callers yet.
 
@@ -422,3 +423,19 @@ and logical tool indices as typed facts. Global source refusal would erase
 Gemini's reviewed malformed-call terminal; hiding indices in opaque item IDs
 would make target encoders parse identity strings. The correction is delegated;
 no runtime stream caller is migrated or accepted yet.
+
+## Independent complete-response review acceptance
+
+Independent review (`e7788c8`, integrated as `9063e19`) exercises ordered blocks,
+opaque identities, exact numbers, cache/reasoning accounting, destination gates,
+empty versus missing output, unknown-field policy, identity provenance, and caps.
+Its source-deletion audit confirms thin complete-response wrappers and retained
+helpers used by streams. The two deliberate Responses-to-Anthropic changes are
+accepted: valid filtered incompletes render refusal; valid empty completions
+render empty end_turn. Unknown reasons and missing/null output still fail.
+
+Root follow-up `6598e75` fixes the remaining complete Chat unknown-finish error
+leak with a regression that failed before the fix and passes through all three
+target wrappers afterwards. It also deletes two unused Gemini complete-only
+types. These are complete-response changes only; staged stream corrections
+remain a separate gate before runtime streaming migration.

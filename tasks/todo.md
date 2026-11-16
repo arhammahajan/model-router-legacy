@@ -30,7 +30,10 @@ Architecture correction (priority before further feature expansion):
   source rows now use shared IR target encoders and delete replaced pair logic.
   Gemini compatibility metadata has explicit provider/router provenance.
   Combined six-package race suite, 222 external cases, and 78 runner tests pass.
-- [ ] Independent review of the combined complete-response cutovers.
+- [x] Independent review of the combined complete-response cutovers:
+  executable cross-product probes integrated; root fixed the Chat unknown-finish
+  diagnostic leak and deleted unused complete-only Gemini types. Reviewed
+  Responses-to-Anthropic filter and empty-output mappings are accepted.
 - [ ] Runtime streaming through the shared event IR: source Chat event decoder
   and immediate JSON-array framing are delegated; no stream cutover claimed.
   Initial Chat source artifact is held outside main: review reproduced a raw
