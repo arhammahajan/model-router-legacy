@@ -167,7 +167,7 @@ func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *
 	}
 	switch v := ev.(type) {
 	case ResponseStart:
-		return e.encodeStart(v)
+		return e.encodeStart(w, flush, v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -190,7 +190,7 @@ func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *
 	}
 }
 
-func (e *ChatEventEncoder) encodeStart(v ResponseStart) *EncodeError {
+func (e *ChatEventEncoder) encodeStart(w io.Writer, flush func(), v ResponseStart) *EncodeError {
 	if e.hasStart {
 		return chatEncodeSemantic("Upstream sent a duplicate response start")
 	}
@@ -212,7 +212,7 @@ func (e *ChatEventEncoder) encodeStart(v ResponseStart) *EncodeError {
 			return &EncodeError{Err: rerr, WriteFailed: false}
 		}
 	}
-	return nil
+	return e.ensureStarted(w, flush)
 }
 
 func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpen) *EncodeError {
@@ -421,9 +421,8 @@ func (e *ChatEventEncoder) baseChunk() map[string]any {
 }
 
 func (e *ChatEventEncoder) ensureStarted(w io.Writer, flush func()) *EncodeError {
-	// Role chunk presence is the commitment signal. BlockOpen commits
-	// (Anthropic/Responses precedent); the terminal also ensures for
-	// empty generations (G2C/R2C precedent).
+	// A validated source start commits the role chunk immediately, so
+	// downstream flush failure cancels upstream even before content arrives.
 	payload := e.baseChunk()
 	choices := payload["choices"].([]any)
 	choice := choices[0].(map[string]any)
