@@ -184,9 +184,9 @@ migrate separately.
 Anthropic decoder artifact `66b5409` supplies one source-only
 `DecodeAnthropicResponse`, preserving ordered blocks, cache presence and finish
 provenance. Root follow-up `ee3c76d` removes an upstream enum value from error
-diagnostics, with a failing-before/passing-after regression. Source tests and
-race checks pass in its isolated worktree. Both commits are held until generic
-target encoders can preserve the remaining destination-specific semantics.
+diagnostics, with a failing-before/passing-after regression. Both commits are
+integrated as an unwired source codec. The reusable target encoders are also
+integrated; the Anthropic runtime cutover and legacy JSON deletion are assigned.
 
 Gemini and Responses source decoders are being prepared independently; no
 runtime migration is implied by those staged parsers. Each cutover must switch
@@ -243,8 +243,8 @@ Contracts: `FailureEvent` now documents that the pipeline centralizes
 Dead `NativePassthroughNote()` removed. Identity comments name the
 tool-name-only grammar explicitly.
 
-Behavior-tightening bugfixes in this unit (no case covers them, split
-from the pure refactor in commits/notes): Chat text-after-tool and
+Behavior-tightening bugfixes in this unit (distinguished from the pure
+refactor in these notes): Chat text-after-tool and
 refusal+tools refusal (legacy silently reordered/concatenated);
 Anthropic combined cache + creation emission; Gemini Thoughts rendering;
 universal `MalformedTools`/tool-name/finish gates (previously Chat-

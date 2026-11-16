@@ -18,8 +18,13 @@ Architecture correction (priority before further feature expansion):
   decode+encode selection. Merged stream foundation includes reviewed terminal
   finalization fixes but has no runtime stream callers yet. Full 222-case suite,
   78 runner tests, build/vet/formatting, and six-package race suite pass.
-- [ ] Generalize target encoders and correct remaining shared-foundation
-  integration constraints before migrating the other three response source rows.
+- [x] Reusable target encoders for all four dialects: ordered content,
+  provenance-aware cache accounting, scalar reasoning, and bounded opaque
+  identities. Anthropic `stop_sequence` retains its reviewed Responses refusal.
+  Merged acceptance: 222/222 external cases, 78 runner tests, six-package race suite.
+- [ ] Anthropic source-row runtime cutover: reviewed source decoder is
+  integrated but not wired; switch all three JSON targets and delete replaced
+  pair-owned parsing. Gemini and Responses source decoders remain staged work.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
