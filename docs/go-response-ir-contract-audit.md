@@ -55,6 +55,20 @@ its complete-response decoder incorrectly used function-name validation for
 call IDs. Fix `8c9e2b8` uses bounded `validateCallID` for that JSON boundary;
 tool-name validation and oversized-ID refusal remain intact. Existing pair-owned
 stream identity checks still belong to the pending stream migration review.
+
+Stream-foundation correction `788ecbc` adds typed semantic-versus-write encoder
+errors, source-owned SSE/array framing, SHA-256 integrity summaries, and failure
+state validation. Root review then reproduced two terminal-finalization bugs:
+`Close()` could fail after completion was already encoded, and a failure event
+could be both encoded and aborted. Follow-up `4969d30` validates source close
+before encoding completion, rejects events after completion in the same frame,
+and routes failure output exclusively through abort finalization. Protocol tests
+and targeted race tests pass in that isolated worktree.
+
+These stream commits are held for integration with the corrected shared types
+from the Chat JSON migration worktree. No existing runtime stream caller uses
+them yet. On integration, update the `FailureEvent` type documentation to reflect
+that the pipeline finalizer, rather than `Encode`, owns its terminal output.
 No router.toml / credentials / env / logs / Python Gemini touched.
 Skills applied: `code-review-and-quality`, `api-and-interface-design`, `codebase-design`.
 Design source read: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md` (esp. sections 5, 6, 8, 11).
