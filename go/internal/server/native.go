@@ -11,7 +11,9 @@
 // Responses ingress -> Chat upstream (serveResponsesTranslated),
 // Anthropic ingress -> Responses upstream (serveAnthropicToResponses) and
 // Responses ingress -> Anthropic upstream (serveResponsesToAnthropic).
-// Any other pair plugs into dispatchNativeOrTranslated below.
+// Chat ingress -> Gemini upstream (serveChatToGemini) and Gemini ingress ->
+// Chat upstream (serveGeminiToChat). Any other pair plugs into
+// dispatchNativeOrTranslated below.
 package server
 
 import (
@@ -224,7 +226,9 @@ func (s *Server) startPreamble(w http.ResponseWriter, r *http.Request, ingress s
 // "chat_to_responses" (Chat ingress -> Responses upstream),
 // "responses_to_chat" (Responses ingress -> Chat upstream),
 // "anthropic_to_responses" (Anthropic ingress -> Responses upstream),
-// "responses_to_anthropic" (Responses ingress -> Anthropic upstream), or a
+// "responses_to_anthropic" (Responses ingress -> Anthropic upstream),
+// "chat_to_gemini" (Chat ingress -> Gemini upstream),
+// "gemini_to_chat" (Gemini ingress -> Chat upstream), or a
 // *RouterError for an explicit pre-I/O refusal in the ingress shape.
 func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *protocol.RouterError) {
 	if routeDialect == ingress {
@@ -247,6 +251,12 @@ func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *p
 	}
 	if ingress == config.DialectOpenAIResponses && routeDialect == config.DialectAnthropic {
 		return "responses_to_anthropic", nil
+	}
+	if ingress == config.DialectOpenAIChat && routeDialect == config.DialectGemini {
+		return "chat_to_gemini", nil
+	}
+	if ingress == config.DialectGemini && routeDialect == config.DialectOpenAIChat {
+		return "gemini_to_chat", nil
 	}
 	return "", &protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", routeDialect)}
@@ -345,6 +355,23 @@ func (s *Server) writeResponsesError(w http.ResponseWriter, rerr protocol.Router
 // writeGeminiError renders a google.rpc.Status payload: code is the HTTP
 // status, status the canonical name, details carries the router code.
 func (s *Server) writeGeminiError(w http.ResponseWriter, rerr protocol.RouterError) {
+	body := geminiErrorPayload(rerr)
+	rc := http.NewResponseController(w)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(rerr.Status)
+	_, _ = w.Write(body)
+}
+
+// geminiErrorPayload builds the google.rpc.Status body for a router error so
+// the pre-commit HTTP error and the post-commit translated-SSE error frame
+// share one sanitized shape. The message is value-free: raw upstream bodies
+// are never copied into translated errors.
+func geminiErrorPayload(rerr protocol.RouterError) []byte {
 	name := geminiErrorStatuses[rerr.Status]
 	if name == "" {
 		if rerr.Status >= 500 {
@@ -375,15 +402,7 @@ func (s *Server) writeGeminiError(w http.ResponseWriter, rerr protocol.RouterErr
 		}
 	}
 	body, _ := json.Marshal(bodyMap)
-	rc := http.NewResponseController(w)
-	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
-	if timeout > 0 {
-		rc.SetWriteDeadline(time.Now().Add(timeout))
-		defer rc.SetWriteDeadline(time.Time{})
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(rerr.Status)
-	_, _ = w.Write(body)
+	return body
 }
 
 // copyNativeStreamPreserved forwards a native stream without forcing

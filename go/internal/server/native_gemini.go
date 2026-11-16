@@ -204,6 +204,15 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		fail(derr.Status, *derr)
 		return
 	}
+	if mode == "gemini_to_chat" {
+		// Branch before native forwarding: the parsed URL model/method
+		// selects the public name and the streaming mode; the body carries
+		// neither. The auth, query allowlist, deadline, generation slot
+		// and body handling above are shared with the native path.
+		r = r.WithContext(ctx)
+		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt)
+		return
+	}
 	if mode != "native" {
 		fail(400, protocol.RouterError{Status: 400, Code: "unsupported_route",
 			Msg: "Upstream dialect is not implemented for this ingress; use a same-protocol route"})

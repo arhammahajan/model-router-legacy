@@ -91,6 +91,16 @@ provider = "gemup"
 model = "gemini-2.0-flash"
 
 [[models]]
+name = "bridge-gem"
+provider = "gemup"
+model = "gemini-2.0-flash"
+
+[[models]]
+name = "gem-chat"
+provider = "chatup"
+model = "gpt-4o-mini"
+
+[[models]]
 name = "count-model"
 provider = "countup"
 model = "claude-haiku-4-5"
@@ -352,15 +362,17 @@ func TestAnthropicCrossDialectRefused(t *testing.T) {
 	}
 }
 
-func TestChatCrossDialectGeminiRefused(t *testing.T) {
+func TestChatToGeminiStrictLossRefusedBeforeUpstream(t *testing.T) {
 	h := newNativeHarness(t, nativeCfg(t))
+	// chat->gemini is bridged: a diagnosed loss is refused in strict mode
+	// before any upstream I/O, never an unsupported_route.
 	status, _, data := postNative(t, h.router.URL+"/v1/chat/completions",
-		`{"model":"gem-flash","messages":[{"role":"user","content":"Hi"}]}`, nil)
+		`{"model":"bridge-gem","messages":[{"role":"user","content":"Hi"}],"parallel_tool_calls":false}`, nil)
 	if status != 400 {
-		t.Fatalf("chat->gemini must be 400 (no codec), got %d body %s", status, data)
+		t.Fatalf("strict loss must be 400, got %d body %s", status, data)
 	}
-	if !strings.Contains(string(data), "unsupported_route") {
-		t.Fatalf("expected unsupported_route: %s", data)
+	if !strings.Contains(string(data), "translation_loss") {
+		t.Fatalf("expected translation_loss: %s", data)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

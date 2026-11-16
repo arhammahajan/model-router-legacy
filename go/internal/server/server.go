@@ -418,6 +418,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, body)
 		return
 	}
+	if provider.Dialect == config.DialectGemini {
+		status = s.serveChatToGemini(w, r.WithContext(ctx), provider, model, body)
+		return
+	}
 	status = 400
 	s.writeChatError(w, protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented in this build; use a same-protocol route", provider.Dialect)})
