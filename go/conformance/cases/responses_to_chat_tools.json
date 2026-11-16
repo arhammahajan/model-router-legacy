@@ -69,7 +69,8 @@
         "type": "string"
        }
       }
-     }
+     },
+     "strict": false
     }
    ],
    "tool_choice": {

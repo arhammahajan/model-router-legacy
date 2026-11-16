@@ -23,7 +23,8 @@
    "tools": [
     {
      "type": "function",
-     "name": "get_time"
+     "name": "get_time",
+     "strict": false
     }
    ],
    "tool_choice": "auto"

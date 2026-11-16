@@ -27,6 +27,9 @@
     "input_tokens": 7,
     "output_tokens": 3,
     "total_tokens": 10
+   },
+   "incomplete_details": {
+    "reason": "max_output_tokens"
    }
   }
  },

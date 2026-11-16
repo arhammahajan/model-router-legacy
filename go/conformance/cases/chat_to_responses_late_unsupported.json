@@ -36,16 +36,14 @@
   }
  },
  "expect": {
-  "status_in": [
-   500,
-   502
-  ],
+  "status": 502,
   "client_text_contains": [
    "\"error\""
   ],
   "client_text_absent": [
    "\"finish_reason\":\"stop\"",
-   "\"content\":\"hello\""
+   "\"content\":\"hello\"",
+   "Traceback"
   ],
   "upstream": {
    "path": "/v1/responses",

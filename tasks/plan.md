@@ -76,18 +76,59 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 ## Next ordered roadmap (not claimed done)
 
 Milestone 3 is NOT complete: 4/4 natives + Chat↔Anthropic (two reviewed
-bridges) are done; the remaining **10 cross-dialect translation pairs**
+bridges) + Chat↔Responses (two reviewed bridges, this worktree) are done; the
+remaining **8 cross-dialect translation pairs**
 need one decoder/encoder/loss-plan each plus stream event codecs. Each item
 below ships with wire/runtime tests and new `go/conformance/cases/*.json`
 cases; the acceptance block above must stay green (runner is source of count).
 No live calls.
 
-10. **Responses→Chat** (decode Responses incl. `input` items, plan, encode Chat; translated
-    state `previous_response_id`/`conversation`/`prompt`/`background` refused 400 like the baseline).
+10. **Responses→Chat** — done in this worktree (server `responses_to_chat`
+    disposition in `go/internal/server/responses_to_chat.go`: decode via
+    `DecodeResponsesRequest`, policy via provider compatibility only, encode
+    once via `EncodeChatRequest`; JSON via `TranslateChatJSONToResponses`;
+    commitment-aware SSE via `ChatToResponsesSSETranslator` with a lazy
+    committer, typed pre-commit 502/504, post-commit single `response.failed`
+    reusing the committed ID + next sequence, no fabricated `completed`).
+    13 wire/runtime cases `responses_to_chat_*` pass except 3 known codec
+    dependencies (state-refusal code, tools echo); 2 Python divergences
+    recorded (fabricated `completed`, raw 500+traceback+secret).
 11. **Responses→Anthropic**.
 12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
-13. **Chat→Responses** (encode `input`; state/store/background diagnostics under strict/lossy).
+13. **Chat→Responses** — done in this worktree (server `chat_to_responses`
+    disposition in `go/internal/server/chat_to_responses.go`: decode via
+    `DecodeChatForResponses`, encode once via `EncodeResponsesRequest` with
+    forced `store:false` + explicit `strict:false`; JSON via
+    `TranslateResponsesJSONToChat`; commitment-aware SSE via
+    `ResponsesToChatSSETranslator` with lazy commit, typed pre-commit 502/504,
+    post-commit silent 200 without `[DONE]`). 13 wire/runtime cases
+    `chat_to_responses_*` pass except 4 known codec dependencies
+    (instructions mapping, empty-annotations strictness, output shape,
+    reasoning-tokens usage); 4 Python divergences recorded (`[DONE]` after
+    truncation, raw 500 exceptions).
 14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
+14b. **Protocol-dependency ledger (this worktree; codec owner: parallel
+    protocol correction task66dd403c)** — 7 Go conformance failures + 1 unit
+    test pin reviewed behavior and fail until codecs change; the server layer
+    is verified green beneath them: (a) empty `annotations` rejected in
+    streamed parts (`chat_to_responses_sse_text`); (b) system message encoded
+    as an input item instead of `instructions` (`chat_to_responses_text`);
+    (c) `function_call_output` encoded as a string instead of content parts
+    (`chat_to_responses_tools`); (d) `output_tokens_details.reasoning_tokens`
+    rejected (`chat_to_responses_usage_cached`); (e) state-refusal code
+    `invalid_generation_parameter` instead of `unsupported_responses_state`
+    (`responses_to_chat_state_refusal{,_conversation}` +
+    `TestResponsesToChatStateRefusal`); (f) Responses envelope missing the
+    `tools`/`tool_choice` echo (`responses_to_chat_tools`). Fixture-side
+    corrections already applied here (green on both backends unless noted):
+    midstream `chat_to_responses_sse_truncated` rewritten with a committed
+    `par` delta → Go 200 without `[DONE]` (Python fabricates `[DONE]`:
+    recorded divergence); `chat_to_responses_incomplete` given a realistic
+    `incomplete_details.reason`; three pre-commit failures tightened to exact
+    sanitized 502 (Python returns raw-exception 500s, one echoing a traceback
+    + upstream secret: recorded divergences); explicit `strict:false` added to
+    Responses source tools; single-`response.failed` count pinned on the
+    Responses truncation case.
 15. **Anthropic→Chat reverse integration** — done in this worktree
     (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
     SSE with protocol corrections 1b77537 integrated: string tool_choice,

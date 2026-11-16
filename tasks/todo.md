@@ -63,8 +63,15 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + conformance green (runner is source of count, 47 cases).
-- [ ] Milestone-3 remaining 10 cross pairs, then milestones 4-6 per plan.md roadmap
-  (native four paths + two-bridge matrix done; count_tokens + raw admission
-  implemented; reverse terminal fix d857118 integrated as above).
+- [ ] Milestone-3 remaining 8 cross pairs, then milestones 4-6 per plan.md roadmap
+  (native four paths + four-bridge Chat↔Anthropic / Chat↔Responses matrix done;
+  count_tokens + raw admission implemented; reverse terminal fix d857118
+  integrated as above).
 
-Milestones 3–6: native slice + both Chat↔Anthropic bridges done; 10 cross pairs + operational parity + tools + cutover remain (see plan.md).
+Milestones 3–6: native slice + both Chat↔Anthropic bridges + both
+Chat↔Responses bridges done (server routing in
+`go/internal/server/{chat_to_responses,responses_to_chat}.go` + tests;
+26 `responses_to_chat_*` / `chat_to_responses_*` cases: 19 green, 7 known
+protocol-codec dependencies documented in plan.md; 6 recorded Python baseline
+divergences where Go is correct per the design); 8 cross pairs + operational
+parity + tools + cutover remain (see plan.md).

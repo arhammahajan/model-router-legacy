@@ -38,13 +38,12 @@
   }
  },
  "expect": {
-  "status_in": [
-   500,
-   502
-  ],
+  "status": 502,
   "client_text_absent": [
    "response.completed",
-   "\"status\":\"completed\""
+   "\"status\":\"completed\"",
+   "Traceback",
+   "AAA="
   ],
   "upstream": {
    "path": "/chat/completions",

@@ -37,6 +37,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return
 	}
+	if mode == "responses_to_chat" {
+		status = s.serveResponsesTranslated(w, r, p.provider, p.model, p.body)
+		return
+	}
 	if mode != "native" {
 		status = 400
 		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,

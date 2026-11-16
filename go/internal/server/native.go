@@ -3,11 +3,13 @@
 //
 // Milestone 3 slice: Chat (existing), Responses, Anthropic Messages and
 // Gemini generateContent/streamGenerateContent are natively forwarded.
-// Cross-dialect routes that have no codec in this build return an
-// ingress-native explicit error before any upstream I/O; the only bridged
-// pair is Chat ingress -> Anthropic upstream (serveTranslated in server.go).
-// A future reverse codec (Anthropic ingress -> Chat upstream) plugs into
-// dispatchNativeOrTranslated below; it is not implemented here.
+// Cross-dialect routes that have no codec in this build are refused with an
+// ingress-native explicit error before any upstream I/O. Bridged pairs:
+// Chat ingress -> Anthropic upstream (serveTranslated in server.go),
+// Anthropic ingress -> Chat upstream (serveAnthropicTranslated),
+// Chat ingress -> Responses upstream (serveChatToResponses) and Responses
+// ingress -> Chat upstream (serveResponsesTranslated). Any other pair plugs
+// into dispatchNativeOrTranslated below.
 package server
 
 import (
@@ -216,7 +218,9 @@ func (s *Server) startPreamble(w http.ResponseWriter, r *http.Request, ingress s
 // dispatchNativeOrTranslated is the modest seam for bridged pairs. For every
 // ingress it returns the route dialect disposition without performing I/O:
 // "native" (same protocol), "chat_to_anthropic" (Chat ingress -> Anthropic
-// upstream), "anthropic_to_chat" (Anthropic ingress -> Chat upstream), or a
+// upstream), "anthropic_to_chat" (Anthropic ingress -> Chat upstream),
+// "chat_to_responses" (Chat ingress -> Responses upstream),
+// "responses_to_chat" (Responses ingress -> Chat upstream), or a
 // *RouterError for an explicit pre-I/O refusal in the ingress shape.
 func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *protocol.RouterError) {
 	if routeDialect == ingress {
@@ -227,6 +231,12 @@ func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *p
 	}
 	if ingress == config.DialectAnthropic && routeDialect == config.DialectOpenAIChat {
 		return "anthropic_to_chat", nil
+	}
+	if ingress == config.DialectOpenAIChat && routeDialect == config.DialectOpenAIResponses {
+		return "chat_to_responses", nil
+	}
+	if ingress == config.DialectOpenAIResponses && routeDialect == config.DialectOpenAIChat {
+		return "responses_to_chat", nil
 	}
 	return "", &protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", routeDialect)}
