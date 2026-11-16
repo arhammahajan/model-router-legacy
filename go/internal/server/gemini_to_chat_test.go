@@ -259,18 +259,21 @@ func TestGeminiToChatCredentialIsolation(t *testing.T) {
 	}
 }
 
-// Gemini ingress -> Chat upstream: pairs without a codec still refuse
-// pre-I/O in the Gemini shape (Gemini<->Anthropic remains unbridged;
-// Gemini<->Responses is bridged by serveGeminiToResponses).
+// Gemini ingress -> Anthropic upstream: now bridged, so a diagnosed loss is
+// refused pre-I/O in the Gemini shape (temperature 1.5 has no Anthropic
+// representation), never an unsupported_route.
 func TestGeminiToAnthropicRefusedBeforeUpstream(t *testing.T) {
 	h := newGeminiBridgeHarness(t, geminiBridgeCfg(t))
 	status, _, data := postGeminiBridge(t, h.router.URL+"/v1beta/models/gem-x:generateContent",
-		`{"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}`, nil)
+		`{"contents":[{"role":"user","parts":[{"text":"Hi"}]}],"generationConfig":{"temperature":1.5}}`, nil)
 	if status != 400 {
 		t.Fatalf("status=%d body=%s, want 400", status, data)
 	}
-	if !strings.Contains(string(data), "UNSUPPORTED_ROUTE") {
-		t.Fatalf("expected unsupported_route: %s", data)
+	if !strings.Contains(string(data), "TRANSLATION_LOSS") {
+		t.Fatalf("expected translation_loss (routed, not unsupported_route): %s", data)
+	}
+	if strings.Contains(string(data), "UNSUPPORTED_ROUTE") {
+		t.Fatalf("bridged Gemini->Anthropic must not report unsupported_route: %s", data)
 	}
 	if n := gemCalls(h); n != 0 {
 		t.Fatalf("refusal must precede upstream I/O, got %d calls", n)

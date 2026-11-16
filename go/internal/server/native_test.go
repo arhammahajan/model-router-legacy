@@ -276,9 +276,8 @@ func TestResponsesCrossDialectRefusedBeforeUpstream(t *testing.T) {
 	// there is no still-unbridged Responses direction. Responses -> Gemini
 	// routes through the codec: a diagnosed loss is refused as
 	// translation_loss in strict mode before any upstream I/O, never as
-	// unsupported_route. Still-unbridged refusal coverage lives on the
-	// Gemini<->Anthropic pair (TestAnthropicCrossDialectRefused and
-	// TestGeminiToAnthropicRefusedBeforeUpstream).
+	// unsupported_route. All twelve cross-dialect directions are bridged;
+	// strict loss-before-I/O proofs live in the per-pair bridge tests.
 	status, _, data := postNative(t, h.router.URL+"/v1/responses",
 		`{"model":"gem-flash","input":"Hi","parallel_tool_calls":false}`, nil)
 	if status != 400 {
@@ -348,20 +347,20 @@ func TestAnthropicNativeUnknownFields(t *testing.T) {
 
 func TestAnthropicCrossDialectRefused(t *testing.T) {
 	h := newNativeHarness(t, nativeCfg(t))
-	// Anthropic->Chat and Anthropic->Responses are bridged; Gemini remains
-	// the still-unbridged direction and must be refused before any I/O.
+	// All Anthropic pairs are now bridged (Chat, Responses, Gemini), so no
+	// known pair reports unsupported_route. A diagnosed loss is refused as
+	// a strict 400 before any upstream I/O: tools strict true has no Gemini
+	// representation (Anthropic envelope carries the field name).
 	status, _, data := postNative(t, h.router.URL+"/v1/messages",
-		`{"model":"gem-flash","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
+		`{"model":"gem-flash","max_tokens":8,"messages":[{"role":"user","content":"Hi"}],"tools":[{"name":"calc","input_schema":{"type":"object"},"strict":true}]}`, nil)
 	if status != 400 {
-		t.Fatalf("cross-dialect must be 400, got %d body %s", status, data)
+		t.Fatalf("bridged strict loss must be 400, got %d body %s", status, data)
 	}
-	// Anthropic-shape error.
-	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
-		t.Fatalf("anthropic error not JSON: %s", data)
+	if !strings.Contains(string(data), "strict") {
+		t.Fatalf("expected strict loss (routed, not unsupported_route): %s", data)
 	}
-	if payload["type"] != "error" {
-		t.Fatalf("expected anthropic error shape: %s", data)
+	if strings.Contains(string(data), "unsupported_route") {
+		t.Fatalf("bridged Anthropic->Gemini must not report unsupported_route: %s", data)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
