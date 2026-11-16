@@ -76,12 +76,23 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 		if err := json.Unmarshal(v, &arr); err != nil {
 			return d.bad("'generationConfig.stopSequences' must be an array of strings")
 		}
+		var seq []string
 		for _, e := range arr {
 			var s string
 			if err := json.Unmarshal(e, &s); err != nil || s == "" {
 				return d.bad("'generationConfig.stopSequences' must contain non-empty strings")
 			}
-			g.Stop = append(g.Stop, s)
+			seq = append(seq, s)
+		}
+		if d.dest == geminiDestResponses {
+			// Validated above, then dropped: the reviewed Responses
+			// scope has no stop-sequence contract and nothing is
+			// forwarded. An empty list is an exact no-op.
+			if len(seq) > 0 {
+				d.loseDrop("generationConfig.stopSequences", "Responses has no stop-sequence contract")
+			}
+		} else {
+			g.Stop = append(g.Stop, seq...)
 		}
 	}
 	// Portable controls end here. Everything below is validated for shape
@@ -96,14 +107,14 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 	if _, ok, rerr := intKey("seed", -9223372036854775807-1); rerr != nil {
 		return rerr
 	} else if ok {
-		d.loseDrop("generationConfig.seed", "the Go Chat encoder carries no seed control")
+		d.loseDrop("generationConfig.seed", d.geminiEncoderControlLoss("seed"))
 	}
 	for _, k := range []string{"presencePenalty", "frequencyPenalty"} {
 		if f, ok, rerr := num(k, -2, 2); rerr != nil {
 			return rerr
 		} else if ok {
 			_ = f
-			d.loseDrop("generationConfig."+k, "the Go Chat encoder carries no penalty control")
+			d.loseDrop("generationConfig."+k, d.geminiEncoderControlLoss("penalty"))
 		}
 	}
 	if v, ok := obj["candidateCount"]; ok && !isNull(v) {
@@ -235,7 +246,7 @@ func (d *gdecDecoder) responseFormat(obj map[string]json.RawMessage) *RouterErro
 			return nil
 		}
 	}
-	d.loseDrop("generationConfig.responseMimeType", "the Go Chat encoder carries no response format control")
+	d.loseDrop("generationConfig.responseMimeType", d.geminiEncoderControlLoss("response format"))
 	return nil
 }
 
@@ -257,7 +268,7 @@ func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
 			return d.bad(fmt.Sprintf("'%s.includeThoughts' must be bool", where))
 		}
 		if b {
-			d.loseDrop(where+".includeThoughts", "thought summaries have no Chat representation")
+			d.loseDrop(where+".includeThoughts", d.geminiNoRepresentationLoss("thought summaries"))
 		}
 	}
 	budgetRaw, hasBudget := obj["thinkingBudget"]
@@ -273,7 +284,7 @@ func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
 			return d.bad(fmt.Sprintf("'%s.thinkingBudget' must be an integer at least -1", where))
 		}
 		if i != -1 {
-			d.loseDrop(where+".thinkingBudget", "reasoning budgets have no Chat representation")
+			d.loseDrop(where+".thinkingBudget", d.geminiNoRepresentationLoss("reasoning budgets"))
 		}
 	}
 	if hasLevel {
@@ -284,7 +295,7 @@ func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
 		switch s {
 		case "THINKING_LEVEL_UNSPECIFIED":
 		case "MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH":
-			d.loseDrop(where+".thinkingLevel", "reasoning levels have no Chat representation")
+			d.loseDrop(where+".thinkingLevel", d.geminiNoRepresentationLoss("reasoning levels"))
 		default:
 			return d.bad(fmt.Sprintf("'%s.thinkingLevel' is not a thinking level", where))
 		}

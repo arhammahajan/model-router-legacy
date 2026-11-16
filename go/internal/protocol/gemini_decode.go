@@ -22,15 +22,15 @@
 // Ordering rule: the IR carries assistant text as one ordered string plus
 // an ordered tool-call list, and tool results as an ordered list. A model
 // content that interleaves text with functionCall, or a user content that
-// mixes text with functionResponse, has no exact Chat representation:
-// reordering silently would change the conversation, so mixed-order
-// contents are rejected in both modes rather than guessed.
+// mixes text with functionResponse, has no exact destination
+// representation: reordering silently would change the conversation, so
+// mixed-order contents are rejected in both modes rather than guessed.
 //
 // Identity policy (documented, scoped to one request): supplied
 // functionCall/functionResponse ids that satisfy the cross-dialect tool
 // identity contract ([A-Za-z0-9_-]{1,64}) are preserved exactly. A supplied
-// id that violates the contract cannot be carried over the Chat bridge, so
-// it is replaced by a router-local compatibility identity "gdec-N" that is
+// id that violates the contract cannot be carried over the translated
+// bridge, so it is replaced by a router-local compatibility identity "gdec-N" that is
 // consistent for repeated occurrences of the same original within the
 // request. A missing id on a functionCall mints "gdec-N"; a missing id on a
 // functionResponse correlates by name to the single pending call with that
@@ -68,10 +68,18 @@ import (
 // DecodeGeminiRequest decodes raw JSON Gemini GenerateContentRequest bytes
 // into the IR plus the planned losses. publicModel is the model from the
 // parsed request URL and stream is the method-derived mode
-// (streamGenerateContent); both are set on the Generation for the shared
-// Chat encoder, which always adds stream_options.include_usage on streams.
-// It performs no I/O.
+// (streamGenerateContent); both are set on the Generation for the
+// destination encoder, which always adds stream_options.include_usage on
+// streams for the Chat destination. It performs no I/O.
 func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits) (*Generation, []Loss, *RouterError) {
+	return decodeGeminiRequest(raw, publicModel, stream, lim, geminiDestChat)
+}
+
+// decodeGeminiRequest validates the shared Gemini source contract once
+// and applies only the small destination policy (stopSequences handling
+// and loss wording). Source validation, errors, and losses are otherwise
+// identical for both destinations.
+func decodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits, dest geminiDestination) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -119,7 +127,7 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 		}
 	}
 
-	d := &gdecDecoder{lim: lim, loseDrop: loseDrop, lose: lose}
+	d := &gdecDecoder{lim: lim, loseDrop: loseDrop, lose: lose, dest: dest}
 	if rawContents, ok := obj["contents"]; ok && !isNull(rawContents) {
 		d.reservedIDs = gdecCollectSuppliedIDs(rawContents)
 	}
@@ -268,11 +276,13 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 	return g, boundLosses(losses), nil
 }
 
-// gdecDecoder carries the per-request decode state: the reserved supplied
-// ids (so minted compat ids never collide), the used id set, the pending
-// model calls awaiting functionResponses, and the loss channels.
+// gdecDecoder carries the per-request decode state: the destination
+// policy, the reserved supplied ids (so minted compat ids never collide),
+// the used id set, the pending model calls awaiting functionResponses,
+// and the loss channels.
 type gdecDecoder struct {
 	lim         Limits
+	dest        geminiDestination
 	lose        func(string, string, bool)
 	loseDrop    func(string, string)
 	nextID      int
