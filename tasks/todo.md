@@ -22,9 +22,12 @@ Architecture correction (priority before further feature expansion):
   provenance-aware cache accounting, scalar reasoning, and bounded opaque
   identities. Anthropic `stop_sequence` retains its reviewed Responses refusal.
   Merged acceptance: 222/222 external cases, 78 runner tests, six-package race suite.
-- [ ] Anthropic source-row runtime cutover: reviewed source decoder is
-  integrated but not wired; switch all three JSON targets and delete replaced
-  pair-owned parsing. Gemini and Responses source decoders remain staged work.
+- [x] Anthropic source-row runtime cutover: all three JSON targets use the
+  shared decoder and target encoders; replaced pair-owned parsing is deleted.
+  Complete tool inputs require objects; Anthropic-to-Gemini name validation
+  remains enforced. Full 222-case conformance and six-package race suite pass.
+- [ ] Gemini and Responses complete-response runtime cutovers; then migrate
+  runtime streaming through the shared event IR.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

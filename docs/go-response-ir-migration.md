@@ -185,15 +185,16 @@ Anthropic decoder artifact `66b5409` supplies one source-only
 `DecodeAnthropicResponse`, preserving ordered blocks, cache presence and finish
 provenance. Root follow-up `ee3c76d` removes an upstream enum value from error
 diagnostics, with a failing-before/passing-after regression. Both commits are
-integrated as an unwired source codec. The reusable target encoders are also
-integrated; the Anthropic runtime cutover and legacy JSON deletion are assigned.
+integrated. The Anthropic runtime cutover and legacy JSON deletion are now
+accepted; see Unit 3 below.
 
 Gemini artifact `28cf514` is committed in its isolated worktree; root follow-up
 `9fbadeb` makes unknown-stop diagnostics value-free. Source tests and race checks
 pass there. Its runtime cutover is assigned and must explicitly preserve the
 distinction between provider-reported metadata and router-generated compatibility
 identities; a text prefix alone is not provenance. Neither commit is wired into
-runtime yet. The Responses source decoder is still being prepared independently.
+runtime yet. The Responses source decoder is integrated additively; its runtime
+cutover is assigned independently.
 Each cutover must switch all affected callers and delete its replaced pair-owned
 JSON validation.
 ## 8. Unit 2 landed: shared source-neutral target encoders (this revision)
@@ -263,9 +264,9 @@ refused, Chat overlapping allowed), `response_ir_lifecycle_identity_test.go`
 reasoning/refusal/long-ID/bigint tests all green; full
 `build/vet/gofmt/go test ./... -race` + 222 external + 78 runner green.
 
-Remaining: three independent source-decoder rows (Anthropic, Responses,
-Gemini complete decoders) can now spawn AFTER this API is stable; no
-claim is made that all responses or streams are IR-migrated yet.
+At this checkpoint, the remaining three complete-response source rows could
+use these encoders. Unit 3 below records the subsequent Anthropic cutover;
+Gemini, Responses, and runtime streams remain pending.
 
 ## 9. Unit 3 landed: Anthropic complete-response row (this revision)
 
@@ -305,18 +306,13 @@ Gemini refuse, call-less `tool_use`→Responses refuse, opaque call IDs
 value-free errors (ee3c76d), public-model stamping (Gemini preserves
 upstream id as responseId; Chat/Responses mint).
 
-Known red (not weakened, reported to root): `TestResponseStrictness`
-null-input positive now 502 (deliberate bugfix above, old fixture
-obsolete); `TestAnthropicJSONToGeminiUnrepresentable` "bad name" now
-passes Gemini (shared gate passes names to Gemini per Unit 2 Chat-row
-precedent; old `a2gemToolName` refused). Mutation proof: weakening
-`DecodeAnthropicResponse` input check reds
-`TestAnthropicCutoverInputRequired`; disabling the `stop_sequence`
-gate reds `TestAnthropicIRStopSequenceDestinationPolicy`.
+Review resolution: `f38e97c` updates the obsolete null-input positive to
+expect 502 and adds an explicit empty-object positive. The generic gate retains
+Anthropic-source name validation for Gemini, preserving the old rejection;
+Chat-source Gemini name handling remains unchanged. Both original red cases
+now pass. Mutation proofs cover the required input and stop-sequence gates.
 
-Proof: `response_anthropic_cutover_test.go` (8 tests: shared decode,
-order, cache, finish gates, identities, input-required, closed world,
-empty spans); `build/vet/gofmt` clean; `go test ./...` red only on
-the two noted cases; 222 external + 78 runner green; `-race`
-protocol red only on the same two. Claim: Anthropic complete row
-cut over; other two source rows and all streams remain unmigrated.
+Accepted integrated proof: build/vet/formatting clean; the full six-package
+race suite and all 222 external conformance cases pass. The unchanged runner
+has 78 unit tests. Chat and Anthropic complete-response rows are migrated;
+Gemini, Responses, and all runtime streams remain pending.

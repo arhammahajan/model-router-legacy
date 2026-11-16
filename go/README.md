@@ -11,10 +11,10 @@ streams for the claimed ordinary text/function-tools scope. Milestone 3 is
 not a full-feature-matrix claim and Python remains the production
 baseline.
 
-Architecture status: requests use the shared `Generation` IR. Complete Chat
-upstream responses now use one `DecodeChatResponse` and typed Anthropic,
-Responses, or Gemini encoders; compatibility wrappers only select that pipeline.
-The replaced pair-owned JSON parsers are removed. The other three upstream
+Architecture status: requests use the shared `Generation` IR. Complete Chat and Anthropic
+upstream responses now use `DecodeChatResponse` or `DecodeAnthropicResponse`
+and shared typed target encoders; compatibility wrappers only select that pipeline.
+The replaced pair-owned JSON parsers are removed. The Gemini and Responses upstream
 response rows and runtime streaming paths still require migration to the shared
 response/event IR. That remains the priority; pairwise conformance coverage alone
 does not establish architectural completion.
