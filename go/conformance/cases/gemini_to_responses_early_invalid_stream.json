@@ -1,5 +1,5 @@
 {
-  "_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Pre-commit upstream failure (structurally valid but unknown shape) is a typed 502 with no fabricated terminal.",
+  "_comment": "Gemini->Responses contract. Pre-commit upstream failure (structurally valid but unknown shape) is a typed 502 with no fabricated terminal.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
   "expect": {
     "client_text_absent": [

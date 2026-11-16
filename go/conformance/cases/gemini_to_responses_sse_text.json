@@ -1,5 +1,5 @@
 {
-  "_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Client streams Gemini SSE (?alt=sse); upstream streams Responses SSE. Last frame carries the terminal finish plus own usage; no [DONE], no array closer.",
+  "_comment": "Gemini->Responses contract. Client streams Gemini SSE (?alt=sse); upstream streams Responses SSE. Last frame carries the terminal finish plus own usage; no [DONE], no array closer.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
   "expect": {
     "client_text_absent": [

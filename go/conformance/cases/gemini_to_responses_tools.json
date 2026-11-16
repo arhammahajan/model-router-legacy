@@ -1,5 +1,5 @@
 {
-  "_comment": "Future Gemini->Responses contract (codec not routed yet: currently 400 unsupported_route, red). Ordinary function tools: parametersJsonSchema preserved literally, omitted Gemini strict maps to explicit false, named ANY choice, exact bigint args, call identity, object functionResponse mapped to exact string output (JSON-looking strings never parsed).",
+  "_comment": "Gemini->Responses contract. Ordinary function tools: parametersJsonSchema preserved literally, omitted Gemini strict maps to explicit false, named ANY choice, exact bigint args, call identity, object functionResponse mapped to exact string output (JSON-looking strings never parsed). Preserve the entire functionResponse.response object as compact JSON text; do not unwrap its output member or parse that member as JSON.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"gem-resp\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
   "expect": {
     "client_body": {
@@ -23,7 +23,7 @@
           "input.1.call_id": "call_1",
           "input.1.name": "get_time",
           "input.2.call_id": "call_1",
-          "input.2.output": "{\"time\":\"noon\"}",
+          "input.2.output": "{\"output\":\"{\\\"time\\\":\\\"noon\\\"}\"}",
           "model": "gpt-4.1",
           "store": false,
           "tool_choice.name": "get_time",

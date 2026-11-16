@@ -535,8 +535,31 @@ func TestGeminiToResponsesModelTextIsNotFraming(t *testing.T) {
 		t.Fatalf("status=%d body=%s", status, data)
 	}
 	text := string(data)
-	if !strings.Contains(text, "event: error") {
-		t.Fatalf("model text payload missing: %s", text)
+	var joined strings.Builder
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var frame struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range frame.Candidates {
+			for _, part := range candidate.Content.Parts {
+				joined.WriteString(part.Text)
+			}
+		}
+	}
+	if joined.String() != full {
+		t.Fatalf("joined model text = %q, want %q", joined.String(), full)
 	}
 	if !strings.Contains(text, `"finishReason":"STOP"`) {
 		t.Fatalf("valid terminal missing STOP: %s", text)

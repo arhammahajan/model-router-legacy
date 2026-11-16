@@ -1,5 +1,5 @@
 {
-  "_comment": "Future Responses->Gemini contract (codec not routed yet: currently 400 unsupported_route, red). Pre-commit upstream failure (structurally valid but unknown shape) is a typed 502 with no fabricated completion.",
+  "_comment": "Responses->Gemini contract. Pre-commit upstream failure (structurally valid but unknown shape) is a typed 502 with no fabricated completion.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
   "expect": {
     "client_text_absent": [
