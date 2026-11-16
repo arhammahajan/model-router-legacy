@@ -1,6 +1,21 @@
 # Go Response IR Contract Audit (independent review)
 
 Status: review-only. No production code changed. No sibling worktree inspected.
+
+Root review follow-up: D5 is now reproduced by
+`TestChatZeroUsageDetailsAcrossTargets` and fixed in the Gemini destination;
+all three targets accept known zero-valued accounting buckets while nonzero
+unmapped audio still fails. The inventory below records the earlier baseline.
+Other divergences remain design constraints or candidates, not proven bugs.
+
+For migration acceptance, distinguish actual source usage updates from encoder
+placeholders: multiple cumulative source updates may be valid, with final
+authoritative accounting. Do not impose a universal single-update restriction.
+Likewise, canonical accounting may normalize bucket meaning while retaining
+presence and provenance; it need not retain each dialect's wire layout.
+Cross-target outcomes may legitimately differ with target representability.
+Reduced pair-owned validation/state is architectural evidence, but mechanically
+lowering helper/guard counts is not a correctness criterion by itself.
 No router.toml / credentials / env / logs / Python Gemini touched.
 Skills applied: `code-review-and-quality`, `api-and-interface-design`, `codebase-design`.
 Design source read: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md` (esp. sections 5, 6, 8, 11).
