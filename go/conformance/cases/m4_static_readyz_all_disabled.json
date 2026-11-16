@@ -1,0 +1,22 @@
+{
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"off-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\nenabled = false\n\n[[models]]\nname = \"off-b\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\nenabled = false\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "status": "not ready"
+      }
+    },
+    "status": 503,
+    "upstream": {
+      "exact_requests": 0
+    }
+  },
+  "name": "m4_static_readyz_all_disabled",
+  "request": {
+    "method": "GET",
+    "path": "/readyz"
+  },
+  "upstream": {
+    "raw_body": {}
+  }
+}
