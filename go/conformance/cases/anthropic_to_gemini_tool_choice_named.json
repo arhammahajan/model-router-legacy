@@ -77,8 +77,9 @@
     },
     "client_body": {
       "paths": {
-        "candidates.0.content.parts.0.text": "hello",
-        "candidates.0.finishReason": "STOP"
+        "content.0.text": "hello",
+        "model": "bridge-gem",
+        "stop_reason": "end_turn"
       }
     }
   }
