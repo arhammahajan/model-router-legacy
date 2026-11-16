@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func g2cChunk(text, finish string, prompt, cand int, extra string) string {
+func g2cProviderChunk(text, finish string, prompt, cand int, extra string) string {
 	var b strings.Builder
 	b.WriteString(`{"candidates":[{"content":{"role":"model","parts":[`)
 	wrote := false
@@ -145,9 +145,9 @@ func g2cCollect(t *testing.T, out []byte) *g2cDownstream {
 
 func TestG2CSSETextStream(t *testing.T) {
 	in := g2cSSE(
-		g2cChunk("Hello", "", 11, 2, ""),
-		g2cChunk(" world", "", 11, 4, ""),
-		g2cChunk("", "STOP", 11, 6, ""),
+		g2cProviderChunk("Hello", "", 11, 2, ""),
+		g2cProviderChunk(" world", "", 11, 4, ""),
+		g2cProviderChunk("", "STOP", 11, 6, ""),
 	)
 	tr := &GeminiToChatSSETranslator{PublicModel: "public-model", IncludeUsage: true, Limits: DefaultLimits()}
 	var out bytes.Buffer
@@ -168,9 +168,9 @@ func TestG2CSSETextStream(t *testing.T) {
 
 func TestG2CJSONArrayTextStream(t *testing.T) {
 	in := g2cArray(
-		g2cChunk("Hello", "", 11, 2, ""),
-		g2cChunk(" world", "", 11, 4, ""),
-		g2cChunk("", "STOP", 11, 6, ""),
+		g2cProviderChunk("Hello", "", 11, 2, ""),
+		g2cProviderChunk(" world", "", 11, 4, ""),
+		g2cProviderChunk("", "STOP", 11, 6, ""),
 	)
 	tr := &GeminiToChatJSONArrayTranslator{PublicModel: "public-model", IncludeUsage: true, Limits: DefaultLimits()}
 	var out bytes.Buffer
@@ -198,14 +198,14 @@ func TestG2CStreamToolCalls(t *testing.T) {
 		}
 	}{
 		{"sse", g2cSSE(
-			g2cChunk("Hi", "", 9, 1, ""),
-			g2cChunk("", "", 9, 3, fc("get_weather", `{"city":"SF"}`, "call_1")),
-			g2cChunk("", "STOP", 9, 5, fc("get_time", `{}`, "call_2")),
+			g2cProviderChunk("Hi", "", 9, 1, ""),
+			g2cProviderChunk("", "", 9, 3, fc("get_weather", `{"city":"SF"}`, "call_1")),
+			g2cProviderChunk("", "STOP", 9, 5, fc("get_time", `{}`, "call_2")),
 		), &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}},
 		{"array", g2cArray(
-			g2cChunk("Hi", "", 9, 1, ""),
-			g2cChunk("", "", 9, 3, fc("get_weather", `{"city":"SF"}`, "call_1")),
-			g2cChunk("", "STOP", 9, 5, fc("get_time", `{}`, "call_2")),
+			g2cProviderChunk("Hi", "", 9, 1, ""),
+			g2cProviderChunk("", "", 9, 3, fc("get_weather", `{"city":"SF"}`, "call_1")),
+			g2cProviderChunk("", "STOP", 9, 5, fc("get_time", `{}`, "call_2")),
 		), &GeminiToChatJSONArrayTranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}},
 	} {
 		var out bytes.Buffer
@@ -236,10 +236,10 @@ func TestG2CStreamToolCalls(t *testing.T) {
 func TestG2CStreamNoReadPastTerminal(t *testing.T) {
 	// Trailing bytes after the protocol terminal belong to the next
 	// generation and must be left unread.
-	trailing := "data: " + g2cChunk("late", "", 1, 99, "") + "\n\n"
+	trailing := "data: " + g2cProviderChunk("late", "", 1, 99, "") + "\n\n"
 	in := io.MultiReader(g2cSSE(
-		g2cChunk("a", "", 3, 1, ""),
-		g2cChunk("", "STOP", 3, 2, ""),
+		g2cProviderChunk("a", "", 3, 1, ""),
+		g2cProviderChunk("", "STOP", 3, 2, ""),
 	), strings.NewReader(trailing))
 	tr := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: true, Limits: DefaultLimits()}
 	var out bytes.Buffer
@@ -256,7 +256,7 @@ func TestG2CStreamNoReadPastTerminal(t *testing.T) {
 	}
 	// JSON array: return after `]` without requiring EOF.
 	after := `{"late":true}`
-	in2 := io.MultiReader(g2cArray(g2cChunk("a", "", 3, 1, ""), g2cChunk("", "STOP", 3, 2, "")), strings.NewReader(after))
+	in2 := io.MultiReader(g2cArray(g2cProviderChunk("a", "", 3, 1, ""), g2cProviderChunk("", "STOP", 3, 2, "")), strings.NewReader(after))
 	tr2 := &GeminiToChatJSONArrayTranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}
 	var out2 bytes.Buffer
 	if rerr := tr2.Translate(in2, &out2, nil); rerr != nil {
@@ -294,7 +294,7 @@ func TestG2CStreamTruncationFails(t *testing.T) {
 	// SSE EOF before finish: no DONE, no finish.
 	tr := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}
 	var out bytes.Buffer
-	rerr := tr.Translate(g2cSSE(g2cChunk("a", "", 3, 1, "")), &out, nil)
+	rerr := tr.Translate(g2cSSE(g2cProviderChunk("a", "", 3, 1, "")), &out, nil)
 	if rerr == nil || rerr.Status != 502 {
 		t.Fatalf("truncated SSE must be 502, got %v", rerr)
 	}
@@ -303,14 +303,14 @@ func TestG2CStreamTruncationFails(t *testing.T) {
 	}
 	// Upstream [DONE] sentinel (not part of Gemini SSE) is truncation.
 	var out2 bytes.Buffer
-	rerr = tr.Translate(strings.NewReader("data: "+g2cChunk("a", "", 3, 1, "")+"\n\ndata: [DONE]\n\n"), &out2, nil)
+	rerr = tr.Translate(strings.NewReader("data: "+g2cProviderChunk("a", "", 3, 1, "")+"\n\ndata: [DONE]\n\n"), &out2, nil)
 	if rerr == nil {
 		t.Fatalf("upstream [DONE] without finish must fail")
 	}
 	// Array EOF before `]` fails without a fabricated finish.
 	tr2 := &GeminiToChatJSONArrayTranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}
 	var out3 bytes.Buffer
-	open := "[\n" + g2cChunk("a", "", 3, 1, "")
+	open := "[\n" + g2cProviderChunk("a", "", 3, 1, "")
 	if rerr := tr2.Translate(strings.NewReader(open), &out3, nil); rerr == nil {
 		t.Fatalf("truncated array must fail")
 	}
@@ -319,7 +319,7 @@ func TestG2CStreamTruncationFails(t *testing.T) {
 	}
 	// Array close without any finish fails.
 	var out4 bytes.Buffer
-	if rerr := tr2.Translate(g2cArray(g2cChunk("a", "", 3, 1, "")), &out4, nil); rerr == nil {
+	if rerr := tr2.Translate(g2cArray(g2cProviderChunk("a", "", 3, 1, "")), &out4, nil); rerr == nil {
 		t.Fatalf("array without finish must fail")
 	}
 }
@@ -332,32 +332,32 @@ func TestG2CStreamContradictionsFail(t *testing.T) {
 	}
 	// Duplicate tool ids.
 	fc := `{"functionCall":{"name":"f","args":{},"id":"dup"}}`
-	if rerr := mkSSE(g2cChunk("", "", 2, 1, fc), g2cChunk("", "STOP", 2, 2, fc)); rerr == nil {
+	if rerr := mkSSE(g2cProviderChunk("", "", 2, 1, fc), g2cProviderChunk("", "STOP", 2, 2, fc)); rerr == nil {
 		t.Fatalf("duplicate ids must fail")
 	}
 	// Response identity change mid-stream.
-	c1 := strings.Replace(g2cChunk("a", "", 2, 1, ""), "resp-constant", "resp-A", 1)
-	c2 := strings.Replace(g2cChunk("b", "STOP", 2, 2, ""), "resp-constant", "resp-B", 1)
+	c1 := strings.Replace(g2cProviderChunk("a", "", 2, 1, ""), "resp-constant", "resp-A", 1)
+	c2 := strings.Replace(g2cProviderChunk("b", "STOP", 2, 2, ""), "resp-constant", "resp-B", 1)
 	if rerr := mkSSE(c1, c2); rerr == nil {
 		t.Fatalf("identity change must fail")
 	}
 	// Partial args / willContinue refused.
 	pa := `{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.a"}],"willContinue":true}}`
-	if rerr := mkSSE(g2cChunk("", "", 2, 1, pa)); rerr == nil {
+	if rerr := mkSSE(g2cProviderChunk("", "", 2, 1, pa)); rerr == nil {
 		t.Fatalf("partialArgs must be refused")
 	}
 	// Thought signature refused.
 	ts := `{"text":"t","thoughtSignature":"opaque"}`
-	if rerr := mkSSE(g2cChunk("", "", 2, 1, ts)); rerr == nil {
+	if rerr := mkSSE(g2cProviderChunk("", "", 2, 1, ts)); rerr == nil {
 		t.Fatalf("thoughtSignature must fail")
 	}
 	// Unknown finish reason fails.
-	if rerr := mkSSE(g2cChunk("x", "MALFORMED_FUNCTION_CALL", 2, 2, "")); rerr == nil {
+	if rerr := mkSSE(g2cProviderChunk("x", "MALFORMED_FUNCTION_CALL", 2, 2, "")); rerr == nil {
 		t.Fatalf("unknown finish must fail")
 	}
 	// Safety finish with calls is contradictory.
 	fc2 := `{"functionCall":{"name":"f","args":{},"id":"c1"}}`
-	if rerr := mkSSE(g2cChunk("", "SAFETY", 2, 2, fc2)); rerr == nil {
+	if rerr := mkSSE(g2cProviderChunk("", "SAFETY", 2, 2, fc2)); rerr == nil {
 		t.Fatalf("safety with calls must fail")
 	}
 	// Missing terminal usage fails instead of underreporting.
@@ -373,7 +373,7 @@ func TestG2CStreamBoundsAndBackpressure(t *testing.T) {
 	tr := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: false, Limits: lim}
 	var out bytes.Buffer
 	big := strings.Repeat("x", 128)
-	if rerr := tr.Translate(g2cSSE(g2cChunk(big, "", 2, 1, "")), &out, nil); rerr == nil {
+	if rerr := tr.Translate(g2cSSE(g2cProviderChunk(big, "", 2, 1, "")), &out, nil); rerr == nil {
 		t.Fatalf("oversize frame must fail")
 	}
 	// Oversize tool args fail.
@@ -382,7 +382,7 @@ func TestG2CStreamBoundsAndBackpressure(t *testing.T) {
 	tr2 := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: false, Limits: lim2}
 	var out2 bytes.Buffer
 	fc := `{"functionCall":{"name":"f","args":{"k":"0123456789"},"id":"c1"}}`
-	if rerr := tr2.Translate(g2cSSE(g2cChunk("", "STOP", 2, 2, fc)), &out2, nil); rerr == nil {
+	if rerr := tr2.Translate(g2cSSE(g2cProviderChunk("", "STOP", 2, 2, fc)), &out2, nil); rerr == nil {
 		t.Fatalf("oversize args must fail")
 	}
 	// Too many calls fail.
@@ -392,13 +392,13 @@ func TestG2CStreamBoundsAndBackpressure(t *testing.T) {
 	var out3 bytes.Buffer
 	fc1 := `{"functionCall":{"name":"f","args":{},"id":"c1"}}`
 	fc2 := `{"functionCall":{"name":"g","args":{},"id":"c2"}}`
-	if rerr := tr3.Translate(g2cSSE(g2cChunk("", "STOP", 2, 2, fc1+","+fc2)), &out3, nil); rerr == nil {
+	if rerr := tr3.Translate(g2cSSE(g2cProviderChunk("", "STOP", 2, 2, fc1+","+fc2)), &out3, nil); rerr == nil {
 		// Two calls may arrive in separate parts of one chunk; build that shape instead.
 		t.Fatalf("expected bound failure, got nil (shape may differ)")
 	}
 	// Downstream write failure stops the stream with an error and no DONE.
 	tr4 := &GeminiToChatSSETranslator{PublicModel: "m", IncludeUsage: false, Limits: DefaultLimits()}
-	if rerr := tr4.Translate(g2cSSE(g2cChunk("a", "", 2, 1, "")), g2cFailWriter{}, nil); rerr == nil {
+	if rerr := tr4.Translate(g2cSSE(g2cProviderChunk("a", "", 2, 1, "")), g2cFailWriter{}, nil); rerr == nil {
 		t.Fatalf("write failure must error")
 	}
 }

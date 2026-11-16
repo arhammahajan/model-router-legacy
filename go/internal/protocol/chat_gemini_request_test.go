@@ -7,6 +7,36 @@ import (
 	"testing"
 )
 
+func TestChatGeminiDecodedToolResultPreserved(t *testing.T) {
+	for _, content := range []string{"noon", "", "α\n🙂"} {
+		quoted, _ := json.Marshal(content)
+		raw := []byte(`{"model":"m","messages":[{"role":"user","content":"Hi"},{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":` + string(quoted) + `}]}`)
+		gen, _, rerr := DecodeChatForGemini(raw, DefaultLimits())
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		wire, rerr := EncodeGeminiRequest(gen)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		var body struct {
+			Contents []struct {
+				Parts []struct {
+					Response struct {
+						Body struct{ Output string } `json:"response"`
+					} `json:"functionResponse"`
+				}
+			}
+		}
+		if err := json.Unmarshal(wire, &body); err != nil {
+			t.Fatal(err)
+		}
+		if got := body.Contents[2].Parts[0].Response.Body.Output; got != content {
+			t.Fatalf("tool result = %q, want %q", got, content)
+		}
+	}
+}
+
 func c2gDecode(t *testing.T, body string) (*Generation, []Loss) {
 	t.Helper()
 	g, losses, rerr := DecodeChatForGemini([]byte(body), DefaultLimits())
