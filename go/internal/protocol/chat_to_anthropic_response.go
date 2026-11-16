@@ -329,12 +329,24 @@ func compactChatArgs(what, s string, lim Limits) (json.RawMessage, *RouterError)
 	return json.RawMessage(compact.Bytes()), nil
 }
 
-// parseChatUsage validates one Chat usage object and returns prompt,
-// completion and cached-input counts. Cached prompt tokens map to the
-// Anthropic cache_read_input_tokens scalar; any other non-zero accounting
-// detail (audio, image, reasoning, prediction tokens) has no Anthropic
+// parseChatUsage validates one Chat usage object and returns Anthropic
+// input, output and cached-input counts. Per the Chat Completions contract,
+// prompt_tokens already includes cached tokens, while the Anthropic Messages
+// contract excludes the cached bucket from input_tokens and reports it
+// separately as cache_read_input_tokens. Returning prompt unchanged would
+// double-count cached tokens when a caller sums input+cache_read, so the
+// translator returns input = prompt - cached and requires cache <= prompt.
+// total_tokens must equal prompt+completion exactly (with overflow check).
+// Negative, fractional, quoted, overflowing, mismatched-total and
+// cache>prompt counters are 502. Any other non-zero accounting detail
+// (audio, image, reasoning, prediction tokens) has no Anthropic
 // representation and fails closed. Unknown members fail closed.
-func parseChatUsage(raw json.RawMessage) (prompt, completion, cacheRead int, rerr *RouterError) {
+//
+// Forward relationship preserved: the Chat->Anthropic ingress path computes
+// Chat prompt = Anthropic input+cache_creation+cache_read, so this reverse
+// mapping (input = prompt-cached, cache_read = cached) round-trips the
+// totals without double counting.
+func parseChatUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -347,6 +359,7 @@ func parseChatUsage(raw json.RawMessage) (prompt, completion, cacheRead int, rer
 	if rerr != nil {
 		return 0, 0, 0, rerr
 	}
+	var prompt, total int
 	for _, k := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 		rawN, ok := obj[k]
 		if !ok || isNull(rawN) {
@@ -361,6 +374,8 @@ func parseChatUsage(raw json.RawMessage) (prompt, completion, cacheRead int, rer
 			prompt = n
 		case "completion_tokens":
 			completion = n
+		case "total_tokens":
+			total = n
 		}
 	}
 	if rawDet, ok := obj["prompt_tokens_details"]; ok && !isNull(rawDet) {
@@ -413,7 +428,18 @@ func parseChatUsage(raw json.RawMessage) (prompt, completion, cacheRead int, rer
 	if prompt < 0 || completion < 0 {
 		return 0, 0, 0, bad
 	}
-	return prompt, completion, cacheRead, nil
+	if cacheRead < 0 || cacheRead > prompt {
+		return 0, 0, 0, bad
+	}
+	// total_tokens must be exactly prompt+completion, with overflow check.
+	sum := prompt + completion
+	if sum < prompt || sum < completion {
+		return 0, 0, 0, bad
+	}
+	if total != sum {
+		return 0, 0, 0, bad
+	}
+	return prompt - cacheRead, completion, cacheRead, nil
 }
 
 // --- Streaming ---
@@ -472,8 +498,11 @@ type ctaToolCall struct {
 // Translate reads Chat SSE from r and writes Anthropic SSE events to w,
 // calling flush after each frame. It returns nil only after a complete
 // terminal sequence (finish_reason, terminal usage, [DONE]) with all blocks
-// closed; any truncation, missing usage, unfinished tool identity, invalid
-// tool arguments, or unrepresentable event is an error.
+// closed and a clean EOF; any truncation, missing usage, unfinished tool
+// identity, invalid tool arguments, duplicate terminal markers, trailing
+// data after [DONE], or unrepresentable event is an error. After [DONE] the
+// translator drains to EOF so trailing invalid chunks cannot be silently
+// accepted as success.
 func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	t.id = newAnthropicMessageID()
 	t.textIdx = -1
@@ -495,6 +524,9 @@ func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush
 						return rerr
 					}
 				}
+				if t.done {
+					return nil
+				}
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}
@@ -514,9 +546,6 @@ func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush
 			}
 			if rerr := emit(); rerr != nil {
 				return rerr
-			}
-			if t.done {
-				return nil
 			}
 			continue
 		}
@@ -587,7 +616,15 @@ func (t *ChatToAnthropicSSETranslator) failAfterCommit(w io.Writer, flush func()
 
 func (t *ChatToAnthropicSSETranslator) handlePayload(data string, w io.Writer, flush func()) *RouterError {
 	if data == "[DONE]" {
+		if t.done {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream sent a duplicate terminal marker"}
+		}
 		return t.handleDone(w, flush)
+	}
+	if t.done {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent events after completion"}
 	}
 	var chunk map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &chunk); err != nil || chunk == nil {
@@ -636,6 +673,21 @@ func (t *ChatToAnthropicSSETranslator) handlePayload(data string, w io.Writer, f
 }
 
 func (t *ChatToAnthropicSSETranslator) handleUsage(raw json.RawMessage) *RouterError {
+	if t.done {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent events after completion"}
+	}
+	// Usage is terminal accounting: it must arrive after the finish marker,
+	// exactly once. Usage before finish, duplicate usage chunks, or counter
+	// regressions never succeed.
+	if !t.sawFinish {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent usage before completion"}
+	}
+	if t.hasUsage {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent duplicate usage"}
+	}
 	prompt, completion, cacheRead, rerr := parseChatUsage(raw)
 	if rerr != nil {
 		return rerr
@@ -815,6 +867,14 @@ func (t *ChatToAnthropicSSETranslator) emitToolFragment(raw json.RawMessage, w i
 			return bad
 		}
 		if id != "" {
+			// Bound the identity buffer by the identity policy (1-64)
+			// and the frame bound: unbounded id fragments are refused.
+			if len(id) > 64 || len(id) > t.Limits.MaxFrameBytes {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			if err := validateToolName(id); err != nil {
+				return bad
+			}
 			if slot.id == "" {
 				slot.id = id
 			} else if slot.id != id {
@@ -851,9 +911,25 @@ func (t *ChatToAnthropicSSETranslator) emitToolFragment(raw json.RawMessage, w i
 		}
 	}
 	if fragName != "" {
+		// Chat streams carry the function name in the first identity chunk;
+		// fragmented names are provider variations with no reviewed mapping
+		// and are explicitly rejected. Validate the name and bound the
+		// buffer before emitting any identity.
+		if len(fragName) > 64 || len(fragName) > t.Limits.MaxFrameBytes {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+		}
+		if err := validateToolName(fragName); err != nil {
+			return bad
+		}
+		if len(slot.name)+len(fragName) > 64 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+		}
 		if slot.name == "" {
 			slot.name = fragName
 		} else if slot.name != fragName {
+			// A different non-empty name fragment is either a conflict or
+			// an unsupported fragmented name: reject rather than emitting
+			// an incomplete identity.
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned conflicting tool call identities"}
 		}
@@ -871,6 +947,12 @@ func (t *ChatToAnthropicSSETranslator) emitToolFragment(raw json.RawMessage, w i
 		if t.nextIndex >= t.Limits.MaxStreamBlocks {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream exceeds the content block bound"}
+		}
+		if err := validateToolName(slot.id); err != nil {
+			return bad
+		}
+		if err := validateToolName(slot.name); err != nil {
+			return bad
 		}
 		for _, other := range t.slots {
 			if other != slot && other.emitted && other.id == slot.id {
@@ -919,13 +1001,28 @@ func (t *ChatToAnthropicSSETranslator) handleFinish(finish string, w io.Writer, 
 	}
 	t.sawFinish = true
 	t.finishReason = stop
-	// Validate and close every open block now: arguments must already be
+	// Validate and close every open block now: identities must be complete
+	// and valid before any terminal accounting, arguments must already be
 	// complete objects, and no further deltas may arrive.
+	seenIDs := map[string]bool{}
 	for _, slot := range t.slots {
 		if !slot.emitted {
+			// An incomplete fragment (missing id or name) is rejected
+			// rather than emitting a guessed identity.
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream tool call is not valid JSON"}
 		}
+		if err := validateToolName(slot.id); err != nil {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
+		if err := validateToolName(slot.name); err != nil {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
+		if seenIDs[slot.id] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream returned conflicting tool call identities"}
+		}
+		seenIDs[slot.id] = true
 		raw := slot.args.String()
 		if raw == "" {
 			raw = "{}"

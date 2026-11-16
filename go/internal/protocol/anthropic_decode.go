@@ -87,9 +87,10 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 			"stream", "tools", "tool_choice":
 			// handled below
 		case "thinking":
-			// Validated separately: explicit opt-out is exact, any
+			// Validated separately: explicit opt-out is carried as a
+			// diagnosed loss (strict refuses, lossy reports); any
 			// reasoning configuration has no Chat bridge mapping.
-			if rerr := validateAnthropicThinking(top[key]); rerr != nil {
+			if rerr := validateAnthropicThinking(top[key], loseDrop); rerr != nil {
 				return nil, nil, rerr
 			}
 		default:
@@ -108,10 +109,16 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	}
 
 	// temperature / top_p: finite numbers in the IR contract range.
+	// Explicit null means absent; quoted strings are type errors (encoding/json
+	// would otherwise coerce a JSON string into json.Number).
 	num := func(key string, min, max float64) (*float64, *RouterError) {
 		raw, ok := top[key]
 		if !ok || isNull(raw) {
 			return nil, nil
+		}
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '"' {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s' must be a number", key)}
 		}
 		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
 		if rerr != nil {
@@ -125,7 +132,7 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 		return &v, nil
 	}
 	var rerr *RouterError
-	if g.Temperature, rerr = num("temperature", 0, 2); rerr != nil {
+	if g.Temperature, rerr = num("temperature", 0, 1); rerr != nil {
 		return nil, nil, rerr
 	}
 	if g.TopP, rerr = num("top_p", 0, 1); rerr != nil {
@@ -137,8 +144,12 @@ func DecodeAnthropicRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: "'top_k' must be a non-negative integer"}
 		}
-		tk := int(i)
-		g.ExtraTopK = &tk
+		// No portable Chat wire mapping exists for top_k (an SDK
+		// extra_body kwarg is not the generic Chat Completions contract),
+		// so a well-formed value is a diagnosed unsupported loss:
+		// strict refuses via EnforcePolicy, lossy drops and reports.
+		_ = i
+		loseDrop("top_k", "no reviewed bridge mapping")
 	}
 
 	// max_tokens: required by the Anthropic contract. Zero is the documented
@@ -357,9 +368,17 @@ func knownAnthropicField(key string) bool {
 }
 
 // validateAnthropicThinking enforces the reasoning boundary: an explicit
-// opt-out is exact, any reasoning configuration requires a same-protocol
+// opt-out is carried as a diagnosed loss (strict refuses via EnforcePolicy,
+// lossy drops and reports), never silently dropped and never inferred as
+// model capability. Any reasoning configuration requires a same-protocol
 // route. Provider-private thinking state must never be silently dropped.
-func validateAnthropicThinking(raw json.RawMessage) *RouterError {
+//
+// Reviewed contract (https://docs.anthropic.com/en/api/messages):
+// thinking = {"type":"disabled"} | {"type":"enabled","budget_tokens":N[,display]}
+// | {"type":"adaptive"[,display]} | {"type":"between_tools"}.
+// budget_tokens/display are not allowed on disabled: a present non-null
+// value there is malformed (400), including wrong types.
+func validateAnthropicThinking(raw json.RawMessage, lose func(string, string)) *RouterError {
 	if isNull(raw) {
 		return nil
 	}
@@ -374,12 +393,28 @@ func validateAnthropicThinking(raw json.RawMessage) *RouterError {
 				Msg: "Unsupported or invalid request field for translation: \"thinking\""}
 		}
 	}
+	rawT, hasType := obj["type"]
+	if !hasType || isNull(rawT) {
+		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: "Unsupported or invalid request field for translation: \"thinking\""}
+	}
 	var typ string
-	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
-		_ = json.Unmarshal(rawT, &typ)
+	if err := json.Unmarshal(rawT, &typ); err != nil || typ == "" {
+		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: "Unsupported or invalid request field for translation: \"thinking\""}
 	}
 	switch typ {
 	case "disabled":
+		// Disabled takes no other members: any present non-null
+		// budget_tokens/display is malformed, including wrong types.
+		// Null means absent and is ignored.
+		for _, k := range []string{"budget_tokens", "display"} {
+			if v, ok := obj[k]; ok && !isNull(v) {
+				return &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'thinking." + k + "' must be absent when type is 'disabled'"}
+			}
+		}
+		lose("thinking", "no reviewed bridge mapping")
 		return nil
 	case "enabled", "adaptive", "between_tools":
 		return &RouterError{Status: 400, Code: CodeInvalidGeneration,

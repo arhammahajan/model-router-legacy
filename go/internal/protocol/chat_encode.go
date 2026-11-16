@@ -13,7 +13,8 @@ import (
 // upstream model ID replaces the public ingress model. Streaming requests
 // always carry stream_options.include_usage: the reverse streaming translator
 // needs the terminal usage chunk, because Chat reports prompt accounting
-// only at the end of the stream.
+// only at the end of the stream. Anthropic top_k has no portable Chat wire
+// mapping and is diagnosed as a loss at decode time, never forwarded here.
 func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterError) {
 	msgs, rerr := encodeChatMessages(gen.Messages)
 	if rerr != nil {
@@ -32,9 +33,6 @@ func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterEr
 	}
 	if gen.TopP != nil {
 		body["top_p"] = *gen.TopP
-	}
-	if gen.ExtraTopK != nil {
-		body["extra_body"] = map[string]any{"top_k": *gen.ExtraTopK}
 	}
 	if len(gen.Stop) > 0 {
 		body["stop"] = gen.Stop
@@ -74,17 +72,22 @@ func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterEr
 
 // chatToolChoice maps the IR choice to the Chat tool_choice wire contract:
 // Anthropic any forces at least one tool call, like Chat required.
-func chatToolChoice(g *Generation) map[string]any {
+//
+// Chat tool_choice is a string-or-object union: "none", "auto" and
+// "required" are bare strings; only a named function choice is an object.
+// See https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+// (ChatCompletionToolChoiceOption = "none" | "auto" | "required" | named object).
+func chatToolChoice(g *Generation) any {
 	if g.Choice == nil {
 		return nil
 	}
 	switch g.Choice.Mode {
 	case "none":
-		return map[string]any{"type": "none"}
+		return "none"
 	case "auto":
-		return map[string]any{"type": "auto"}
+		return "auto"
 	case "any":
-		return map[string]any{"type": "required"}
+		return "required"
 	case "specific":
 		return map[string]any{
 			"type":     "function",

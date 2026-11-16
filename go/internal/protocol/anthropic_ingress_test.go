@@ -27,10 +27,14 @@ func decodeAnthropicExpect(t *testing.T, raw string, wantStatus int) {
 }
 
 func TestAnthropicDecodeTextRequest(t *testing.T) {
+	// Corrected: top_k has no portable Chat wire mapping and is a diagnosed
+	// loss (previously asserted lossless ExtraTopK forwarding). Lossless
+	// decode therefore omits top_k; top_k loss is covered in the reverse
+	// regression suite.
 	g, losses := mustDecodeAnthropic(t, `{"model":"m","max_tokens":64,
 		"system":"You are helpful.",
 		"messages":[{"role":"user","content":"Hi"}],
-		"temperature":0.5,"top_p":0.9,"top_k":5,
+		"temperature":0.5,"top_p":0.9,
 		"stop_sequences":["END"],"stream":false}`)
 	if len(losses) != 0 {
 		t.Fatalf("unexpected losses: %v", losses)
@@ -44,8 +48,8 @@ func TestAnthropicDecodeTextRequest(t *testing.T) {
 	if g.Temperature == nil || *g.Temperature != 0.5 {
 		t.Fatalf("bad temperature: %+v", g.Temperature)
 	}
-	if g.ExtraTopK == nil || *g.ExtraTopK != 5 {
-		t.Fatalf("bad top_k: %+v", g.ExtraTopK)
+	if g.ExtraTopK != nil {
+		t.Fatalf("top_k must not forward to the Chat bridge: %+v", g.ExtraTopK)
 	}
 	if g.MaxTokens == nil || *g.MaxTokens != 64 {
 		t.Fatalf("bad max_tokens: %+v", g.MaxTokens)
@@ -193,9 +197,10 @@ func TestAnthropicDecodeLossyRejectsMalformed(t *testing.T) {
 	decodeAnthropicExpect(t, base+`,"thinking":{"type":"enabled","budget_tokens":1024}}`, 400)
 	decodeAnthropicExpect(t, base+`,"thinking":{"type":"mystery"}}`, 400)
 	// Well-formed unbridged fields are diagnosed losses, not errors.
+	// Corrected: thinking:{type:disabled} is a diagnosed opt-out loss, not a silent accept.
 	g, losses := mustDecodeAnthropic(t, base+`,"service_tier":"auto","metadata":{"user_id":"u1"},"thinking":{"type":"disabled"}}`)
-	if len(losses) != 2 {
-		t.Fatalf("expected 2 losses, got %v", losses)
+	if len(losses) != 3 {
+		t.Fatalf("expected 3 losses, got %v", losses)
 	}
 	if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
 		t.Fatalf("strict must refuse, got %v", rerr)
@@ -313,6 +318,9 @@ func TestAnthropicDecodeToolStrictLoss(t *testing.T) {
 }
 
 func TestAnthropicEncodeChatWire(t *testing.T) {
+	// Corrected: top_k has no portable Chat wire mapping (previously asserted
+	// extra_body.top_k forwarding); the lossless wire omits top_k. Named
+	// tool_choice remains an object; bare modes are strings (regression suite).
 	g, _ := mustDecodeAnthropic(t, `{"model":"public","max_tokens":64,
 		"system":[{"type":"text","text":"Be helpful."}],
 		"messages":[
@@ -321,7 +329,7 @@ func TestAnthropicEncodeChatWire(t *testing.T) {
 				{"type":"text","text":"Checking."},
 				{"type":"tool_use","id":"call_1","name":"get_time","input":{"tz":"UTC"}}]},
 			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"noon"}]}],
-		"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["END"],"stream":true,
+		"temperature":0.5,"top_p":0.9,"stop_sequences":["END"],"stream":true,
 		"tools":[{"name":"get_time","description":"clock",
 			"input_schema":{"type":"object","properties":{"tz":{"type":"string"}}}}],
 		"tool_choice":{"type":"tool","name":"get_time","disable_parallel_tool_use":true}}`)
@@ -396,8 +404,8 @@ func TestAnthropicEncodeChatWire(t *testing.T) {
 	if body.ParallelToolCalls == nil || *body.ParallelToolCalls {
 		t.Fatalf("parallel mapping wrong: %v", body.ParallelToolCalls)
 	}
-	if body.ExtraBody["top_k"] != float64(3) {
-		t.Fatalf("top_k wrong: %v", body.ExtraBody)
+	if _, ok := body.ExtraBody["top_k"]; ok {
+		t.Fatalf("top_k must not forward to the Chat bridge: %v", body.ExtraBody)
 	}
 	if body.MaxTokens == nil || *body.MaxTokens != 64 {
 		t.Fatalf("max_tokens wrong: %s", out)
@@ -508,7 +516,10 @@ func TestChatJSONToAnthropicTools(t *testing.T) {
 	if tc.ID != "call_1" || tc.Name != "get_time" || string(tc.Input) != `{"tz":"UTC"}` {
 		t.Fatalf("identity lost: %+v", tc)
 	}
-	if body.Usage.Input != 12 || body.Usage.Output != 7 || body.Usage.CacheRead != 4 {
+	// Corrected: Chat prompt_tokens includes cached tokens, while Anthropic
+	// input_tokens excludes them (previously asserted double-count input 12).
+	// prompt 12 cached 4 => input 6 cache_read 4.
+	if body.Usage.Input != 8 || body.Usage.Output != 7 || body.Usage.CacheRead != 4 {
 		t.Fatalf("usage wrong: %+v", body.Usage)
 	}
 	if strings.Contains(string(out), "UTC\"}") && !strings.Contains(string(out), `"input":{"tz":"UTC"}`) {
