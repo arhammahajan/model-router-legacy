@@ -42,9 +42,18 @@
       "[DONE]",
       "Traceback"
     ],
+    "sse": {
+      "done": false,
+      "integrity": "gemini",
+      "joined_text": "hello"
+    },
     "upstream": {
       "path": "/chat/completions",
       "exact_requests": 1,
+      "query": "",
+      "query_absent": [
+        "key"
+      ],
       "body": {
         "paths": {
           "stream": true,

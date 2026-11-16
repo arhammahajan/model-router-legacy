@@ -27,7 +27,7 @@ Optional structured SSE expectations (expect.sse), all keys optional:
     "sequence_numbers": true,  # every JSON frame carries
                            # sequence_number == its 0-based position
                            # (Responses contract)
-    "integrity": "responses" | "chat" | "anthropic"
+    "integrity": "responses" | "chat" | "anthropic" | "gemini"
                            # relationship checks: item/delta/done/completed
                            # identity consistency and terminal output that
                            # repeats (not duplicates) earlier deltas (responses);
@@ -37,11 +37,44 @@ Optional structured SSE expectations (expect.sse), all keys optional:
                            # agreement, block lifecycle with matching delta
                            # types, unique tool ids with exact JSON-object
                            # arg reassembly, and required terminal usage
-                           # with stop_reason (anthropic)
+                           # with stop_reason (anthropic);
+                           # data-only SSE frames shaped as partial
+                           # GenerateContentResponses: candidate index 0 /
+                           # role model, stable modelVersion/responseId when
+                           # present, text plus complete functionCall parts
+                           # with object args and unique call IDs/names in
+                           # order, exactly one terminal finishReason on the
+                           # last frame, authoritative terminal usageMetadata
+                           # with total == prompt+candidates+thoughts+tool-use,
+                           # and no [DONE] sentinel (gemini)
   "joined_tool_args": {"0": "<args>"}
                            # chat/anthropic: fragments at each tool index must join
                            # to exactly this string (chunking-independent)
+  "joined_args": {"0": {...} | "<json-object>"}
+                           # gemini: complete functionCall args objects in order
+                           # of appearance must equal these exactly; absent
+                           # args default to {} (chunking-independent)
+  "joined_text": "<text>"
+                           # gemini: concatenated text deltas must equal this
   }
+
+  Optional JSON-array expectations (expect.gemini_array), all keys optional:
+
+  {
+    "present": true,         # body must be one JSON array (closing bracket)
+    "joined_args": {...},    # same object equality as the SSE validator
+    "joined_text": "<text>"  # same text reassembly as the SSE validator
+  }
+
+  Optional upstream query expectations (expect.upstream), all keys optional:
+
+  {
+    "query": "alt=sse",      # exact raw query string forwarded upstream
+    "query_absent": ["key"], # param names that must never be forwarded
+                             # (client ?key= credentials are auth-only)
+  }
+  When "query"/"query_absent" are absent nothing is asserted (baseline
+  compatibility for cases recorded before query capture).
 
 Framing notes: only a line that *begins* with "event:"/"data:" opens a
 frame, so the same tokens inside a JSON string are never misread as
@@ -733,6 +766,432 @@ def check_anthropic_integrity(frames: list[dict], where: str,
     return failures
 
 
+def _gemini_count(value) -> bool:
+    """Non-negative int counter (bool is never a valid count)."""
+    return type(value) is int and value >= 0
+
+
+_GEMINI_TOP_KEYS = {"candidates", "promptFeedback", "usageMetadata",
+                    "modelVersion", "responseId"}
+
+_GEMINI_CAND_KEYS = {"content", "finishReason", "finishMessage",
+                     "safetyRatings", "citationMetadata", "groundingMetadata",
+                     "avgLogprobs", "logprobsResult", "index",
+                     "tokenCountMetadata", "continuationToken"}
+
+_GEMINI_PART_KEYS = {"text", "functionCall", "functionResponse",
+                     "thought", "thoughtSignature", "inlineData", "fileData",
+                     "executableCode", "codeExecutionResult", "toolCall",
+                     "toolResponse", "mediaResolution", "videoMetadata",
+                     "partMetadata", "mediaProcessing"}
+
+_GEMINI_FINISHES = {"STOP", "MAX_TOKENS", "SAFETY", "RECITATION",
+                    "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+                    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
+                    "IMAGE_RECITATION", "IMAGE_OTHER", "LANGUAGE",
+                    "NO_IMAGE", "MALFORMED_FUNCTION_CALL"}
+
+_GEMINI_FILTER_FINISHES = {"SAFETY", "RECITATION", "BLOCKLIST",
+                           "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY",
+                           "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+                           "IMAGE_OTHER", "LANGUAGE", "NO_IMAGE"}
+
+_GEMINI_USAGE_KEYS = {"promptTokenCount", "candidatesTokenCount",
+                      "totalTokenCount", "cachedContentTokenCount",
+                      "thoughtsTokenCount", "toolUsePromptTokenCount",
+                      "promptTokensDetails", "cacheTokensDetails",
+                      "candidatesTokensDetails", "toolUsePromptTokensDetails",
+                      "trafficType"}
+
+
+def _check_gemini_usage(obj, where: str, pos, failures: list[str]) -> tuple[int, int, int, int] | None:
+    """Validate one Gemini usageMetadata object; returns prompt/cand/cached+thought/tooluse parts.
+
+    Returns (prompt, candidates, cached, extra) where extra is
+    thoughts+tool-use, or None when the object is malformed. Totals use
+    exact integer arithmetic: total == prompt+candidates+thoughts+tool-use,
+    and the cached share is a subset of prompt. Unknown non-null members
+    fail closed; documented nulls read as absent.
+    """
+    if not isinstance(obj, dict):
+        failures.append(f"{where}: usageMetadata must be an object at {pos}")
+        return None
+    for key, val in obj.items():
+        if key in _GEMINI_USAGE_KEYS:
+            continue
+        if val is None:
+            continue  # forward-compatible absent default
+        failures.append(
+            f"{where}: unexpected usageMetadata field {key!r} at {pos}")
+        return None
+    counts: dict[str, int] = {}
+    for key in ("promptTokenCount", "candidatesTokenCount", "totalTokenCount"):
+        val = obj.get(key)
+        if not _gemini_count(val):
+            failures.append(
+                f"{where}: usageMetadata.{key} must be a non-negative int "
+                f"at {pos}")
+            return None
+        counts[key] = val
+    cached = thoughts = tooluse = 0
+    for key, slot in (("cachedContentTokenCount", "cached"),
+                      ("thoughtsTokenCount", "thoughts"),
+                      ("toolUsePromptTokenCount", "tooluse")):
+        val = obj.get(key)
+        if val is None:
+            continue
+        if not _gemini_count(val):
+            failures.append(
+                f"{where}: usageMetadata.{key} must be a non-negative int "
+                f"at {pos}")
+            return None
+        if slot == "cached":
+            cached = val
+        elif slot == "thoughts":
+            thoughts = val
+        else:
+            tooluse = val
+    for key in ("promptTokensDetails", "cacheTokensDetails",
+                "candidatesTokensDetails", "toolUsePromptTokensDetails"):
+        val = obj.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, list) or len(val) > 0:
+            failures.append(
+                f"{where}: usageMetadata.{key} has no Gemini representation "
+                f"at {pos}")
+            return None
+    traffic = obj.get("trafficType")
+    if traffic is not None and (
+            not isinstance(traffic, str) or not traffic):
+        failures.append(
+            f"{where}: usageMetadata.trafficType must be text at {pos}")
+        return None
+    prompt, cand, total = (counts["promptTokenCount"],
+                           counts["candidatesTokenCount"],
+                           counts["totalTokenCount"])
+    if cached > prompt:
+        failures.append(
+            f"{where}: usageMetadata cached share exceeds prompt at {pos}")
+        return None
+    want = prompt + cand + thoughts + tooluse
+    if want < prompt or want < cand or total != want:
+        failures.append(
+            f"{where}: usageMetadata total must equal "
+            f"prompt+candidates+thoughts+tool-use at {pos}")
+        return None
+    return prompt, cand, cached, thoughts + tooluse
+
+
+def check_gemini_integrity(frames: list[dict], where: str,
+                            joined_args: dict | None = None,
+                            joined_text: str | None = None) -> list[str]:
+    """Object/identity/terminal relationships across a Gemini stream.
+
+    Each data-only SSE frame (or decoded JSON-array element) is one partial
+    GenerateContentResponse: candidates carry content parts (text plus
+    complete functionCall objects) with candidate index 0 and role model;
+    modelVersion/responseId repeat with a constant value when present;
+    finishReason appears exactly once, on the last frame, with a reviewed
+    value; the terminal frame carries the authoritative usageMetadata whose
+    total equals prompt+candidates+thoughts+tool-use. Empty text parts and
+    empty-args calls ({}) are valid. Success streams never contain
+    data: [DONE], event names, or unknown non-null semantics. Malformed
+    shapes are failures, never crashes: every access is type-checked.
+    """
+    failures: list[str] = []
+    if not frames:
+        return [f"{where}: empty Gemini stream"]
+    for pos, frame in enumerate(frames):
+        if frame.get("event") is not None:
+            failures.append(
+                f"{where}: Gemini stream must be data-only at {pos}")
+        if frame.get("data") == "[DONE]":
+            failures.append(
+                f"{where}: Gemini stream must not contain data: [DONE]")
+    payloads: list[dict | None] = []
+    for pos, frame in enumerate(frames):
+        data = frame.get("data", "")
+        if data in ("[DONE]", ""):
+            payloads.append(None)
+            continue
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            failures.append(f"{where}: non-JSON SSE data frame at {pos}")
+            payloads.append(None)
+            continue
+        if not isinstance(payload, dict):
+            failures.append(f"{where}: frame {pos} not a JSON object")
+            payloads.append(None)
+            continue
+        payloads.append(payload)
+    live = [(pos, p) for pos, p in enumerate(payloads) if p is not None]
+    if not live:
+        return failures + [f"{where}: empty Gemini stream"]
+    versions: set[str] = set()
+    responses: set[str] = set()
+    texts: list[str] = []
+    calls: list[tuple[str | None, str, dict]] = []
+    seen_call_ids: set[str] = set()
+    finish_pos: list[int] = []
+    finish_value: str | None = None
+    blocked = False
+    for pos, p in live:
+        assert isinstance(p, dict)
+        for key, val in p.items():
+            if key in _GEMINI_TOP_KEYS:
+                continue
+            if val is None:
+                continue  # forward-compatible absent default
+            failures.append(
+                f"{where}: unexpected GenerateContentResponse field "
+                f"{key!r} at {pos}")
+            payloads[pos] = None
+            break
+        if payloads[pos] is None:
+            continue
+        for key in ("modelVersion", "responseId"):
+            val = p.get(key)
+            if val is None:
+                continue
+            if not isinstance(val, str) or not val:
+                failures.append(
+                    f"{where}: {key} must be a non-empty string at {pos}")
+            elif key == "modelVersion":
+                versions.add(val)
+            else:
+                responses.add(val)
+        raw_pf = p.get("promptFeedback")
+        if isinstance(raw_pf, dict):
+            block = raw_pf.get("blockReason")
+            if block is not None:
+                if not isinstance(block, str) or not block:
+                    failures.append(
+                        f"{where}: promptFeedback.blockReason must be text "
+                        f"at {pos}")
+                else:
+                    blocked = True
+        raw_cands = p.get("candidates")
+        if raw_cands is None:
+            continue  # candidacy-less chunk: only valid as a blocked signal
+        if not isinstance(raw_cands, list) or len(raw_cands) != 1:
+            failures.append(
+                f"{where}: candidates must hold exactly one choice "
+                f"at {pos}")
+            continue
+        cand = raw_cands[0]
+        if not isinstance(cand, dict):
+            failures.append(f"{where}: candidate not an object at {pos}")
+            continue
+        for key, val in cand.items():
+            if key in _GEMINI_CAND_KEYS:
+                continue
+            if val is None:
+                continue
+            failures.append(
+                f"{where}: unexpected candidate field {key!r} at {pos}")
+            cand = None  # type: ignore[assignment]
+            break
+        if cand is None:
+            continue
+        raw_idx = cand.get("index")
+        if raw_idx is not None and raw_idx != 0:
+            failures.append(
+                f"{where}: candidate index must be 0 at {pos}")
+        raw_finish = cand.get("finishReason")
+        if raw_finish is not None:
+            if not isinstance(raw_finish, str) or not raw_finish:
+                failures.append(
+                    f"{where}: finishReason must be text at {pos}")
+            else:
+                finish_pos.append(pos)
+                finish_value = raw_finish
+                if raw_finish not in _GEMINI_FINISHES:
+                    failures.append(
+                        f"{where}: finishReason {raw_finish!r} has no Chat "
+                        f"representation at {pos}")
+        raw_content = cand.get("content")
+        if raw_content is None:
+            continue
+        if not isinstance(raw_content, dict):
+            failures.append(
+                f"{where}: content must be an object at {pos}")
+            continue
+        raw_role = raw_content.get("role")
+        if raw_role is not None and raw_role not in ("model", "assistant"):
+            failures.append(
+                f"{where}: content role must be model at {pos}")
+        raw_parts = raw_content.get("parts")
+        if raw_parts is None:
+            failures.append(f"{where}: content without parts at {pos}")
+            continue
+        if not isinstance(raw_parts, list):
+            failures.append(f"{where}: parts must be an array at {pos}")
+            continue
+        for pi, part in enumerate(raw_parts):
+            if not isinstance(part, dict):
+                failures.append(
+                    f"{where}: part {pi} not an object at {pos}")
+                continue
+            for key, val in part.items():
+                if key in _GEMINI_PART_KEYS:
+                    continue
+                if val is None:
+                    continue
+                failures.append(
+                    f"{where}: unexpected part field {key!r} at {pos}")
+            raw_text = part.get("text")
+            if raw_text is not None:
+                if not isinstance(raw_text, str):
+                    failures.append(
+                        f"{where}: part text must be text at {pos}")
+                elif raw_text:
+                    texts.append(raw_text)
+            for key in ("thoughtSignature", "inlineData", "fileData",
+                        "executableCode", "codeExecutionResult", "toolCall",
+                        "toolResponse", "functionResponse",
+                        "mediaResolution", "videoMetadata", "partMetadata",
+                        "mediaProcessing"):
+                val = part.get(key)
+                if val is not None:
+                    failures.append(
+                        f"{where}: part field {key!r} has no Chat "
+                        f"representation at {pos}")
+            raw_thought = part.get("thought")
+            if raw_thought is True:
+                failures.append(
+                    f"{where}: thought parts have no Chat representation "
+                    f"at {pos}")
+            elif raw_thought is not None and raw_thought is not False:
+                failures.append(
+                    f"{where}: part thought must be bool at {pos}")
+            raw_fc = part.get("functionCall")
+            if raw_fc is None:
+                continue
+            if not isinstance(raw_fc, dict):
+                failures.append(
+                    f"{where}: functionCall must be an object at {pos}")
+                continue
+            for key, val in raw_fc.items():
+                if key in ("name", "args", "id"):
+                    continue
+                if val is None:
+                    continue
+                failures.append(
+                    f"{where}: unexpected functionCall field {key!r} "
+                    f"at {pos}")
+            name = raw_fc.get("name")
+            if not isinstance(name, str) or not name.strip():
+                failures.append(
+                    f"{where}: functionCall without name at {pos}")
+                continue
+            call_id = raw_fc.get("id")
+            if call_id is not None:
+                if not isinstance(call_id, str) or not call_id.strip():
+                    failures.append(
+                        f"{where}: functionCall id must be text at {pos}")
+                    continue
+                if call_id in seen_call_ids:
+                    failures.append(
+                        f"{where}: duplicate functionCall id at {pos}")
+                    continue
+                seen_call_ids.add(call_id)
+            raw_args = raw_fc.get("args")
+            if raw_args is None:
+                args: dict = {}
+            elif not isinstance(raw_args, dict):
+                failures.append(
+                    f"{where}: functionCall args not a JSON object "
+                    f"at {pos}")
+                continue
+            else:
+                args = raw_args
+            calls.append((call_id, name, args))
+        raw_usage = p.get("usageMetadata")
+        if raw_usage is not None:
+            _check_gemini_usage(raw_usage, where, pos, failures)
+    if len(versions) > 1:
+        failures.append(f"{where}: modelVersion changes across the stream")
+    if len(responses) > 1:
+        failures.append(f"{where}: responseId changes across the stream")
+    if not finish_pos:
+        failures.append(f"{where}: stream missing terminal finishReason")
+    elif len(finish_pos) > 1:
+        failures.append(f"{where}: duplicate finishReason")
+    elif finish_pos[0] != live[-1][0]:
+        failures.append(
+            f"{where}: finishReason only on the terminal frame")
+    if blocked and finish_value == "STOP":
+        failures.append(
+            f"{where}: blocked prompt must never report ordinary STOP")
+    last_pos = live[-1][0]
+    last = live[-1][1]
+    assert isinstance(last, dict)
+    if not isinstance(last.get("usageMetadata"), dict):
+        failures.append(
+            f"{where}: terminal usageMetadata is authoritative and required")
+    if joined_text is not None and "".join(texts) != joined_text:
+        failures.append(f"{where}: joined text differs")
+    for index, expected in (joined_args or {}).items():
+        try:
+            idx = int(index)
+        except (ValueError, TypeError):
+            failures.append(f"{where}: invalid expected tool argument index")
+            continue
+        if not (0 <= idx < len(calls)):
+            failures.append(
+                f"{where}: joined tool arguments missing index {idx}")
+            continue
+        want = expected
+        if isinstance(want, str):
+            try:
+                want = json.loads(want)
+            except ValueError:
+                failures.append(
+                    f"{where}: expected tool arguments not JSON at "
+                    f"index {idx}")
+                continue
+        if calls[idx][2] != want:
+            failures.append(
+                f"{where}: joined tool arguments differ at index {idx}")
+    return failures
+
+
+def check_gemini_array_body(text: str, where: str,
+                            joined_args: dict | None = None,
+                            joined_text: str | None = None) -> list[str]:
+    """Validate a streamed Gemini JSON-array body without crashing.
+
+    Framing first: the body must open with `[` and close with `]` (EOF or
+    a trailing comma before `]` is truncation, never a valid success). A
+    body that fails to decode is a failure, never a valid closed array.
+    Elements then face the same object/identity/terminal rules as the SSE
+    validator, so text and complete functionCall args reassemble
+    independently of chunk boundaries.
+    """
+    failures: list[str] = []
+    if "[DONE]" in text:
+        failures.append(f"{where}: Gemini array must not contain [DONE]")
+        return failures
+    stripped = text.strip()
+    if not stripped.startswith("["):
+        return failures + [f"{where}: Gemini array must open with '['"]
+    if not stripped.endswith("]"):
+        return failures + [f"{where}: truncated Gemini array (missing ']')"]
+    try:
+        elements = json.loads(stripped)
+    except ValueError:
+        return failures + [f"{where}: invalid Gemini array (not closed JSON)"]
+    if not isinstance(elements, list):
+        return failures + [f"{where}: Gemini array must be a JSON array"]
+    if not elements:
+        return failures + [f"{where}: empty Gemini stream"]
+    frames = [{"event": None, "data": json.dumps(el)} for el in elements]
+    return failures + check_gemini_integrity(frames, where, joined_args,
+                                             joined_text)
+
+
 def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
     """Evaluate an expect.sse block against parsed frames."""
     failures: list[str] = []
@@ -769,6 +1228,9 @@ def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
         failures += check_chat_integrity(frames, where, spec.get("joined_tool_args"))
     elif integrity == "anthropic":
         failures += check_anthropic_integrity(frames, where, spec.get("joined_tool_args"))
+    elif integrity == "gemini":
+        failures += check_gemini_integrity(frames, where, spec.get("joined_args"),
+                                           spec.get("joined_text"))
     elif integrity is not None:
         failures.append(f"{where}: unknown sse.integrity {integrity!r}")
     return failures
@@ -801,9 +1263,13 @@ class FakeUpstream:
             def _serve(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
+                raw_path = self.path
+                path, _, query = raw_path.partition("?")
                 parent.requests.append({
                     "method": self.command,
-                    "path": self.path.split("?", 1)[0],
+                    "path": path,
+                    "query": query,
+                    "full_path": raw_path,
                     "headers": {k.lower(): v for k, v in self.headers.items()},
                     "body": body,
                 })
@@ -1015,6 +1481,11 @@ def run_case(backend: str, case: dict, go_bin: str,
                     failures.append(f"client body must not contain {needle!r}")
             if exp.get("sse") is not None:
                 failures += check_sse_frames(parse_sse(text), exp["sse"], "client")
+            if exp.get("gemini_array") is not None:
+                spec = exp["gemini_array"]
+                failures += check_gemini_array_body(
+                    text, "client", spec.get("joined_args"),
+                    spec.get("joined_text"))
             if "client_body" in exp:
                 try:
                     actual = json.loads(text)
@@ -1051,6 +1522,19 @@ def run_case(backend: str, case: dict, go_bin: str,
                     seen = upstream.requests[uexp.get("index", -1)]
                     if seen["path"] != uexp["path"]:
                         failures.append(f"upstream path {seen['path']}, want {uexp['path']}")
+                    if "query" in uexp:
+                        if seen.get("query", "") != uexp["query"]:
+                            failures.append(
+                                f"upstream query {seen.get('query', '')!r}, "
+                                f"want {uexp['query']!r}")
+                    for absent in uexp.get("query_absent", []):
+                        params = seen.get("query", "")
+                        names = {kv.split("=", 1)[0] for kv in params.split("&")
+                                 if kv}
+                        if absent in names or f"{absent}=" in params:
+                            failures.append(
+                                f"upstream query must not forward {absent!r} "
+                                f"(got {params!r})")
                     for name, want in uexp.get("headers", {}).items():
                         got = seen["headers"].get(name.lower())
                         if isinstance(want, dict) and want.get("absent"):

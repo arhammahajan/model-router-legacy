@@ -134,6 +134,106 @@ def anthropic_tool_stream(partials=('{"a":1}',), seed_input=None,
     return "".join(frame(name, payload) for name, payload in events)
 
 
+def gemini_text_stream(text="hello"):
+    """Official-shaped Gemini SSE stream: text deltas plus terminal usage."""
+    half = len(text) // 2
+    chunks = [
+        {"candidates": [{"content": {"role": "model",
+                                     "parts": [{"text": text[:half]}]},
+                          "index": 0}],
+         "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+         "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 1,
+                           "totalTokenCount": 8}},
+        {"candidates": [{"content": {"role": "model",
+                                     "parts": [{"text": text[half:]}]},
+                          "index": 0, "finishReason": "STOP"}],
+         "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+         "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3,
+                           "totalTokenCount": 10}},
+    ]
+    return "".join(frame(None, c) for c in chunks)
+
+
+def gemini_tool_stream():
+    """Official-shaped Gemini tool stream: exact bigint args, empty args."""
+    first = {"candidates": [{"content": {"role": "model",
+                                         "parts": [{"text": "a"}]},
+                              "index": 0}],
+             "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+             "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 1,
+                               "totalTokenCount": 8}}
+    terminal = {
+        "candidates": [{"content": {
+            "role": "model",
+            "parts": [
+                {"functionCall": {"name": "get_time", "id": "call_1",
+                                  "args": {"tz": "UTC",
+                                           "n": 9007199254740993}}},
+                {"functionCall": {"name": "get_weather", "id": "call_2",
+                                  "args": {}}},
+            ]}, "index": 0, "finishReason": "STOP"}],
+        "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+        "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3,
+                          "totalTokenCount": 10}}
+    return frame(None, first) + frame(None, terminal)
+
+
+def gemini_bad_tool_stream(args_json, name="f"):
+    """Terminal Gemini chunk whose functionCall carries invalid args/name."""
+    first = {"candidates": [{"content": {"role": "model",
+                                         "parts": [{"text": "a"}]},
+                              "index": 0}],
+             "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+             "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 1,
+                               "totalTokenCount": 8}}
+    bad_args = json.loads(args_json)  # scalar/array stays non-object
+    terminal = {
+        "candidates": [{"content": {
+            "role": "model",
+            "parts": [{"functionCall": {"name": name,
+                                        "args": bad_args}}]},
+            "index": 0, "finishReason": "STOP"}],
+        "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+        "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3,
+                          "totalTokenCount": 10}}
+    return frame(None, first) + frame(None, terminal)
+
+
+def gemini_blocked_stream(finish):
+    """Blocked-prompt signal: no candidates, terminal filter accounting."""
+    chunk = {"promptFeedback": {"blockReason": "SAFETY"},
+             "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+             "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 0,
+                               "totalTokenCount": 7}}
+    if finish != "":
+        chunk["candidates"] = [{"content": {"role": "model", "parts": []},
+                                "index": 0, "finishReason": finish}]
+    return frame(None, chunk)
+
+
+def gemini_array_body():
+    """Official-shaped Gemini JSON-array body: text plus one tool object."""
+    first = {"candidates": [{"content": {"role": "model",
+                                         "parts": [{"text": "a"}]},
+                              "index": 0}],
+             "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+             "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 1,
+                               "totalTokenCount": 8}}
+    terminal = {
+        "candidates": [{"content": {
+            "role": "model",
+            "parts": [
+                {"text": "b"},
+                {"functionCall": {"name": "get_time", "id": "call_1",
+                                  "args": {"tz": "UTC",
+                                           "n": 9007199254740993}}},
+            ]}, "index": 0, "finishReason": "STOP"}],
+        "modelVersion": "gemini-2.0-flash", "responseId": "resp_gem_1",
+        "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3,
+                          "totalTokenCount": 10}}
+    return "[" + json.dumps(first) + "," + json.dumps(terminal) + "]"
+
+
 def _drop_event(body, event, occurrence=1):
     """Remove the nth frame with the given SSE event name."""
     kept = []
@@ -555,6 +655,221 @@ class AnthropicIntegrityTest(unittest.TestCase):
         body = ping + anthropic_text_stream() + ping
         frames = runner.parse_sse(body)
         self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+
+
+class GeminiIntegrityTest(unittest.TestCase):
+    """Independent Gemini stream validator (GenerateContentResponse chunks).
+
+    Primary sources (no Vertex-only claims):
+    - Gemini REST GenerateContentResponse/Candidate/usageMetadata/Part/
+      FunctionCall: https://ai.google.dev/api/generate-content
+    - Chat completions response/streaming (finish reasons, tool calls,
+      terminal usage, [DONE]):
+      https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+
+    The validator checks downstream Gemini shapes only: data-only SSE
+    frames or decoded JSON-array elements with candidate index 0 / role
+    model, stable modelVersion/responseId when present, text plus complete
+    functionCall parts with object args and unique call IDs/names in order,
+    exactly one terminal finishReason on the last frame, authoritative
+    terminal usageMetadata with total == prompt+candidates+thoughts+tool-use,
+    and no [DONE] sentinel. It reuses the shared parse_sse helpers and
+    never retains a full generation in production; these finite fixtures
+    exercise the same checks the external runner applies.
+    """
+
+    def test_canonical_text_stream_passes(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        self.assertEqual(runner.check_gemini_integrity(frames, "client"), [])
+
+    def test_canonical_stream_rejects_event_names(self):
+        body = ("event: message_start\n"
+                'data: {"candidates":[]}\n\n')
+        frames = runner.parse_sse(body)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("data-only" in f for f in failures))
+
+    def test_done_sentinel_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream() + "data: [DONE]\n\n")
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("[DONE]" in f for f in failures))
+
+    def test_event_token_inside_text_is_not_framing(self):
+        body = gemini_text_stream("say event: error loudly")
+        frames = runner.parse_sse(body)
+        self.assertEqual(runner.check_gemini_integrity(frames, "client"), [])
+
+    def test_missing_terminal_usage_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[-1]["data"])
+        del payload["usageMetadata"]
+        frames[-1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("usageMetadata" in f for f in failures))
+
+    def test_usage_total_mismatch_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[-1]["data"])
+        payload["usageMetadata"]["totalTokenCount"] = 999
+        frames[-1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("total" in f for f in failures))
+
+    def test_cached_subset_violation_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[-1]["data"])
+        payload["usageMetadata"]["cachedContentTokenCount"] = 999
+        frames[-1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("cached" in f for f in failures))
+
+    def test_duplicate_finish_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        first = json.loads(frames[0]["data"])
+        first["candidates"][0]["finishReason"] = "STOP"
+        frames[0]["data"] = json.dumps(first)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("duplicate" in f for f in failures))
+
+    def test_finish_only_on_terminal(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        last = json.loads(frames[-1]["data"])
+        del last["candidates"][0]["finishReason"]
+        frames[-1]["data"] = json.dumps(last)
+        first = json.loads(frames[0]["data"])
+        first["candidates"][0]["finishReason"] = "STOP"
+        frames[0]["data"] = json.dumps(first)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("terminal" in f for f in failures))
+
+    def test_identity_change_rejected(self):
+        for key, bad in (("responseId", "resp_other"),
+                         ("modelVersion", "gemini-other")):
+            with self.subTest(field=key):
+                frames = runner.parse_sse(gemini_text_stream())
+                payload = json.loads(frames[-1]["data"])
+                payload[key] = bad
+                frames[-1]["data"] = json.dumps(payload)
+                failures = runner.check_gemini_integrity(frames, "client")
+                self.assertTrue(any("changes" in f for f in failures),
+                                f"identity change accepted: {key}")
+
+    def test_tool_stream_exact_bigint_and_empty_args(self):
+        frames = runner.parse_sse(gemini_tool_stream())
+        self.assertEqual(runner.check_gemini_integrity(frames, "client"), [])
+        ok = runner.check_gemini_integrity(
+            frames, "client",
+            {"0": {"tz": "UTC", "n": 9007199254740993}, "1": {}})
+        self.assertEqual(ok, [])
+        bad = runner.check_gemini_integrity(
+            frames, "client", {"0": {"n": 1}})
+        self.assertTrue(any("differ" in f for f in bad))
+        # Exact large integers survive without float rounding.
+        payload = json.loads(frames[1]["data"])
+        args = payload["candidates"][0]["content"]["parts"][0][
+            "functionCall"]["args"]
+        self.assertEqual(args["n"], 9007199254740993)
+
+    def test_parallel_tool_order_preserved(self):
+        frames = runner.parse_sse(gemini_tool_stream())
+        payload = json.loads(frames[1]["data"])
+        parts = payload["candidates"][0]["content"]["parts"]
+        self.assertEqual(
+            [p["functionCall"]["name"] for p in parts],
+            ["get_time", "get_weather"])
+
+    def test_invalid_args_type_rejected(self):
+        for bad_args in ('[1,2]', '"nope"', '42'):
+            with self.subTest(args=bad_args):
+                frames = runner.parse_sse(gemini_bad_tool_stream(bad_args))
+                failures = runner.check_gemini_integrity(frames, "client")
+                self.assertTrue(any("args" in f for f in failures),
+                                f"bad args accepted: {bad_args}")
+
+    def test_missing_call_name_rejected(self):
+        frames = runner.parse_sse(gemini_bad_tool_stream('{}', name=""))
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("name" in f for f in failures))
+
+    def test_duplicate_call_ids_rejected(self):
+        frames = runner.parse_sse(gemini_tool_stream())
+        payload = json.loads(frames[1]["data"])
+        parts = payload["candidates"][0]["content"]["parts"]
+        parts[1]["functionCall"]["id"] = parts[0]["functionCall"]["id"]
+        frames[1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("duplicate" in f for f in failures))
+
+    def test_unknown_finish_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[-1]["data"])
+        payload["candidates"][0]["finishReason"] = "OTHER"
+        frames[-1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("finishReason" in f for f in failures))
+
+    def test_unknown_top_level_field_rejected(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[-1]["data"])
+        payload["mystery"] = 1
+        frames[-1]["data"] = json.dumps(payload)
+        failures = runner.check_gemini_integrity(frames, "client")
+        self.assertTrue(any("unexpected" in f for f in failures))
+
+    def test_blocked_filter_finish_never_ordinary_stop(self):
+        # A blocked prompt Honestly marked SAFETY passes; the same signal
+        # with ordinary STOP is a contradiction, never a success.
+        ok = runner.parse_sse(gemini_blocked_stream("SAFETY"))
+        self.assertEqual(runner.check_gemini_integrity(ok, "client"), [])
+        bad = runner.parse_sse(gemini_blocked_stream("STOP"))
+        failures = runner.check_gemini_integrity(bad, "client")
+        self.assertTrue(any("blocked" in f for f in failures))
+
+    def test_malformed_shapes_never_crash(self):
+        for body in (
+                'data: {"candidates": "nope"}\n\n',
+                'data: {"candidates": [{"content": "nope"}]}\n\n',
+                'data: {"candidates": [{"content": {"role": "model", '
+                '"parts": "nope"}"}]}\n\n',
+                'data: {"usageMetadata": "nope"}\n\n',
+                'data: [1,2]\n\n',
+                'data: not-json\n\n'):
+            with self.subTest(body=body[:40]):
+                frames = runner.parse_sse(body)
+                try:
+                    failures = runner.check_gemini_integrity(frames, "client")
+                except Exception as e:  # never crash on malformed shapes
+                    self.fail(f"validator crashed: {e}")
+                self.assertTrue(failures)
+
+
+class GeminiArrayTest(unittest.TestCase):
+    def test_official_shaped_array_passes(self):
+        body = gemini_array_body()
+        spec_ok = runner.check_gemini_array_body(
+            body, "client",
+            {"0": {"tz": "UTC", "n": 9007199254740993}},
+            "ab")
+        self.assertEqual(spec_ok, [])
+
+    def test_truncated_array_rejected(self):
+        body = gemini_array_body()
+        failures = runner.check_gemini_array_body(body[:-5], "client")
+        self.assertTrue(any("truncat" in f or "missing" in f for f in failures))
+        # A failed array is never valid closed JSON.
+        with self.assertRaises(ValueError):
+            json.loads(body[:-5])
+
+    def test_trailing_comma_array_rejected(self):
+        body = gemini_array_body().replace("}]", "},]")
+        failures = runner.check_gemini_array_body(body, "client")
+        self.assertTrue(any("invalid" in f or "closed" in f for f in failures))
+        with self.assertRaises(ValueError):
+            json.loads(body)
+
+    def test_empty_array_rejected(self):
+        failures = runner.check_gemini_array_body("[]", "client")
+        self.assertTrue(any("empty" in f for f in failures))
 
 
 if __name__ == "__main__":

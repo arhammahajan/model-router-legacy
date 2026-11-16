@@ -1,5 +1,6 @@
 {
   "name": "chat_to_gemini_tools",
+  "_comment": "Reviewed wire form: the Chat tool-result content is a STRING and is preserved exactly as functionResponse.response.output (never reinterpreted as an object); call id/name echo the source history.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
   "upstream": {
     "raw_body": {
@@ -113,7 +114,8 @@
           "contents.1.parts.0.functionCall.name": "get_time",
           "contents.1.parts.0.functionCall.args.n": 9007199254740993,
           "contents.2.parts.0.functionResponse.name": "get_time",
-          "contents.2.parts.0.functionResponse.response.time": "noon"
+          "contents.2.parts.0.functionResponse.id": "call_1",
+          "contents.2.parts.0.functionResponse.response.output": "{\"time\":\"noon\"}"
         },
         "absent": [
           "model",

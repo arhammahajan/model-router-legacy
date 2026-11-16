@@ -43,9 +43,14 @@
       "[DONE]",
       "Traceback"
     ],
+    "gemini_array": {
+      "present": true,
+      "joined_text": "ab"
+    },
     "upstream": {
       "path": "/chat/completions",
       "exact_requests": 1,
+      "query": "",
       "body": {
         "paths": {
           "stream": true,

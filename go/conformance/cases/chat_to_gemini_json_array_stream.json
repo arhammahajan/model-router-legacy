@@ -36,6 +36,7 @@
     "upstream": {
       "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent",
       "exact_requests": 1,
+      "query": "",
       "body": {
         "paths": {
           "contents.0.parts.0.text": "Hi"
