@@ -17,8 +17,13 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -150,10 +155,84 @@ func (c *anthropicStreamCommitter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// detectsAnthropicErrorEvent reports whether a downstream frame carries the
-// Anthropic error event, so the boundary does not emit a second one.
+// detectsAnthropicErrorEvent reports whether a downstream frame carries an
+// actual Anthropic SSE error event, so the boundary does not emit a second
+// one. Only the explicit SSE framing counts: a line whose field name is
+// "event" with value "error". Prompt or tool data containing the substring
+// "event: error" inside a data: JSON payload must never mark errorSent.
 func detectsAnthropicErrorEvent(p []byte) bool {
-	return strings.Contains(string(p), "event: error")
+	start := 0
+	for i := 0; i <= len(p); i++ {
+		var line string
+		if i == len(p) {
+			if start >= len(p) {
+				break
+			}
+			line = string(p[start:])
+		} else if p[i] == '\n' {
+			line = string(p[start:i])
+			start = i + 1
+		} else {
+			continue
+		}
+		line = strings.TrimSuffix(line, "\r")
+		name, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		if strings.TrimSpace(name) != "event" {
+			continue
+		}
+		if strings.TrimSpace(value) == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+// anthropicStreamReadTracker records the first non-EOF upstream read error
+// with its type preserved. The protocol translator erases reader errors into
+// a plain 502, so the pre-commit boundary checks this tracker (typed, never
+// string-matched) to distinguish absolute/provider deadline expiry (504)
+// from truncation or invalid bodies (502). No goroutine.
+type anthropicStreamReadTracker struct {
+	src      io.ReadCloser
+	firstErr error
+}
+
+func (t *anthropicStreamReadTracker) Read(p []byte) (int, error) {
+	n, err := t.src.Read(p)
+	if err != nil && err != io.EOF && t.firstErr == nil {
+		t.firstErr = err
+	}
+	return n, err
+}
+
+func (t *anthropicStreamReadTracker) Close() error { return t.src.Close() }
+
+// isPrecommitStreamTimeout reports whether a pre-commit stream failure is a
+// deadline expiry. Typed only: context deadline, network timeout or OS
+// timeout, plus an expired absolute handler deadline. Context cancellation
+// (client gone) keeps the existing 502 semantics and is not a timeout.
+func isPrecommitStreamTimeout(tracker *anthropicStreamReadTracker, ctx context.Context) bool {
+	if ctx.Err() == context.DeadlineExceeded {
+		return true
+	}
+	err := tracker.firstErr
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	if os.IsTimeout(err) {
+		return true
+	}
+	return false
 }
 
 // copyAnthropicTranslatedStream translates an upstream Chat SSE stream into
@@ -162,13 +241,19 @@ func detectsAnthropicErrorEvent(p []byte) bool {
 func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
+	// The write deadline always resets for keep-alive reuse, including the
+	// best-effort post-commit error event path below.
+	if timeout > 0 {
+		defer rc.SetWriteDeadline(time.Time{})
+	}
 	committer := &anthropicStreamCommitter{
 		w: w, rc: rc, timeout: timeout,
 		lossHeader: lossHeader, retryHeader: res.Header,
 	}
+	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	tr := &protocol.ChatToAnthropicSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits()}
-	rerr := tr.Translate(res.Stream, committer, func() {
+	rerr := tr.Translate(tracker, committer, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}
@@ -178,19 +263,24 @@ func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Re
 			// the deferred preamble cancel. No goroutine.
 			flushFailed = true
 			committer.failed = true
-			res.Stream.Close()
+			tracker.Close()
 		} else if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}
 	})
-	// Reset for keep-alive reuse.
-	if timeout > 0 {
-		rc.SetWriteDeadline(time.Time{})
-	}
 	if rerr != nil || flushFailed || committer.failed {
 		if !committer.committed {
-			// Pre-commit: ordinary Anthropic HTTP 502, never an empty 200.
-			res.Stream.Close()
+			// Pre-commit: ordinary Anthropic HTTP error, never an empty
+			// 200. A stalled body past the absolute or provider deadline
+			// is a 504; truncation, invalid frames and client cancellation
+			// keep the existing 502 semantics.
+			tracker.Close()
+			if isPrecommitStreamTimeout(tracker, r.Context()) {
+				s.writeIngressError(w, config.DialectAnthropic, protocol.RouterError{Status: 504,
+					Code: "request_deadline_exceeded",
+					Msg:  "Overall upstream request deadline exceeded; generation may have been accepted and billed."})
+				return 504
+			}
 			s.writeIngressError(w, config.DialectAnthropic, *rerrOrUpstream(rerr))
 			if rerr != nil {
 				return rerr.Status
@@ -199,11 +289,17 @@ func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Re
 		}
 		// Post-commit: keep 200, emit one error event, terminate without a
 		// synthetic message_stop. The translator emits the error event on
-		// several paths; the boundary emits it once when missing.
+		// several paths; the boundary emits it once when missing. When the
+		// downstream already failed, never attempt another raw write that
+		// could stall; close upstream promptly instead.
+		if committer.failed || flushFailed {
+			tracker.Close()
+			return 200
+		}
 		if !committer.errorSent {
 			emitAnthropicStreamError(committer, rc, timeout)
 		}
-		res.Stream.Close()
+		tracker.Close()
 		return 200
 	}
 	return 200

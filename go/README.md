@@ -1,4 +1,4 @@
-# model-router-go (milestones 1–2 complete, milestone 3 native slice + Anthropic→Chat bridge)
+# model-router-go (milestones 1–2 complete, milestone 3 native slice + Chat↔Anthropic bridges)
 
 A separate Go executable alongside the pinned Python router. It implements
 **Chat↔Anthropic bidirectional translation** plus **all four native same-protocol paths**:
@@ -80,7 +80,7 @@ attempts, backoff and full stream consumption; the clock starts at handler
 entry).
 
 `[providers.*]`: `dialect` (`openai-chat`, `openai-responses`, `anthropic`,
-`gemini` — all four execute natively; only Chat→Anthropic translates),
+`gemini` — all four execute natively; Chat↔Anthropic both translate),
 `base_url`,
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
@@ -219,21 +219,26 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   success marker on downstream flush failure.
 - Streaming usage limitation: Chat reports prompt tokens only in the terminal
   usage chunk (OpenAI sends `"usage": null` on every other chunk, and the
-  chunk may never arrive on interruption). The Chat→Anthropic SSE translator
-  therefore emits `message_start.usage: {input_tokens: 0, output_tokens: 0}`
-  as an explicit placeholder and streams incrementally without buffering the
-  whole generation; the terminal `message_delta` carries the authoritative
-  cumulative totals. A stream ending without terminal usage fails instead of
-  emitting an underreported total. Only the reviewed harness paths are
-  covered; no all-harness validation is claimed.
+  chunk may never arrive on interruption). Both SSE translators therefore
+  emit `message_start.usage: {input_tokens: 0, output_tokens: 0}` as an
+  explicit placeholder and stream incrementally without buffering the whole
+  generation; the corrected terminal `message_delta` carries the authoritative
+  cumulative totals (client compatibility limitation: only compliant
+  accumulators that apply the delta totals are covered). A stream ending
+  without terminal usage fails instead of emitting an underreported total.
+  The pending protocol terminal fix returns at valid DONE (no EOF requirement
+  claimed). Only the reviewed harness paths are covered; no all-harness,
+  full-12-pair or production validation is claimed.
 
 ## Not implemented (later milestones)
 
-All cross-protocol directions except Chat↔Anthropic (10 remaining pairs);
-discovery, catalogs and persistence; session
-affinity; reasoning and media/tool variants beyond ordinary function tools;
-search replacement and the harness-native tool matrix; diagnostics endpoint;
-full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
+Native four paths plus the two-bridge Chat↔Anthropic matrix are done;
+count_tokens passthrough and raw-listener admission are implemented. Remaining:
+10 cross-dialect pairs, then milestones 4–6 (operational parity, tool
+expansion, cutover). Also deferred: discovery, catalogs and persistence;
+session affinity; reasoning and media/tool variants beyond ordinary function
+tools; search replacement and the harness-native tool matrix; diagnostics
+endpoint; full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; `count_tokens` on arbitrary compatible providers stays
 400 (no local estimate). Requests needing these get explicit
 400/404/501-class errors, never silent approximation.
@@ -244,7 +249,7 @@ startup rejection; `count_tokens` on arbitrary compatible providers stays
 go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
 go test -count=1 ./...                                    # unit + fake-upstream
 go test -race -count=1 ./...                              # concurrency checks
-python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30 baseline green + anthropic_to_chat_* (5 known pending codec failures)
+python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count; all green
 ```
 
 Python remains the production baseline; the Go conformance set documents

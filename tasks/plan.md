@@ -55,10 +55,9 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    - Gemini JSON-array and SSE streams forwarded opaquely with filtered headers (never forcing
      `text/event-stream`); stateful Responses fields pass through natively;
    - cross-dialect routes without a codec return ingress-native 400 before upstream I/O
-     (Chat→Anthropic stays supported; Anthropic→Chat reverse codec developed out-of-band, NOT
-     routed until the parent integrates it);
+     (Chat↔Anthropic both bridged; remaining pairs refuse pre-I/O);
    - modest endpoint/native dispatch seam (`dispatchNativeOrTranslated`), no unnecessary
-     exported surface, no codec implementation here;
+     exported surface;
    - ingress-specific errors incl. Gemini `google.rpc.Status` names; shared client auth
      (headers + Gemini-only `?key=`), Gemini upstream default `x-goog-api-key`, destination
      allowlist preserved, no auth leaks/redirects; absolute deadline/body/generation cleanup on
@@ -70,9 +69,9 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    ```bash
    go build ./... && go vet ./... && gofmt -l internal cmd  # empty
    go test -count=1 ./... && go test -race -count=1 ./...
-   python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30, baseline 18 green
+   python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count
    ```
-   [done in this worktree; raw-listener admission integrated (f3fc9a9, HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; reverse codec stays unrouted]
+   [done in this worktree; raw-listener admission integrated (f3fc9a9, HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; both Chat↔Anthropic bridges routed with protocol corrections 1b77537 integrated]
 
 ## Next ordered roadmap (not claimed done)
 
@@ -80,7 +79,7 @@ Milestone 3 is NOT complete: 4/4 natives + Chat↔Anthropic (two reviewed
 bridges) are done; the remaining **10 cross-dialect translation pairs**
 need one decoder/encoder/loss-plan each plus stream event codecs. Each item
 below ships with wire/runtime tests and new `go/conformance/cases/*.json`
-cases; the acceptance block above must stay green (30 baseline + new cases).
+cases; the acceptance block above must stay green (runner is source of count).
 No live calls.
 
 10. **Responses→Chat** (decode Responses incl. `input` items, plan, encode Chat; translated
@@ -89,11 +88,10 @@ No live calls.
 12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
 13. **Chat→Responses** (encode `input`; state/store/background diagnostics under strict/lossy).
 14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
-15. **Anthropic→Chat reverse integration** — routed in this worktree
+15. **Anthropic→Chat reverse integration** — done in this worktree
     (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
-    SSE); pending protocol fixes (string tool_choice, top_k, thinking,
-    cache-subtraction/usage consistency) tracked as known failures until the
-    codec worker lands.
+    SSE with protocol corrections 1b77537 integrated: string tool_choice,
+    top_k drop, thinking loss, cache-subtraction/usage accounting).
 16. **Anthropic→Responses**.
 17. **Anthropic→Gemini**.
 18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
@@ -123,6 +121,6 @@ artifacts + rollback doc. No full-rewrite claims before then.
 
 - Raw listener admission is implemented here (f3fc9a9, HTTP/1 socket scope with distinct handler/gens semaphores; best-effort synchronous 500ms bounded 503 with empty shape before endpoint known). Handler-level 503 selects the ingress envelope by path.
 - Anthropic→Chat bridge is routed here (`anthropic_to_chat` disposition with
-  commitment-aware SSE). The protocol codec fixes (string tool_choice,
-  top_k, thinking, cache-subtraction/usage) land from the parallel worker;
-  five wire/client assertions track them as known pending failures.
+  commitment-aware SSE; protocol corrections 1b77537 integrated). The
+  pending protocol terminal fix b0b74892 returns at valid DONE (no EOF
+  requirement claimed).

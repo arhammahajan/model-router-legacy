@@ -654,6 +654,85 @@ func TestAnthropicToChatSSEMidstreamTruncation(t *testing.T) {
 	}
 }
 
+func countFramedAnthropicErrorEvents(body string) int {
+	n := 0
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "event: error" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDetectsAnthropicErrorEventFraming(t *testing.T) {
+	// Actual encoder framing must match.
+	if !detectsAnthropicErrorEvent([]byte("event: error\ndata: {\"type\":\"error\"}\n\n")) {
+		t.Fatalf("framed error event must match")
+	}
+	if !detectsAnthropicErrorEvent([]byte("event:error\r\ndata: {}\r\n\r\n")) {
+		t.Fatalf("event field without space must match")
+	}
+	// Prompt/tool data containing the substring must never match.
+	for _, p := range [][]byte{
+		[]byte("data: {\"delta\":{\"text\":\"event: error\"}}\n\n"),
+		[]byte("event: content_block_delta\ndata: {\"text\":\"event: error\"}\n\n"),
+		[]byte("data: event: error\n\n"),
+		[]byte(": event: error keepalive\n\n"),
+	} {
+		if detectsAnthropicErrorEvent(p) {
+			t.Fatalf("prompt data must not mark errorSent: %q", p)
+		}
+	}
+}
+
+func TestAnthropicToChatSSEContentEventTextStillEmitsError(t *testing.T) {
+	h := newBridgeHarness(t, bridgeCfg(t))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Legitimate prompt data containing the substring "event: error".
+		_, _ = w.Write([]byte("data: " + `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"event: error"},"finish_reason":null}]}` + "\n\n"))
+		// EOF without finish/usage/DONE: midstream truncation must still
+		// emit one framed error event.
+	}
+	status, _, data := postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"stream":true}`, nil)
+	if status != 200 {
+		t.Fatalf("truncation keeps 200, got %d body %s", status, data)
+	}
+	body := string(data)
+	if got := countFramedAnthropicErrorEvents(body); got != 1 {
+		t.Fatalf("must emit exactly one framed error event, got %d:\n%s", got, body)
+	}
+	if strings.Contains(body, "message_stop") {
+		t.Fatalf("must not emit success marker:\n%s", body)
+	}
+}
+
+func TestAnthropicToChatSSENativeErrorNoDuplicate(t *testing.T) {
+	h := newBridgeHarness(t, bridgeCfg(t))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = w.Write([]byte("data: " + `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}` + "\n\n"))
+		fl.Flush()
+		_, _ = w.Write([]byte("data: " + `{"error":{"message":"boom"}}` + "\n\n"))
+		fl.Flush()
+	}
+	status, _, data := postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"stream":true}`, nil)
+	if status != 200 {
+		t.Fatalf("upstream error keeps 200, got %d body %s", status, data)
+	}
+	body := string(data)
+	if got := countFramedAnthropicErrorEvents(body); got != 1 {
+		t.Fatalf("translator-native error must appear exactly once, got %d:\n%s", got, body)
+	}
+	if strings.Contains(body, "message_stop") {
+		t.Fatalf("must not emit success marker:\n%s", body)
+	}
+}
+
 // flushFailWriter simulates a downstream gone mid-stream.
 type bridgeFlushFail struct {
 	header http.Header
@@ -744,5 +823,157 @@ model = "x"
 	}
 	if status != 200 {
 		t.Fatalf("second request after flush failure: status=%d body=%s", status, data)
+	}
+}
+
+func bridgeStallConfig(t *testing.T, retryDeadline, providerTimeout float64) *config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "router.toml")
+	retryLine := ""
+	if retryDeadline > 0 {
+		retryLine = "\ndeadline = " + formatFloat(retryDeadline)
+	}
+	provTimeout := ""
+	if providerTimeout > 0 {
+		provTimeout = "\ntimeout = " + formatFloat(providerTimeout)
+	}
+	body := `
+[server]
+auth_mode = "none"
+allow_dynamic_routes = false
+max_generations = 2
+
+[retry]
+max_attempts = 1` + retryLine + `
+
+[providers.chatup]
+dialect = "openai-chat"
+base_url = "http://127.0.0.1:9"
+api_key = "chat-secret"` + provTimeout + `
+
+[[models]]
+name = "bridge-chat"
+provider = "chatup"
+model = "gpt-4o-mini"
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func formatFloat(f float64) string {
+	return strings.TrimRight(strings.TrimRight(jsonNumber(f), "0"), ".")
+}
+
+func jsonNumber(f float64) string {
+	// Avoid importing strconv in test header churn; fmt is already available
+	// via other helpers? Use Sprintf-style through encoding/json.
+	b, _ := json.Marshal(f)
+	return string(b)
+}
+
+func TestAnthropicToChatSSEPrecommitAbsoluteDeadline504(t *testing.T) {
+	cfg := bridgeStallConfig(t, 0.4, 0)
+	h := newBridgeHarness(t, cfg)
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	status, _, data := postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"stream":true}`, nil)
+	if status != 504 {
+		t.Fatalf("stalled pre-commit body must 504, got %d body %s", status, data)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil || payload["type"] != "error" {
+		t.Fatalf("must be anthropic error shape: %s", data)
+	}
+	if strings.Contains(string(data), "message_stop") {
+		t.Fatalf("pre-commit failure must not emit success marker: %s", data)
+	}
+	h.mu.Lock()
+	calls := h.calls
+	h.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("must make exactly one upstream request, got %d", calls)
+	}
+	// Slot recovered: a normal non-stream request succeeds.
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}
+	status, _, data = postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 200 {
+		t.Fatalf("slot must be recovered after pre-commit timeout, got %d %s", status, data)
+	}
+}
+
+func TestAnthropicToChatSSEPrecommitProviderTimeout504(t *testing.T) {
+	cfg := bridgeStallConfig(t, 10, 0.3)
+	h := newBridgeHarness(t, cfg)
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	status, _, data := postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"stream":true}`, nil)
+	if status != 504 {
+		t.Fatalf("provider-timeout stall must 504, got %d body %s", status, data)
+	}
+	h.mu.Lock()
+	calls := h.calls
+	h.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("must make exactly one upstream request, got %d", calls)
+	}
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}
+	status, _, data = postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 200 {
+		t.Fatalf("slot must be recovered after provider timeout, got %d %s", status, data)
+	}
+}
+
+func TestAnthropicToChatSSESlowInvalidStays502(t *testing.T) {
+	cfg := bridgeStallConfig(t, 10, 0)
+	h := newBridgeHarness(t, cfg)
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Small in-deadline delay: still a pre-commit invalid body,
+		// never a timeout.
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write([]byte("data: " + `{"id":"c","mystery":1}` + "\n\n"))
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}
+	status, _, data := postBridge(t, h.router.URL+"/v1/messages",
+		`{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"stream":true}`, nil)
+	if status != 502 {
+		t.Fatalf("slow invalid body must stay 502, got %d %s", status, data)
 	}
 }

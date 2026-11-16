@@ -42,14 +42,16 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
 - [x] Native Anthropic Messages ingress (passthrough, alias RawMessage rewrite, cross-dialect 400 pre-I/O)
 - [x] Native Gemini ingress (model+method URL routing/escaping, alt=sse allowlist + key auth-only, body model/stream rejection, 404/501 methods, JSON-array + SSE opaque streams)
 - [x] count_tokens passthrough (Anthropic-only declared/first-party gating, no generation slot, 64KiB input_tokens validation, no estimate)
-- [x] Shared seam dispatchNativeOrTranslated (Chat->Anthropic only bridge; reverse codec NOT routed pending parent)
+- [x] Shared seam dispatchNativeOrTranslated (Chat↔Anthropic both bridges routed)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
-- [x] Wire/runtime tests (server + transport incl. race) + 12 new conformance cases (30/30 vs Go; baseline 18 green)
+- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count; see `go/conformance/run.py --list`)
 - [x] Raw listener admission integrated (f3fc9a9): HTTP/1 socket scope,
   distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
   synchronous minimal 503 with 500ms bounded write documented as limitation
   (empty shape before endpoint known; handler 503 selects ingress envelope).
-- [ ] Reverse Anthropic->Chat codec routing (separate worker; NOT routed until parent integrates)
+- [x] Reverse Anthropic->Chat codec routing integrated (`anthropic_to_chat`
+  disposition with commitment-aware SSE; protocol corrections 1b77537
+  integrated, no pending string-choice/top_k/thinking/cache failures)
 - [x] Focused review corrections (this worktree): Gemini EscapedPath
   single-decode (literal %2F alias vs slash alias, encoded-slash once,
   traversal/query encodings cannot escape, plain / and : preserved; matches
@@ -57,9 +59,9 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   Anthropic/Gemini/OpenAI envelope by endpoint prefix without parsing bodies
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
-  recovered; go test -race + 30/30 conformance green.
+  recovered; go test -race + conformance green (runner is source of count).
 - [ ] Milestone-3 remaining 10 cross pairs, then milestones 4-6 per plan.md roadmap
-  (Anthropic→Chat routed; 5 known pending codec failures: string
-  tool_choice, top_k, thinking, cache-subtraction, totals-overflow).
+  (native four paths + two-bridge matrix done; count_tokens + raw admission
+  implemented; pending protocol terminal fix b0b74892 returns at valid DONE).
 
-Milestones 3–6: native slice + first reverse bridge done; 10 cross pairs + operational parity + tools + cutover remain (see plan.md).
+Milestones 3–6: native slice + both Chat↔Anthropic bridges done; 10 cross pairs + operational parity + tools + cutover remain (see plan.md).
