@@ -83,7 +83,8 @@ import (
 // writes, holds no reader, spawns no goroutines, and enforces no destination
 // policy. Use it with NewSSEFrameReader and TranslateStream.
 type AnthropicStreamDecoder struct {
-	lim Limits
+	bodyEnded bool // first message_delta closes the content phase
+	lim       Limits
 
 	started  bool
 	respID   string
@@ -154,6 +155,9 @@ func (d *AnthropicStreamDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *Rou
 	}
 	if !frame.HasEvent {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream event is missing its event name"}
+	}
+	if d.bodyEnded && strings.HasPrefix(frame.Event, "content_block_") {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after message_delta"}
 	}
 	switch frame.Event {
 	case "message_start":

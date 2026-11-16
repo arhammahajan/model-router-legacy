@@ -153,14 +153,14 @@ func TestAnthropicStreamTerminalGates(t *testing.T) {
 	usage := func(out string) Frame {
 		return asFr("message_delta", asMsgDelta(`{"stop_reason":"end_turn"}`, out))
 	}
-	// Delta without usage, stop with open blocks, unknown stop.
+	// Missing usage and message_delta with open blocks fail immediately.
 	asFailAt(t, []Frame{start, asFr("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`)}, 1)
 	asFailAt(t, []Frame{
 		start,
 		asFr("content_block_start", asBlockStart(0, `{"type":"text","text":""}`)),
 		usage(`{"output_tokens":1}`),
 		asFr("message_stop", `{"type":"message_stop"}`),
-	}, 3)
+	}, 2)
 	if rerr := asFailAt(t, []Frame{start, usage(`{"output_tokens":1,"future":1}`), asFr("message_stop", `{"type":"message_stop"}`)}, 1); rerr == nil {
 		t.Fatal("unknown usage member must fail")
 	}

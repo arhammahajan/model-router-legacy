@@ -379,6 +379,9 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 	if rerr := d.requireStarted(); rerr != nil {
 		return nil, rerr
 	}
+	if len(d.blocks) != 0 {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent message_delta with unfinished blocks"}
+	}
 	if strings.TrimSpace(data) == "" {
 		return nil, anthropicStreamBad()
 	}
@@ -438,6 +441,7 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 		return nil, rerr
 	}
 	d.output, d.hasOutput = u.output, true
+	d.bodyEnded = true
 	return nil, nil
 }
 
