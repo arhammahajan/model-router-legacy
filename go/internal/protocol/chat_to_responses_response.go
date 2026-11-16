@@ -324,7 +324,7 @@ func decodeChatResponseMessageForResponses(raw json.RawMessage, lim Limits) (str
 			if typ != "" && typ != "function" {
 				return "", "", nil, unrepresentable(fmt.Sprintf("response.choices[0].message.tool_calls[%d].type", ti))
 			}
-			if err := validateToolName(id); err != nil {
+			if err := validateCallID(id, lim); err != nil {
 				return "", "", nil, bad
 			}
 			if seen[id] {
