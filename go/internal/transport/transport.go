@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,8 +36,8 @@ var dropRequestHeaders = map[string]bool{
 	"content-length": true, "authorization": true, "x-api-key": true,
 	"api-key": true, "x-goog-api-key": true,
 	"x-model-router-reasoning-effort": true,
-	"x-goog-user-project": true, "x-goog-quota-user": true,
-	"cookie": true,
+	"x-goog-user-project":             true, "x-goog-quota-user": true,
+	"cookie":       true,
 	"content-type": true, "content-encoding": true, "content-md5": true,
 	"content-digest": true, "repr-digest": true, "digest": true,
 	"content-range": true, "content-location": true, "content-language": true,
@@ -71,10 +72,10 @@ var idempotencyHeaderNames = map[string]bool{
 // (cross-dialect) request, keyed by destination dialect. Wrong-dialect
 // opt-ins (e.g. openai-beta to Anthropic) are dropped.
 var translationOptIns = map[string]map[string]bool{
-	config.DialectAnthropic:     {"anthropic-version": true, "anthropic-beta": true},
-	config.DialectOpenAIChat:    {"openai-beta": true},
+	config.DialectAnthropic:       {"anthropic-version": true, "anthropic-beta": true},
+	config.DialectOpenAIChat:      {"openai-beta": true},
 	config.DialectOpenAIResponses: {"openai-beta": true},
-	config.DialectGemini:        {},
+	config.DialectGemini:          {},
 }
 
 // ingressDialect maps the server ingress label to its dialect.
@@ -435,7 +436,17 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 			if stream {
 				cancel()
 			}
-			// A truncated error body is ambiguous: never retry.
+			// A truncated error body is ambiguous: never retry. A
+			// timeout/deadline during body consumption is a 504
+			// precommit failure, never retried.
+			return nil, false, &attemptError{RouterError: bodyReadRouterError(ctx, reqCtx, rerr)}
+		}
+		if int64(len(b)) > 64*1024 {
+			if stream {
+				cancel()
+			}
+			// Oversize error bodies are truncated: never retry, never
+			// preserve the original status.
 			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
 				Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}}
 		}
@@ -448,9 +459,9 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 			// discard it by looping.
 			return &Result{Status: resp.StatusCode, Header: resp.Header,
 					Body: b, Failed: true}, true, &attemptError{
-				RouterError: upErr(resp.StatusCode),
-				retryAfter:  ra,
-			}
+					RouterError: upErr(resp.StatusCode),
+					retryAfter:  ra,
+				}
 		}
 		if stream {
 			// Error statuses never stream: cancel the header context only
@@ -472,6 +483,9 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 			cancel()
 		}
 		if rerr != nil {
+			return nil, false, &attemptError{RouterError: bodyReadRouterError(ctx, reqCtx, rerr)}
+		}
+		if int64(len(b)) > 64*1024 {
 			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
 				Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}}
 		}
@@ -496,9 +510,9 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 	resp.Body.Close()
 	if rerr != nil {
 		// A truncated response is never retried: the generation might have
-		// been accepted and billed.
-		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
-			Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}}
+		// been accepted and billed. Timeouts/deadlines during body
+		// consumption are 504 precommit failures, never retried.
+		return nil, false, &attemptError{RouterError: bodyReadRouterError(ctx, reqCtx, rerr)}
 	}
 	if int64(len(b)) > maxBytes {
 		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
@@ -509,6 +523,12 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 
 // readBounded reads r bounded before and after decompression. Only identity
 // (or absent) and gzip are accepted; anything else is refused before commit.
+//
+// Both the raw compressed framing and the decompressed payload share the
+// same explicit cap (max): a raw body longer than max is a truncation
+// error, and a decompressed body longer than max is returned over-long so
+// the caller maps it consistently (success: size-bound 502; error
+// statuses: truncated 502, never preserved).
 func readBounded(r io.Reader, max int64, contentEncoding string) ([]byte, error) {
 	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
 	switch enc {
@@ -519,7 +539,8 @@ func readBounded(r io.Reader, max int64, contentEncoding string) ([]byte, error)
 		}
 		return b, nil
 	case "gzip":
-		gr, err := gzip.NewReader(r)
+		raw := &io.LimitedReader{R: r, N: max + 1}
+		gr, err := gzip.NewReader(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -528,10 +549,27 @@ func readBounded(r io.Reader, max int64, contentEncoding string) ([]byte, error)
 		if err != nil {
 			return nil, err
 		}
+		if raw.N == 0 {
+			return nil, errors.New("response exceeds the size bound")
+		}
 		return b, nil
 	default:
 		return nil, errors.New("unsupported content-encoding")
 	}
+}
+
+// bodyReadRouterError maps a bounded body-read failure to its terminal
+// status: timeouts/deadlines during body consumption are 504 precommit
+// failures, never retried; anything else is a truncated 502, never retried.
+func bodyReadRouterError(ctx, reqCtx context.Context, err error) *protocol.RouterError {
+	if ctx.Err() != nil || reqCtx.Err() != nil ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		isTimeout(err) || os.IsTimeout(err) {
+		return &protocol.RouterError{Status: 504, Code: "request_deadline_exceeded",
+			Msg: "Overall upstream request deadline exceeded; generation may have been accepted and billed."}
+	}
+	return &protocol.RouterError{Status: 502,
+		Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}
 }
 
 func isRedirect(status int) bool {
@@ -608,10 +646,19 @@ func backoff(r config.Retry, attempt int) time.Duration {
 }
 
 func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && secs >= 0 {
+	// Numeric seconds saturate instead of overflowing time.Duration:
+	// an enormous hint must be unaffordable (504), never a replay.
+	// time.Duration is int64 nanoseconds, so seconds saturate at
+	// maxInt64/1e9 (~292 years).
+	if secs, err := strconv.ParseUint(v, 10, 64); err == nil {
+		const maxSecs = uint64(1<<63-1) / uint64(time.Second)
+		if secs > maxSecs {
+			return time.Duration(1<<63 - 1)
+		}
 		return time.Duration(secs) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {

@@ -1,9 +1,13 @@
 package transport
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -266,4 +270,132 @@ func TestGzipResponseDecoded(t *testing.T) {
 	}))
 	defer up.Close()
 	_ = up
+}
+
+func TestBodyReadTimeoutIs504NotRetried(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Stall mid-body past the per-attempt timeout.
+		time.Sleep(500 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	p := testProvider(config.DialectOpenAIChat, up.URL)
+	p.Timeout = 0.05
+	c := NewClient()
+	retry := testRetry()
+	retry.MaxAttempts = 3
+	retry.Statuses = []int{502}
+	res, rerr := c.Do(context.Background(), p, retry, up.URL, map[string]string{}, []byte(`{}`), false, 1<<20)
+	if rerr == nil || rerr.Status != 504 {
+		t.Fatalf("timeout during body read must be 504, got res=%v err=%v", res, rerr)
+	}
+	if res != nil {
+		t.Fatalf("timeout must not return a result")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("timeout during body read must never retry, got %d calls", calls.Load())
+	}
+}
+
+func TestOversizeErrorBodyIsTruncated502(t *testing.T) {
+	var calls atomic.Int32
+	big := strings.Repeat("e", 64*1024+1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(502)
+		_, _ = w.Write([]byte(big))
+	}))
+	defer up.Close()
+	p := testProvider(config.DialectOpenAIChat, up.URL)
+	c := NewClient()
+	retry := testRetry()
+	retry.MaxAttempts = 3
+	retry.Statuses = []int{502}
+	res, rerr := c.Do(context.Background(), p, retry, up.URL, map[string]string{}, []byte(`{}`), false, 1<<20)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("oversize error body must be truncated 502, got res=%v err=%v", res, rerr)
+	}
+	if res != nil {
+		t.Fatalf("oversize error body must not preserve status/body: %+v", res)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("truncated error body must never retry, got %d calls", calls.Load())
+	}
+}
+
+func TestGzipRawBytesBounded(t *testing.T) {
+	// 1024 incompressible bytes: decompressed fits max=1024 but the gzip
+	// framing is larger, so the raw cap must refuse it.
+	raw := make([]byte, 1024)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() <= 1024 {
+		t.Skipf("gzip framing %d bytes fits; raw-bound case not exercised", buf.Len())
+	}
+	blob := append([]byte(nil), buf.Bytes()...)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(200)
+		_, _ = w.Write(blob)
+	}))
+	defer up.Close()
+	p := testProvider(config.DialectOpenAIChat, up.URL)
+	c := NewClient()
+	hdrs := map[string]string{"Accept-Encoding": "identity"}
+	res, rerr := c.Do(context.Background(), p, testRetry(), up.URL, hdrs, []byte(`{}`), false, 1024)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("raw gzip overflow must be 502, got res=%v err=%v", res, rerr)
+	}
+	if res != nil {
+		t.Fatalf("raw overflow must not return a result")
+	}
+}
+
+func TestParseRetryAfterOverflowSaturates(t *testing.T) {
+	// 10**10 seconds overflows int64 nanoseconds (wraps negative with a
+	// naive multiply); it must saturate positive so the wait is
+	// unaffordable instead of replaying.
+	got := parseRetryAfter("10000000000")
+	if got <= 0 {
+		t.Fatalf("enormous Retry-After must saturate positive, got %v", got)
+	}
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "10000000000")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`busy`))
+	}))
+	defer up.Close()
+	p := testProvider(config.DialectOpenAIChat, up.URL)
+	c := NewClient()
+	retry := testRetry()
+	retry.MaxAttempts = 3
+	retry.Statuses = []int{429}
+	retry.Deadline = 1
+	res, rerr := c.Do(context.Background(), p, retry, up.URL, map[string]string{}, []byte(`{}`), false, 1<<20)
+	if rerr == nil || rerr.Status != 504 {
+		t.Fatalf("unaffordable saturated Retry-After must be 504, got res=%v err=%v", res, rerr)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("saturated Retry-After must not replay, got %d calls", calls.Load())
+	}
 }

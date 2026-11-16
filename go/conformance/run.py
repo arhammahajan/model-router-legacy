@@ -146,25 +146,41 @@ def wait_ready(url: str, timeout: float = 25.0) -> None:
     raise RuntimeError(f"backend not ready: {url}")
 
 
-def launch(backend: str, cfg_path: str, port: int, go_bin: str, log_path: str) -> subprocess.Popen:
+def hermetic_env(tmp: str) -> dict:
+    """Subprocess environment that cannot read the user's live credentials.
+
+    Points HOME and XDG_CONFIG_HOME at fresh per-case directories so neither
+    backend auto-loads ~/.config/ai/credentials.env (or the XDG equivalent)
+    via config.Load. Only the orchestrating shell's environment is copied;
+    the process-wide HOME/XDG_CONFIG_HOME are never overwritten.
+    """
+    home = os.path.join(tmp, "home")
+    xdg = os.path.join(tmp, "xdg")
+    os.makedirs(home, exist_ok=True)
+    os.makedirs(xdg, exist_ok=True)
+    env = dict(os.environ)
+    env["HOME"] = home
+    env["XDG_CONFIG_HOME"] = xdg
+    env.pop("MODEL_ROUTER_API_KEY", None)
+    env.pop("MODEL_ROUTER_API_KEYS", None)
+    env.pop("ROUTER_CONFIG", None)
+    return env
+
+
+def launch(backend: str, cfg_path: str, port: int, go_bin: str, log_path: str,
+           tmp: str) -> subprocess.Popen:
     if backend == "python":
         import pathlib as _pl
         venv_py = os.path.join(REPO, ".venv", "bin", "python")
         py = venv_py if _pl.Path(venv_py).exists() else sys.executable
-        env = dict(os.environ)
+        env = hermetic_env(tmp)
         # Make the router package importable without a hardcoded
         # versioned site-packages path.
         env["PYTHONPATH"] = REPO + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        env.pop("MODEL_ROUTER_API_KEY", None)
-        env.pop("MODEL_ROUTER_API_KEYS", None)
-        env.pop("ROUTER_CONFIG", None)
         cmd = [py, "-m", "model_router", "-c", cfg_path,
                "--host", "127.0.0.1", "--port", str(port), "--no-default-env"]
     else:
-        env = dict(os.environ)
-        env.pop("MODEL_ROUTER_API_KEY", None)
-        env.pop("MODEL_ROUTER_API_KEYS", None)
-        env.pop("ROUTER_CONFIG", None)
+        env = hermetic_env(tmp)
         cmd = [go_bin, "--config", cfg_path, "--host", "127.0.0.1",
                "--port", str(port)]
     log = open(log_path, "ab")
@@ -208,7 +224,7 @@ def run_case(backend: str, case: dict, go_bin: str) -> list[str]:
         cfg_path = os.path.join(tmp, f"conform-{case['name']}.toml")
         with open(cfg_path, "w") as f:
             f.write(cfg_text)
-        proc = launch(backend, cfg_path, port, go_bin, os.path.join(tmp, f"conform-{backend}.log"))
+        proc = launch(backend, cfg_path, port, go_bin, os.path.join(tmp, f"conform-{backend}.log"), tmp)
         try:
             wait_ready(f"http://127.0.0.1:{port}/livez")
             req = case["request"]

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,7 +344,8 @@ func TestLossyDropsWithHeader(t *testing.T) {
 	}
 }
 
-func TestTranslatedSSE(t *testing.T) {	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+func TestTranslatedSSE(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
 	h.handler = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
@@ -609,4 +612,162 @@ func gzipBytes(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestModelsListingServesRetainedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "router.toml")
+	os.WriteFile(p, []byte(`
+[server]
+auth_mode = "none"
+[providers.anth]
+dialect = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "x"
+[[models]]
+name = "m"
+provider = "anth"
+model = "up-id"
+[models.metadata]
+display_name = "pretty"
+context_window = 200000
+`), 0o600)
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(cfg)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data []struct {
+			ID       string          `json:"id"`
+			Metadata json.RawMessage `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) != 1 {
+		t.Fatalf("want 1 model, got %s", rec.Body.String())
+	}
+	meta := string(out.Data[0].Metadata)
+	if !strings.Contains(meta, `"pretty"`) || !strings.Contains(meta, "200000") {
+		t.Fatalf("retained metadata lost: %s", meta)
+	}
+	if strings.Contains(meta, "200000.0") {
+		t.Fatalf("metadata float round-trip: %s", meta)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Data[0].Metadata, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := decoded["context_window"].(float64); !ok || n != 200000 {
+		t.Fatalf("metadata integer not exact: %s", meta)
+	}
+}
+
+// flushFailWriter simulates a downstream gone mid-stream: writes succeed
+// but every flush reports an error via FlushError.
+type flushFailWriter struct {
+	header http.Header
+	status int
+}
+
+func (f *flushFailWriter) Header() http.Header {
+	if f.header == nil {
+		f.header = http.Header{}
+	}
+	return f.header
+}
+
+func (f *flushFailWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+func (f *flushFailWriter) WriteHeader(status int) { f.status = status }
+
+func (f *flushFailWriter) FlushError() error { return errors.New("downstream gone") }
+
+func TestTranslatedFlushFailureClosesUpstreamPromptly(t *testing.T) {
+	var clientGone = make(chan struct{})
+	var goneOnce sync.Once
+	var n atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("event: message_start\n" +
+				`data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":5}}}` + "\n\n"))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				goneOnce.Do(func() { close(clientGone) })
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"x",` +
+			`"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn",` +
+			`"usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "router.toml")
+	os.WriteFile(p, []byte(`
+[server]
+auth_mode = "none"
+max_generations = 1
+[retry]
+deadline = 10
+[providers.anth]
+dialect = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "upstream-secret"
+[[models]]
+name = "m"
+provider = "anth"
+model = "x"
+`), 0o600)
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prov := range cfg.Providers {
+		prov.BaseURL = up.URL
+	}
+	srv := New(cfg)
+	body := `{"model":"m","messages":[{"role":"user","content":"Hi"}],"stream":true}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	fw := &flushFailWriter{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Handler().ServeHTTP(fw, req)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("flush failure did not close upstream promptly (provider deadline 10s)")
+	}
+	select {
+	case <-clientGone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("upstream was not closed after downstream flush failure")
+	}
+	// The generation slot must be released: a second request is not 503.
+	routerSrv := httptest.NewServer(srv.Handler())
+	defer routerSrv.Close()
+	status, _, data := post(t, routerSrv.URL+"/v1/chat/completions",
+		`{"model":"m","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status == 503 {
+		t.Fatalf("generation slot leaked after flush failure (body %s)", data)
+	}
+	if status != 200 {
+		t.Fatalf("second request after flush failure: status=%d body=%s", status, data)
+	}
 }

@@ -270,9 +270,19 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return
 	}
-	data := []any{}
+	type modelEntry struct {
+		ID       string          `json:"id"`
+		Object   string          `json:"object"`
+		OwnedBy  string          `json:"owned_by"`
+		Metadata json.RawMessage `json:"metadata"`
+	}
+	data := []modelEntry{}
 	for _, m := range s.cfg.Models {
-		data = append(data, map[string]any{"id": m.Name, "object": "model", "owned_by": "model-router"})
+		meta := m.Metadata
+		if len(meta) == 0 {
+			meta = json.RawMessage(`{}`)
+		}
+		data = append(data, modelEntry{ID: m.Name, Object: "model", OwnedBy: "model-router", Metadata: meta})
 	}
 	body, _ := json.Marshal(map[string]any{"object": "list", "data": data})
 	s.writeJSON(w, 200, body)
@@ -633,9 +643,14 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 		IncludeUsage: gen.StreamIncludeUsage, Limits: lim}
 	if rerr := tr.Translate(res.Stream, dw, func() {
 		if err := rc.Flush(); err != nil {
+			// Sticky downstream failure: mark the writer failed so the
+			// next chunk fails fast, and close the upstream stream now
+			// so a blocked upstream Read unblocks instead of waiting
+			// for the provider deadline. Synchronous: no goroutine.
 			flushFailed = true
-		}
-		if timeout > 0 {
+			dw.failed = true
+			res.Stream.Close()
+		} else if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}
 	}); rerr != nil || flushFailed || dw.failed {

@@ -8,9 +8,10 @@ cutover: other dialect pairs, discovery, affinity, token counting and full
 operational parity are later milestones, and several contracts below remain
 partial (see “Limits remaining” and “Not implemented”).
 
-Toolchain baseline: **Go 1.24** (`go build ./...`), stdlib only — no external
-dependencies. Source lives in `go/` so the existing Python entry points are
-untouched during migration.
+Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
+`github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else
+is stdlib (`net/http`, `encoding/json`). Source lives in `go/` so the
+existing Python entry points are untouched during migration.
 
 ## Run
 
@@ -37,7 +38,7 @@ Never point this at a config holding real credentials for a quick test: use
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see below |
-| `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`) |
+| `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent) |
 | `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
 | `GET /readyz` | 200 when ≥1 model is configured, else 503 |
 | anything else | 404 (`/v1/messages*` uses the Anthropic error shape) |
@@ -55,8 +56,8 @@ Chat ingress dispatches on the resolved route:
 `[server]`: `host`, `port`, `auth_mode` (`none`|`required`), `api_keys`,
 `allow_dynamic_routes`, `max_body_bytes`, `max_connections`,
 `max_generations`, `header_read_timeout`, `body_read_timeout`,
-`write_timeout`, `bearer_session_compat` (accepted but ignored: no session
-affinity behavior in this build — see below). `MODEL_ROUTER_API_KEY(S)` env
+`write_timeout`, `bearer_session_compat` (setting `true` is a **startup rejection**: session
+affinity is a later milestone — see below). `MODEL_ROUTER_API_KEY(S)` env
 fallback mirrors Python.
 
 `[retry]`: `max_attempts` (1–20), `statuses` (only 429/5xx), `connect_errors`,
@@ -73,8 +74,10 @@ selects lossy), `auth_header`, `count_tokens` (anthropic only).
 `session_header`, `session_source_headers`, `session_prompt_cache_key` and
 `session_missing` are **rejected at startup**: session affinity is milestone 4.
 
-`[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (accepted,
-not served beyond `/v1/models` IDs).
+`[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
+table, served on `GET /v1/models`). Per-route `dialect` overrides and
+`enabled = false` are **startup rejections** (later milestones); declare the
+route under a matching-dialect provider instead, or remove the entry.
 
 Any other table (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`,
 `[capabilities.*]`, …) or unknown key — including `litellm_kwargs` and other
@@ -173,11 +176,12 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 ## Limits remaining (not full milestones 1–2)
 
 - Raw listener-level connection admission is unimplemented; `max_connections`
-  bounds handlers after headers. Bearer session compat is accepted but
-  ignored (no affinity); tool-history numeric fidelity on translated paths is
-  owned by the protocol worker.
-- `bearer_session_compat=true` currently has no effect; a future config
-  change will reject enabling it until affinity lands (milestone 4).
+  bounds handlers after headers. Bearer `bearer_session_compat=true` is
+  rejected at startup until affinity lands (milestone 4); tool-history
+  numeric fidelity on translated paths is owned by the protocol worker.
+- Standard SSE `usage` framing fix is pending with the protocol worker; the
+  server boundary already cancels upstream work and terminates without a
+  success marker on downstream flush failure.
 
 ## Not implemented (later milestones)
 
@@ -194,7 +198,7 @@ approximation.
 ```bash
 go build ./... && go vet ./... && go test ./...          # unit + fake-upstream
 go test -race ./...                                       # concurrency checks
-python3 conformance/run.py --backend go --go-bin ./model-router-go   # 17/17
+python3 conformance/run.py --backend go --go-bin ./model-router-go
 ```
 
 Python remains the production baseline; the Go conformance set documents

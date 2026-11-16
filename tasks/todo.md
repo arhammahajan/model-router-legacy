@@ -17,5 +17,18 @@
   deadlines, flush-error cancel, keepalive reset, handler-level admission
   note + idle/header bounds; runner tempdir/exact-max/env isolation + 7 new
   cases; README/tasks de-scoped (partial milestones 1–2, see Limits).
+- [x] Narrow integration review fixes: translated-SSE flush failure is sticky
+  (marks writer failed, closes/cancels upstream synchronously, releases the
+  generation slot; no goroutine); retained `[[models]]` metadata served on
+  `GET /v1/models` without float round-trip; per-attempt timeout during body
+  read is terminal 504 (never retried), truncated/oversize bodies stay 502;
+  raw+decompressed caps explicit with consistent max semantics; Retry-After
+  seconds saturate instead of overflowing; `bearer_session_compat=true`,
+  per-route dialect overrides and `enabled = false` rejected/documented;
+  runner subprocesses hermetic per-case HOME/XDG_CONFIG_HOME (concurrent-safe,
+  shared nothing); README counts de-hardcoded (runner is source of truth).
+  Raw listener-level connection admission remains unimplemented
+  (handler-level `max_connections` only). Not a full rewrite claim:
+  milestones 3–6 still later work.
 
 Milestones 3–6: not started (later work).
