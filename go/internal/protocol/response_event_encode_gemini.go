@@ -66,6 +66,7 @@ type GeminiEventEncoder struct {
 	respID string
 	hasID  bool
 	model  string
+	source Dialect
 
 	order []ItemID
 	tools map[ItemID]*geminiStreamTool
@@ -129,7 +130,7 @@ func (e *GeminiEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent)
 		if e.hasID {
 			return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"})
 		}
-		e.respID, e.hasID, e.model = string(v.ID), true, v.Model
+		e.respID, e.hasID, e.model, e.source = string(v.ID), true, v.Model, v.Source
 		return nil
 	case BlockOpen:
 		return e.onBlockOpen(v)
@@ -290,17 +291,12 @@ func (e *GeminiEventEncoder) terminalResponse() (Response, *RouterError) {
 		}
 		items = append(items, call)
 	}
-	return Response{
-		ID:             ResponseID(e.respID),
-		Model:          e.model,
-		Source:         DialectChat,
-		Items:          items,
-		Usage:          *e.usage,
-		Finish:         *e.finish,
-		MalformedTools: e.malformed,
-		IDOrigin:       IdentityProvider,
-		ModelOrigin:    IdentityProvider,
-	}, nil
+	resp, rerr := NewResponse(ResponseID(e.respID), e.model, e.source, items, *e.usage, *e.finish)
+	if rerr != nil {
+		return Response{}, rerr
+	}
+	resp.MalformedTools = e.malformed
+	return resp, nil
 }
 
 // writeObject marshals one downstream element and writes it with its
