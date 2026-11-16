@@ -48,12 +48,12 @@ type ResponsesEventEncoder struct {
 
 	buf *TerminalBuffer
 
-	source   Dialect
-	upstream ResponseID
-	hasStart bool
+	source        Dialect
+	upstream      ResponseID
+	upstreamModel string
+	hasStart      bool
 
 	usage     *ResponseUsage
-	finish    *Finish
 	malformed int
 }
 
@@ -155,6 +155,7 @@ func (e *ResponsesEventEncoder) Abort(w io.Writer, flush func()) {
 func (e *ResponsesEventEncoder) encodeStart(v ResponseStart) *EncodeError {
 	e.source = v.Source
 	e.upstream = v.ID
+	e.upstreamModel = v.Model
 	e.hasStart = true
 	e.respID = newResponsesID("resp")
 	e.createdAt = responsesNowUnix()
@@ -198,11 +199,8 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 	e.nextIdx++
 	e.order = append(e.order, v.Item)
 	e.blocks[v.Item] = blk
-	if rerr := e.ensureStarted(w, flush); rerr != nil {
-		if rerr.WriteFailed {
-			return rerr
-		}
-		return rerr
+	if eerr := e.ensureStarted(w, flush); eerr != nil {
+		return eerr
 	}
 	switch v.Kind {
 	case BlockText:
@@ -299,9 +297,6 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 	if e.usage == nil {
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
 	}
-	if rerr := e.ensureStarted(w, flush); rerr != nil {
-		return rerr
-	}
 	resp, rerr := e.assembleResponse(v.Finish)
 	if rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
@@ -312,6 +307,9 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 	status, incompleteReason, rerr := responsesResponseStatus(v.Finish)
 	if rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	if eerr := e.ensureStarted(w, flush); eerr != nil {
+		return eerr
 	}
 	itemStatus := "completed"
 	if status == "incomplete" {
@@ -473,22 +471,14 @@ func (e *ResponsesEventEncoder) assembleResponse(finish Finish) (Response, *Rout
 			items = append(items, call2)
 		}
 	}
-	id := e.upstream
-	if id == "" {
-		id = ResponseID("resp-upstream")
+	if !e.hasStart {
+		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	model := "upstream"
-	usage := *e.usage
-	resp := Response{ID: id, Model: model, Source: e.source, Items: items, Usage: usage, Finish: finish, MalformedTools: e.malformed}
-	if e.source == "" {
-		resp.Source = DialectChat
-	}
-	if rerr := usage.ValidateAuthoritative(); rerr != nil {
+	resp, rerr := NewResponse(e.upstream, e.upstreamModel, e.source, items, *e.usage, finish)
+	if rerr != nil {
 		return Response{}, rerr
 	}
-	if rerr := finish.validate(); rerr != nil {
-		return Response{}, rerr
-	}
+	resp.MalformedTools = e.malformed
 	return resp, nil
 }
 

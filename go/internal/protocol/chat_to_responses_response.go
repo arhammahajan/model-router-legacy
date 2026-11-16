@@ -108,8 +108,8 @@ type ChatToResponsesSSETranslator struct {
 // calling flush after each frame. It returns promptly after a valid
 // terminal (finish plus authoritative usage plus [DONE]) with all blocks
 // closed; EOF is not required after the protocol terminal and bytes
-// after the terminal marker belong to the next generation and are left
-// unread. Any truncation, missing usage, unfinished tool identity,
+// after the terminal marker are ignored in the same response body; the caller
+// closes the body. Any truncation, missing usage, unfinished tool identity,
 // invalid tool arguments, duplicate preterminal markers, or
 // unrepresentable event is an error with no synthetic success marker.
 func (t *ChatToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
