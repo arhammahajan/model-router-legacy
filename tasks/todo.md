@@ -78,7 +78,10 @@ Architecture correction (priority before further feature expansion):
   pass, along with the full race suite and 234 conformance cases.
 - [x] Independent Anthropic-source stream review found no blockers; integrate
   its early-tool, sticky-flush-failure, and zero-wire model-update regressions.
-- [ ] Cut over Responses-source runtime streams (delegated). Gemini source
+- [ ] Responses-source runtime cutover is implemented but held for nine protocol
+  test failures. Review must distinguish malformed fixture lifecycles from real
+  compatibility regressions, including tool-argument whitespace comparison;
+  conformance passing alone does not accept the cutover. Gemini source
   implementation is delegated separately; runtime cutover follows its review.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
