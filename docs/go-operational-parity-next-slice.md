@@ -1,8 +1,36 @@
 # Go Operational-Parity Next Slice (M4.1)
 
-Status: recommendation only. Root decides implementation order.
+Status: source inventory and initial recommendation; reviewed implementation
+decisions below take precedence over the proposed APIs later in this document.
 Scope: first runnable M4 slice. Python remains production; Go behavior below
 is proposed unless marked implemented.
+
+## Reviewed first-slice decision
+
+Implement the static registry boundary, `enabled=false` enforcement,
+authenticated `/v1/models`, and readiness from usable named routes first.
+Update the offline CLI readiness check to use the same usable-route rule.
+Keep the current listing and health payloads for this slice and document their
+remaining Python differences. Disabled explicit names and aliases stay reserved:
+they must not fall through to dynamic `provider/model` routing.
+
+Do not ship the proposed minimal diagnostics schema. Preserve the existing
+Python diagnostics contract when that endpoint is implemented in a later slice.
+Do not add hypothetical catalog faults, unavailable-provider arguments, atomic
+publication, or replacement APIs before actual refresh workers need them.
+The registry owns copied static inputs and presents one resolution path to all
+ingress handlers; it must not expose mutable maps from its stored snapshot.
+
+Represent disabled state without changing the behavior of existing Go callers
+that construct `config.Model` values with omitted fields (for example, use
+`Disabled bool`, normalized from TOML `enabled`). A new default-false `Enabled`
+field would silently disable those callers. Existing HTTP model-list tests
+must supply auth where configured, rather than weakening the new auth gate.
+
+Independent external cases cover disabled aliases/dynamic fallback, listing
+auth/filtering/order/metadata, all-disabled readiness, and no upstream I/O on
+read paths. Catalog/discovery, affinity, per-route dialect changes, diagnostics,
+and listing enrichment remain separate work.
 
 Design source: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md`
 (§10 discovery/operations/shutdown, §3 package boundaries, §4 lifecycle,
