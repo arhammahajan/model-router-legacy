@@ -353,3 +353,61 @@ value-free malformed/bounds), updated `response_gemini_ir_test.go`
 (unified `gemini-compat-call-` prefix). Full `build/vet/gofmt/go test
 ./... -race` + 222 external + 78 runner green. Streams remain legacy.
 Only the Gemini COMPLETE row is runtime-migrated.
+
+## 11. Unit 5 landed: Responses complete-response row cutover (this revision)
+
+All three Responses UPSTREAM complete-JSON paths now select
+(`DecodeResponsesResponse`, target encoder):
+`TranslateResponsesJSONToChat` -> `EncodeChatResponse`,
+`TranslateResponsesJSONToAnthropic` -> `EncodeAnthropicResponse`,
+`TranslateResponsesJSONToGemini` -> `EncodeGeminiResponse`. The
+`Translate*` names remain as thin compatibility wrappers (decode+encode,
+no pair semantics) while the server call sites are unchanged. No old
+translator is called inside any parser/encoder, no Chat JSON
+intermediate and no `map[string]any` semantic IR exist on this row.
+
+Deleted pair-owned complete-only logic (~1300 lines): `r2cDecodeOutput`
++ `r2cToolCall`, `r2aDecodeOutput` + `r2aTextBlock` + `r2aToolCall`
+(entire `responses_to_anthropic_output.go` file), `r2gDecodeOutput` +
+`r2gToolCall`, and the duplicate `r2cResponseInt` (call sites migrate
+to the canonical `responseInt`). Kept ONCE with streaming-row ownership
+notes because streams still call them: `validateResponsesReasoningEcho`,
+`r2cValidateCreatedAt`, `r2aStrictObject`, `newAnthropicID`,
+`r2cParseUsage` (chat terminal), `r2aParseUsage` + `r2aValidateResponseEnvelope`
+(Anthropic terminal/state), `r2gParseUsage` + `r2gValidateResponseEnvelope`
+(Gemini terminal/envelope). No stream file was edited; the envelope/usage
+validators remain pair-specific for streams until the streaming row
+migrates separately. Streams stay pairwise; only the complete row is
+claimed here.
+
+`response_responses_decode.go` (709 lines) is split without behavior
+change: usage validation moves to `response_responses_decode_usage.go`.
+One decoder refinement inside the split: usage sub-objects accept
+unknown null members as newer defaults via `responsesUsageObject`
+(matching the pre-cutover `r2c`/`r2a` contract, the decoder's own
+documented policy, and `TestR2AUsageExactness`; only legacy `r2g`
+rejected them). Output-level and `incomplete_details` objects keep the
+strict shared validator (all three legacy rows rejected unknowns
+there), as does the Chat source row.
+
+Deliberate cutover behavior changes (old fixtures corrected with
+justification, reported here for root review):
+- Anthropic `incomplete` + `content_filter` now renders the `refusal`
+  terminal instead of 502 (unified policy: Chat row already maps
+  content_filter to Anthropic refusal; the shared encoder maps the
+  canonical ContentFilter finish to refusal).
+- Anthropic zero-item/empty-part output now renders `end_turn` with one
+  empty text block instead of 502 (unified policy: Chat and Gemini rows
+  already rendered stop there; the staged decoder deliberately allows
+  zero-item output as Stop).
+`TestR2ATerminalMapping` pins both with provenance comments; a missing
+or null `output` array still fails at source decode.
+
+Proof: `response_responses_row_test.go` (same source x three wrappers:
+full order/id/bigint/usage coherence, refusal, incomplete terminals,
+reasoning/cache/malformed/order gates, envelope and failure hygiene
+with value-free diagnostics) plus the decoder-level usage-null pin in
+`response_responses_ir_test.go`. Existing Chat/Anthropic/Gemini row,
+zero/cache/reasoning/refusal/long-ID/bigint tests all green; full
+`build/vet/gofmt/go test ./... -race` + 222 external + 78 runner green.
+Streams baseline unchanged (same stream cases green).
