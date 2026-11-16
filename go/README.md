@@ -11,6 +11,12 @@ streams for the claimed ordinary text/function-tools scope. Milestone 3 is
 not a full-feature-matrix claim and Python remains the production
 baseline.
 
+Architecture status: requests use the shared `Generation` IR. Responses and
+streams currently contain pair-specific translators; this does not yet meet
+the design's shared response/event IR requirement. Correcting that structure
+is the next priority. Pairwise conformance coverage proves observable behavior,
+not architectural completion.
+
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else
 is stdlib (`net/http`, `encoding/json`). Source lives in `go/` so the
