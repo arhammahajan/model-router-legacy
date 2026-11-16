@@ -146,10 +146,12 @@ func encodeAnthropicMessages(msgs []Message) ([]any, []any, *RouterError) {
 				blocks = append(blocks, map[string]any{"type": "text", "text": t.Text})
 			}
 			for _, tc := range m.ToolCalls {
-				var args any
-				if err := json.Unmarshal(tc.Arguments, &args); err != nil {
-					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-						Msg: fmt.Sprintf("'messages[%d].tool_calls.function.arguments' must be valid JSON", i)}
+				// Arguments were validated as a JSON object at decode time
+				// and preserved as compact raw JSON: embed them verbatim so
+				// large integers and number literals survive exactly.
+				args := tc.Arguments
+				if len(args) == 0 {
+					args = json.RawMessage("{}")
 				}
 				entry := map[string]any{"type": "tool_use", "name": tc.Name, "input": args}
 				if tc.ID != "" {

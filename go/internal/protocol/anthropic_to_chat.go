@@ -1,5 +1,11 @@
 // Anthropic -> Chat response translation: complete JSON responses and the
 // bounded incremental SSE event path with a typed stream state machine.
+//
+// The guiding rule for unrepresentable upstream features (citations,
+// reasoning deltas, unknown stop reasons, unknown accounting fields) is:
+// fail the translation with HTTP 502, in both strict and lossy modes. A
+// truncated or contradictory stream never produces a success marker. Errors
+// are value-free: they name field paths, never content or secrets.
 package protocol
 
 import (
@@ -14,6 +20,11 @@ import (
 	"time"
 )
 
+// maxOpenStreamBlocks bounds concurrently open content blocks in one stream.
+// Indices must also be unique per message, so total distinct blocks are
+// bounded by MaxToolCalls.
+const maxOpenStreamBlocks = 64
+
 // newChatID mints a nondeterministic completion ID. Conformance normalizes it.
 func newChatID(stream bool) string {
 	var b [12]byte
@@ -25,78 +36,234 @@ func newChatID(stream bool) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
+// strictObject decodes a JSON object, rejecting non-objects and any member
+// outside the allowed set. `what` is a static field path for value-free
+// diagnostics.
+func strictObject(raw json.RawMessage, allowed map[string]bool, what string) (map[string]json.RawMessage, *RouterError) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sortStrings(keys)
+	for _, k := range keys {
+		if !allowed[k] {
+			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", what+"."+k)}
+		}
+	}
+	return obj, nil
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// responseInt parses a non-negative JSON integer literal. Fractions,
+// exponents, quoted strings and overflow all fail: usage accounting and
+// block indices must be exact. (encoding/json would otherwise coerce a JSON
+// string into a json.Number.)
+func responseInt(raw json.RawMessage) (int, *RouterError) {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	lit := strings.TrimSpace(string(raw))
+	if lit == "" {
+		return 0, bad
+	}
+	for i := 0; i < len(lit); i++ {
+		if lit[i] < '0' || lit[i] > '9' {
+			return 0, bad
+		}
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return 0, bad
+	}
+	i, err := n.Int64()
+	if err != nil || i < 0 {
+		return 0, bad
+	}
+	return int(i), nil
+}
+
+func responseString(obj map[string]json.RawMessage, key string) (string, *RouterError) {
+	raw, ok := obj[key]
+	if !ok {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil || s == "" {
+		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	return s, nil
+}
+
 // TranslateAnthropicJSON converts one Anthropic Messages response into a Chat
 // Completions response for the public model name.
 func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	var msg struct {
-		ID         string  `json:"id"`
-		Type       string  `json:"type"`
-		Role       string  `json:"role"`
-		Model      string  `json:"model"`
-		StopReason *string `json:"stop_reason"`
-		Content    []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
-		} `json:"content"`
-		Usage *struct {
-			InputTokens  *int `json:"input_tokens"`
-			OutputTokens *int `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &msg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var top map[string]json.RawMessage
+	if err := dec.Decode(&top); err != nil || top == nil {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	if msg.Type != "message" {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	if msg.Usage == nil || msg.Usage.InputTokens == nil || msg.Usage.OutputTokens == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	if msg.StopReason == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	finish, rerr := chatFinishReason(*msg.StopReason)
+	// Explicit response contract. stop_sequence is documented harmless
+	// metadata and is ignored; anything else unknown fails.
+	obj, rerr := strictObject(raw, map[string]bool{
+		"id": true, "type": true, "role": true, "model": true,
+		"content": true, "stop_reason": true, "stop_sequence": true, "usage": true,
+	}, "response")
 	if rerr != nil {
 		return nil, rerr
 	}
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var typ, role string
+	if err := json.Unmarshal(obj["type"], &typ); err != nil || typ != "message" {
+		return nil, bad
+	}
+	if err := json.Unmarshal(obj["role"], &role); err != nil || role != "assistant" {
+		return nil, bad
+	}
+	id, rerr := responseString(obj, "id")
+	if rerr != nil {
+		return nil, rerr
+	}
+	if strings.TrimSpace(id) == "" {
+		return nil, bad
+	}
+	if _, rerr := responseString(obj, "model"); rerr != nil {
+		return nil, rerr
+	}
+	rawStop, ok := obj["stop_reason"]
+	if !ok || isNull(rawStop) {
+		return nil, bad
+	}
+	var stop string
+	if err := json.Unmarshal(rawStop, &stop); err != nil {
+		return nil, bad
+	}
+	finish, rerr := chatFinishReason(stop)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if rawSS, ok := obj["stop_sequence"]; ok && !isNull(rawSS) {
+		var ss string
+		if err := json.Unmarshal(rawSS, &ss); err != nil {
+			return nil, bad
+		}
+	}
+	rawUsage, ok := obj["usage"]
+	if !ok {
+		return nil, bad
+	}
+	usage, rerr := strictObject(rawUsage, map[string]bool{"input_tokens": true, "output_tokens": true}, "response.usage")
+	if rerr != nil {
+		return nil, rerr
+	}
+	rawIn, okIn := usage["input_tokens"]
+	rawOut, okOut := usage["output_tokens"]
+	if !okIn || !okOut {
+		return nil, bad
+	}
+	inTokens, rerr := responseInt(rawIn)
+	if rerr != nil {
+		return nil, rerr
+	}
+	outTokens, rerr := responseInt(rawOut)
+	if rerr != nil {
+		return nil, rerr
+	}
+	rawContent, ok := obj["content"]
+	if !ok || isNull(rawContent) {
+		return nil, bad
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(rawContent, &blocks); err != nil || blocks == nil {
+		return nil, bad
+	}
 	var content strings.Builder
 	var calls []any
-	for _, b := range msg.Content {
-		switch b.Type {
+	seenIDs := map[string]bool{}
+	for bi, braw := range blocks {
+		b, rerr := strictObject(braw, map[string]bool{
+			"type": true, "text": true, "citations": true,
+			"id": true, "name": true, "input": true,
+		}, fmt.Sprintf("response.content[%d]", bi))
+		if rerr != nil {
+			return nil, rerr
+		}
+		var btype string
+		if err := json.Unmarshal(b["type"], &btype); err != nil {
+			return nil, bad
+		}
+		switch btype {
 		case "text":
-			content.WriteString(b.Text)
+			rawText, ok := b["text"]
+			if !ok || isNull(rawText) {
+				return nil, bad
+			}
+			var text string
+			if err := json.Unmarshal(rawText, &text); err != nil {
+				return nil, bad
+			}
+			if rawCit, ok := b["citations"]; ok && !isNull(rawCit) {
+				var cits []json.RawMessage
+				if err := json.Unmarshal(rawCit, &cits); err != nil || len(cits) > 0 {
+					// Citations have no Chat representation.
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation",
+							fmt.Sprintf("response.content[%d].citations", bi))}
+				}
+			}
+			content.WriteString(text)
 		case "tool_use":
-			if strings.TrimSpace(b.ID) == "" || strings.TrimSpace(b.Name) == "" {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			rawID, okID := b["id"]
+			rawName, okName := b["name"]
+			if !okID || !okName {
+				return nil, bad
 			}
-			args := b.Input
-			if len(args) == 0 {
-				args = json.RawMessage("{}")
+			var toolID, toolName string
+			if err := json.Unmarshal(rawID, &toolID); err != nil || strings.TrimSpace(toolID) == "" {
+				return nil, bad
 			}
-			compact := compactJSON(args)
-			if compact == nil {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			if err := json.Unmarshal(rawName, &toolName); err != nil || strings.TrimSpace(toolName) == "" {
+				return nil, bad
 			}
-			if len(compact) > lim.MaxArgsChars {
+			if seenIDs[toolID] {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned conflicting tool call identities"}
+			}
+			seenIDs[toolID] = true
+			args := json.RawMessage("{}")
+			if rawInput, ok := b["input"]; ok && !isNull(rawInput) {
+				compacted, rerr := compactObject(rawInput)
+				if rerr != nil {
+					return nil, rerr
+				}
+				args = compacted
+			}
+			if len(args) > lim.MaxArgsChars {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
 			calls = append(calls, map[string]any{
-				"id":   b.ID,
+				"id":   toolID,
 				"type": "function",
 				"function": map[string]any{
-					"name":      b.Name,
-					"arguments": string(compact),
+					"name":      toolName,
+					"arguments": string(args),
 				},
 			})
 		default:
-			// Thinking blocks, server tools, citations and any other
-			// unrepresentable response feature fail the translation,
-			// including in lossy mode.
+			// Thinking blocks, server tools and any other unrepresentable
+			// response feature fail the translation, including in lossy mode.
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", b.Type)}
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", btype)}
 		}
 	}
 	if len(calls) > lim.MaxToolCalls {
@@ -109,6 +276,10 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 	if len(calls) > 0 {
 		message["tool_calls"] = calls
 	}
+	total := inTokens + outTokens
+	if total < inTokens || total < outTokens {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
 	out := map[string]any{
 		"id":      newChatID(false),
 		"object":  "chat.completion",
@@ -118,9 +289,9 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 			"index": 0, "message": message, "finish_reason": finish,
 		}},
 		"usage": map[string]any{
-			"prompt_tokens":     *msg.Usage.InputTokens,
-			"completion_tokens": *msg.Usage.OutputTokens,
-			"total_tokens":      *msg.Usage.InputTokens + *msg.Usage.OutputTokens,
+			"prompt_tokens":     inTokens,
+			"completion_tokens": outTokens,
+			"total_tokens":      total,
 		},
 	}
 	data, err := json.Marshal(out)
@@ -128,6 +299,20 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
 	}
 	return data, nil
+}
+
+// compactObject validates that raw is a JSON object and returns its compact
+// form without a float64 round-trip, preserving number literals exactly.
+func compactObject(raw json.RawMessage) (json.RawMessage, *RouterError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	return json.RawMessage(compact.Bytes()), nil
 }
 
 func chatFinishReason(stop string) (string, *RouterError) {
@@ -146,23 +331,13 @@ func chatFinishReason(stop string) (string, *RouterError) {
 	}
 }
 
-func compactJSON(raw json.RawMessage) json.RawMessage {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil
-	}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return out
-}
-
 // --- Streaming ---
 
 // SSETranslator converts an Anthropic SSE stream into Chat SSE chunks,
 // enforcing the typed event state machine and all buffer bounds. A truncated
-// stream (EOF before message_stop) is a failure, never a synthetic success.
+// stream (EOF before message_stop), content before message_start, duplicate
+// starts, open blocks at message_stop, or any unrepresentable event is a
+// failure, never a synthetic success.
 type SSETranslator struct {
 	PublicModel  string
 	IncludeUsage bool
@@ -171,15 +346,20 @@ type SSETranslator struct {
 	id           string
 	created      int64
 	started      bool
+	sawStart     bool
+	sawDelta     bool
+	sawStop      bool
+	inputSeen    bool
+	outputSeen   bool
 	blocks       map[int]*streamBlock
+	seenIdx      map[int]bool
 	toolOrdinal  map[int]int
 	toolCount    int
 	totalArgs    int
+	frameBytes   int
 	inputTokens  int
 	outputTokens int
 	stopReason   string
-	sawDelta     bool
-	sawStop      bool
 }
 
 type streamBlock struct {
@@ -188,16 +368,19 @@ type streamBlock struct {
 	toolName string
 	args     strings.Builder
 	argsLen  int
-	index    int // Chat tool_calls ordinal
+	emitted  bool // tool identity already sent downstream
+	index    int  // Chat tool_calls ordinal
 }
 
 // Translate reads Anthropic SSE from r and writes Chat SSE frames to w,
 // calling flush after each frame. It returns nil only after a complete
-// message_stop; any truncation or unrepresentable event is an error.
+// message_stop with all blocks closed; any truncation or unrepresentable
+// event is an error.
 func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	t.id = newChatID(true)
 	t.created = time.Now().Unix()
 	t.blocks = map[int]*streamBlock{}
+	t.seenIdx = map[int]bool{}
 	t.toolOrdinal = map[int]int{}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var eventName string
@@ -206,6 +389,7 @@ func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *Route
 		ev := sseEvent{name: eventName, data: strings.Join(dataLines, "\n")}
 		eventName = ""
 		dataLines = nil
+		t.frameBytes = 0
 		return t.handleEvent(ev, w, flush)
 	}
 	for {
@@ -217,10 +401,17 @@ func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *Route
 						return rerr
 					}
 				}
+				if t.sawStop {
+					return nil
+				}
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: err.Error()}
+		}
+		t.frameBytes += len(line) + 1
+		if t.frameBytes > t.Limits.MaxFrameBytes {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
 		}
 		if line == "" {
 			if eventName == "" && len(dataLines) == 0 {
@@ -228,9 +419,6 @@ func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *Route
 			}
 			if rerr := emit(); rerr != nil {
 				return rerr
-			}
-			if t.sawStop {
-				return nil
 			}
 			continue
 		}
@@ -296,8 +484,18 @@ func (t *SSETranslator) ensureStarted(w io.Writer, flush func()) *RouterError {
 }
 
 func (t *SSETranslator) handleEvent(ev sseEvent, w io.Writer, flush func()) *RouterError {
+	if ev.name == "" {
+		// Data-only frames carry no event identity and cannot be placed in
+		// the state machine.
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream event is missing its event name"}
+	}
+	if t.sawStop && ev.name != "ping" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent events after message_stop"}
+	}
 	switch ev.name {
-	case "", "message_start":
+	case "message_start":
 		return t.handleStart(ev, w, flush)
 	case "content_block_start":
 		return t.handleBlockStart(ev, w, flush)
@@ -319,46 +517,206 @@ func (t *SSETranslator) handleEvent(ev sseEvent, w io.Writer, flush func()) *Rou
 	}
 }
 
-func (t *SSETranslator) handleStart(ev sseEvent, w io.Writer, flush func()) *RouterError {
-	// message_start carries {message: {id, usage}}. Tolerate the message
-	// envelope missing fields, but usage drives later accounting.
-	var body struct {
-		Message *struct {
-			Usage *struct {
-				InputTokens *int `json:"input_tokens"`
-			} `json:"usage"`
-		} `json:"message"`
+func streamIndex(raw json.RawMessage) (int, *RouterError) {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	lit := strings.TrimSpace(string(raw))
+	if lit == "" {
+		return 0, bad
 	}
-	if ev.data != "" {
-		if err := json.Unmarshal([]byte(ev.data), &body); err != nil {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	for i := 0; i < len(lit); i++ {
+		if lit[i] < '0' || lit[i] > '9' {
+			return 0, bad
 		}
 	}
-	if body.Message != nil && body.Message.Usage != nil && body.Message.Usage.InputTokens != nil {
-		t.inputTokens = *body.Message.Usage.InputTokens
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return 0, bad
 	}
+	i, err := n.Int64()
+	if err != nil || i < 0 {
+		return 0, bad
+	}
+	return int(i), nil
+}
+
+func (t *SSETranslator) requireStarted() *RouterError {
+	if !t.sawStart {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent content before message_start"}
+	}
+	return nil
+}
+
+func (t *SSETranslator) handleStart(ev sseEvent, w io.Writer, flush func()) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if t.sawStart {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent a duplicate message_start"}
+	}
+	var body map[string]json.RawMessage
+	if ev.data == "" {
+		return bad
+	}
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "message": true}, "message_start"); rerr != nil {
+		return rerr
+	}
+	rawMsg, ok := body["message"]
+	if !ok || isNull(rawMsg) {
+		return bad
+	}
+	msg, rerr := strictObject(rawMsg, map[string]bool{
+		"id": true, "type": true, "role": true, "model": true,
+		"content": true, "stop_reason": true, "stop_sequence": true, "usage": true,
+	}, "message_start.message")
+	if rerr != nil {
+		return rerr
+	}
+	rawUsage, ok := msg["usage"]
+	if !ok || isNull(rawUsage) {
+		return bad
+	}
+	usage, rerr := strictObject(rawUsage, map[string]bool{"input_tokens": true}, "message_start.message.usage")
+	if rerr != nil {
+		return rerr
+	}
+	rawIn, ok := usage["input_tokens"]
+	if !ok {
+		return bad
+	}
+	inTokens, rerr := responseInt(rawIn)
+	if rerr != nil {
+		return rerr
+	}
+	t.inputTokens = inTokens
+	t.inputSeen = true
+	t.sawStart = true
 	return t.ensureStarted(w, flush)
 }
 
+func mustRaw(m map[string]json.RawMessage) json.RawMessage {
+	out, _ := json.Marshal(m)
+	return out
+}
+
 func (t *SSETranslator) handleBlockStart(ev sseEvent, w io.Writer, flush func()) *RouterError {
-	var body struct {
-		Index        *int `json:"index"`
-		ContentBlock *struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"content_block"`
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := t.requireStarted(); rerr != nil {
+		return rerr
 	}
-	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body.Index == nil || body.ContentBlock == nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var body map[string]json.RawMessage
+	if ev.data == "" {
+		return bad
 	}
-	idx := *body.Index
-	switch body.ContentBlock.Type {
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true, "content_block": true}, "content_block_start"); rerr != nil {
+		return rerr
+	}
+	rawIdx, ok := body["index"]
+	if !ok {
+		return bad
+	}
+	idx, rerr := streamIndex(rawIdx)
+	if rerr != nil {
+		return rerr
+	}
+	if t.seenIdx[idx] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream reused a content block index"}
+	}
+	if len(t.seenIdx) >= t.Limits.MaxToolCalls {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream exceeds the content block bound"}
+	}
+	if len(t.blocks) >= maxOpenStreamBlocks {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream exceeds the open block bound"}
+	}
+	rawCB, ok := body["content_block"]
+	if !ok || isNull(rawCB) {
+		return bad
+	}
+	cb, rerr := strictObject(rawCB, map[string]bool{
+		"type": true, "id": true, "name": true, "input": true, "text": true, "citations": true,
+	}, "content_block_start.content_block")
+	if rerr != nil {
+		return rerr
+	}
+	var cbType string
+	if rawT, ok := cb["type"]; !ok || json.Unmarshal(rawT, &cbType) != nil {
+		return bad
+	}
+	switch cbType {
 	case "text":
+		if rawText, ok := cb["text"]; ok && !isNull(rawText) {
+			var text string
+			if err := json.Unmarshal(rawText, &text); err != nil {
+				return bad
+			}
+			if rawCit, ok := cb["citations"]; ok && !isNull(rawCit) {
+				var cits []json.RawMessage
+				if err := json.Unmarshal(rawCit, &cits); err != nil || len(cits) > 0 {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream response feature \"citations\" has no Chat representation"}
+				}
+			}
+			t.seenIdx[idx] = true
+			t.blocks[idx] = &streamBlock{kind: "text"}
+			if text != "" {
+				// Initial block text is content, not framing: emit it
+				// instead of silently dropping it.
+				if rerr := t.ensureStarted(w, flush); rerr != nil {
+					return rerr
+				}
+				payload := t.baseChunk()
+				choices := payload["choices"].([]any)
+				choice := choices[0].(map[string]any)
+				choice["delta"] = map[string]any{"content": text}
+				return t.writeChunk(w, flush, payload)
+			}
+			return t.ensureStarted(w, flush)
+		}
+		t.seenIdx[idx] = true
 		t.blocks[idx] = &streamBlock{kind: "text"}
+		return t.ensureStarted(w, flush)
 	case "tool_use":
-		if strings.TrimSpace(body.ContentBlock.ID) == "" || strings.TrimSpace(body.ContentBlock.Name) == "" {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		rawID, okID := cb["id"]
+		rawName, okName := cb["name"]
+		if !okID || !okName {
+			return bad
+		}
+		var toolID, toolName string
+		if err := json.Unmarshal(rawID, &toolID); err != nil || strings.TrimSpace(toolID) == "" {
+			return bad
+		}
+		if err := json.Unmarshal(rawName, &toolName); err != nil || strings.TrimSpace(toolName) == "" {
+			return bad
+		}
+		for _, b := range t.blocks {
+			if b.kind == "tool_use" && b.toolID == toolID {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned conflicting tool call identities"}
+			}
+		}
+		blk := &streamBlock{kind: "tool_use", toolID: toolID, toolName: toolName}
+		if rawInput, ok := cb["input"]; ok && !isNull(rawInput) {
+			compacted, rerr := compactObject(rawInput)
+			if rerr != nil {
+				return rerr
+			}
+			if len(compacted) > t.Limits.MaxArgsChars {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			blk.args.Write(compacted)
+			blk.argsLen = len(compacted)
+			t.totalArgs += len(compacted)
+			if t.totalArgs > t.Limits.MaxStreamArgsChars {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
 		}
 		t.toolCount++
 		if t.toolCount > t.Limits.MaxToolCalls {
@@ -366,34 +724,70 @@ func (t *SSETranslator) handleBlockStart(ev sseEvent, w io.Writer, flush func())
 		}
 		ord := len(t.toolOrdinal)
 		t.toolOrdinal[idx] = ord
-		t.blocks[idx] = &streamBlock{kind: "tool_use", toolID: body.ContentBlock.ID, toolName: body.ContentBlock.Name, index: ord}
+		blk.index = ord
+		t.seenIdx[idx] = true
+		t.blocks[idx] = blk
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", body.ContentBlock.Type)}
+			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", cbType)}
 	}
 	return t.ensureStarted(w, flush)
 }
 
 func (t *SSETranslator) handleBlockDelta(ev sseEvent, w io.Writer, flush func()) *RouterError {
-	var body struct {
-		Index *int `json:"index"`
-		Delta *struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			PartialJSON string `json:"partial_json"`
-		} `json:"delta"`
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := t.requireStarted(); rerr != nil {
+		return rerr
 	}
-	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body.Index == nil || body.Delta == nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var body map[string]json.RawMessage
+	if ev.data == "" {
+		return bad
 	}
-	blk, ok := t.blocks[*body.Index]
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true, "delta": true}, "content_block_delta"); rerr != nil {
+		return rerr
+	}
+	rawIdx, ok := body["index"]
 	if !ok {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		return bad
 	}
-	switch body.Delta.Type {
+	idx, rerr := streamIndex(rawIdx)
+	if rerr != nil {
+		return rerr
+	}
+	blk, ok := t.blocks[idx]
+	if !ok {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent a delta for an unknown block"}
+	}
+	rawDelta, ok := body["delta"]
+	if !ok || isNull(rawDelta) {
+		return bad
+	}
+	var deltaType struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(rawDelta, &deltaType); err != nil || deltaType.Type == "" {
+		return bad
+	}
+	switch deltaType.Type {
 	case "text_delta":
+		delta, rerr := strictObject(rawDelta, map[string]bool{"type": true, "text": true}, "content_block_delta.delta")
+		if rerr != nil {
+			return rerr
+		}
 		if blk.kind != "text" {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			return bad
+		}
+		rawText, ok := delta["text"]
+		if !ok || isNull(rawText) {
+			return bad
+		}
+		var text string
+		if err := json.Unmarshal(rawText, &text); err != nil {
+			return bad
 		}
 		if rerr := t.ensureStarted(w, flush); rerr != nil {
 			return rerr
@@ -401,13 +795,24 @@ func (t *SSETranslator) handleBlockDelta(ev sseEvent, w io.Writer, flush func())
 		payload := t.baseChunk()
 		choices := payload["choices"].([]any)
 		choice := choices[0].(map[string]any)
-		choice["delta"] = map[string]any{"content": body.Delta.Text}
+		choice["delta"] = map[string]any{"content": text}
 		return t.writeChunk(w, flush, payload)
 	case "input_json_delta":
-		if blk.kind != "tool_use" {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		delta, rerr := strictObject(rawDelta, map[string]bool{"type": true, "partial_json": true}, "content_block_delta.delta")
+		if rerr != nil {
+			return rerr
 		}
-		frag := body.Delta.PartialJSON
+		if blk.kind != "tool_use" {
+			return bad
+		}
+		rawFrag, ok := delta["partial_json"]
+		if !ok || isNull(rawFrag) {
+			return bad
+		}
+		var frag string
+		if err := json.Unmarshal(rawFrag, &frag); err != nil {
+			return bad
+		}
 		blk.argsLen += len(frag)
 		t.totalArgs += len(frag)
 		if blk.argsLen > t.Limits.MaxArgsChars || t.totalArgs > t.Limits.MaxStreamArgsChars {
@@ -418,8 +823,9 @@ func (t *SSETranslator) handleBlockDelta(ev sseEvent, w io.Writer, flush func())
 			return rerr
 		}
 		tc := map[string]any{"index": blk.index, "function": map[string]any{"arguments": frag}}
-		if blk.argsLen == len(frag) {
+		if !blk.emitted {
 			// First fragment carries identity once, per OpenAI convention.
+			blk.emitted = true
 			tc["id"] = blk.toolID
 			tc["type"] = "function"
 			tc["function"].(map[string]any)["name"] = blk.toolName
@@ -430,64 +836,147 @@ func (t *SSETranslator) handleBlockDelta(ev sseEvent, w io.Writer, flush func())
 		choice["delta"] = map[string]any{"tool_calls": []any{tc}}
 		return t.writeChunk(w, flush, payload)
 	default:
+		// Reasoning, signature and citation deltas have no Chat
+		// representation.
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream stream delta %q has no Chat representation", body.Delta.Type)}
+			Msg: fmt.Sprintf("Upstream stream delta %q has no Chat representation", deltaType.Type)}
 	}
 }
 
 func (t *SSETranslator) handleBlockStop(ev sseEvent, w io.Writer, flush func()) *RouterError {
-	var body struct {
-		Index *int `json:"index"`
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := t.requireStarted(); rerr != nil {
+		return rerr
 	}
-	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body.Index == nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var body map[string]json.RawMessage
+	if ev.data == "" {
+		return bad
 	}
-	blk, ok := t.blocks[*body.Index]
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true}, "content_block_stop"); rerr != nil {
+		return rerr
+	}
+	rawIdx, ok := body["index"]
 	if !ok {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		return bad
+	}
+	idx, rerr := streamIndex(rawIdx)
+	if rerr != nil {
+		return rerr
+	}
+	blk, ok := t.blocks[idx]
+	if !ok {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream stopped an unknown block"}
 	}
 	if blk.kind == "tool_use" {
 		// Validate the reconstructed call: an unfinished or invalid tool
 		// stream is a translation failure, never a fabricated completion.
-		var v any
 		raw := blk.args.String()
 		if raw == "" {
 			raw = "{}"
 		}
-		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		if _, rerr := compactObject(json.RawMessage(raw)); rerr != nil {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is not valid JSON"}
 		}
+		if !blk.emitted {
+			// An empty-arg tool (or one whose identity never rode a
+			// fragment) still emits its identity exactly once, now that
+			// the arguments are final.
+			if rerr := t.ensureStarted(w, flush); rerr != nil {
+				return rerr
+			}
+			tc := map[string]any{
+				"id": blk.toolID, "type": "function", "index": blk.index,
+				"function": map[string]any{"name": blk.toolName, "arguments": raw},
+			}
+			blk.emitted = true
+			payload := t.baseChunk()
+			choices := payload["choices"].([]any)
+			choice := choices[0].(map[string]any)
+			choice["delta"] = map[string]any{"tool_calls": []any{tc}}
+			if rerr := t.writeChunk(w, flush, payload); rerr != nil {
+				return rerr
+			}
+		}
 	}
-	delete(t.blocks, *body.Index)
+	delete(t.blocks, idx)
 	return t.ensureStarted(w, flush)
 }
 
 func (t *SSETranslator) handleMessageDelta(ev sseEvent) *RouterError {
-	var body struct {
-		Delta *struct {
-			StopReason *string `json:"stop_reason"`
-		} `json:"delta"`
-		Usage *struct {
-			OutputTokens *int `json:"output_tokens"`
-		} `json:"usage"`
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := t.requireStarted(); rerr != nil {
+		return rerr
 	}
-	if err := json.Unmarshal([]byte(ev.data), &body); err != nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if ev.data == "" {
+		return bad
 	}
-	if body.Delta != nil && body.Delta.StopReason != nil {
-		t.stopReason = *body.Delta.StopReason
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "delta": true, "usage": true}, "message_delta"); rerr != nil {
+		return rerr
+	}
+	rawDelta, ok := body["delta"]
+	if !ok || isNull(rawDelta) {
+		return bad
+	}
+	delta, rerr := strictObject(rawDelta, map[string]bool{"stop_reason": true, "stop_sequence": true}, "message_delta.delta")
+	if rerr != nil {
+		return rerr
+	}
+	if rawStop, ok := delta["stop_reason"]; ok && !isNull(rawStop) {
+		var stop string
+		if err := json.Unmarshal(rawStop, &stop); err != nil {
+			return bad
+		}
+		t.stopReason = stop
 		t.sawDelta = true
 	}
-	if body.Usage != nil && body.Usage.OutputTokens != nil {
-		t.outputTokens = *body.Usage.OutputTokens
+	if rawSS, ok := delta["stop_sequence"]; ok && !isNull(rawSS) {
+		var ss string
+		if err := json.Unmarshal(rawSS, &ss); err != nil {
+			return bad
+		}
 	}
+	rawUsage, ok := body["usage"]
+	if !ok || isNull(rawUsage) {
+		return bad
+	}
+	usage, rerr := strictObject(rawUsage, map[string]bool{"output_tokens": true}, "message_delta.usage")
+	if rerr != nil {
+		return rerr
+	}
+	rawOut, ok := usage["output_tokens"]
+	if !ok {
+		return bad
+	}
+	outTokens, rerr := responseInt(rawOut)
+	if rerr != nil {
+		return rerr
+	}
+	t.outputTokens = outTokens
+	t.outputSeen = true
 	return nil
 }
 
 func (t *SSETranslator) handleMessageStop(w io.Writer, flush func()) *RouterError {
-	if !t.sawDelta || t.stopReason == "" {
+	if rerr := t.requireStarted(); rerr != nil {
+		return rerr
+	}
+	// Terminal success requires the full accounting: a start with usage, a
+	// delta carrying the stop reason and usage, and no unfinished blocks.
+	if !t.sawDelta || t.stopReason == "" || !t.inputSeen || !t.outputSeen {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream ended without completion"}
+	}
+	if len(t.blocks) > 0 {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream ended with unfinished blocks"}
 	}
 	finish, rerr := chatFinishReason(t.stopReason)
 	if rerr != nil {
@@ -503,10 +992,14 @@ func (t *SSETranslator) handleMessageStop(w io.Writer, flush func()) *RouterErro
 	choice["delta"] = map[string]any{}
 	choice["finish_reason"] = finish
 	if t.IncludeUsage {
+		total := t.inputTokens + t.outputTokens
+		if total < t.inputTokens || total < t.outputTokens {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
 		payload["usage"] = map[string]any{
 			"prompt_tokens":     t.inputTokens,
 			"completion_tokens": t.outputTokens,
-			"total_tokens":      t.inputTokens + t.outputTokens,
+			"total_tokens":      total,
 		}
 	}
 	if rerr := t.writeChunk(w, flush, payload); rerr != nil {

@@ -4,15 +4,31 @@
 // [[models]]. Any other table, or any unknown key inside a supported table,
 // is a startup error with a migration hint — settings are never silently
 // ignored. See SUPPORTED.md (go/README.md) for the documented subset.
+//
+// Parsing uses github.com/pelletier/go-toml/v2 (TOML v1.1) instead of a
+// hand-written parser, so duplicate keys, multiline strings/arrays, dotted
+// and quoted table names follow the TOML specification. Validation then
+// applies an explicit strict schema over the decoded document: TOML-level
+// types are preserved (integers stay integers, floats stay floats), and
+// ${ENV_VAR} expansion runs after parsing on string values only, so quotes
+// and newlines in values cannot alter the document syntax.
+//
+// Error messages never carry credential-bearing values or source lines, only
+// key paths, variable names and expected shapes.
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Dialects spoken by upstreams and ingress endpoints.
@@ -44,11 +60,20 @@ const (
 	DefaultDeadline          = 600.0
 )
 
+// maxTimeoutSeconds mirrors Python's threading.TIMEOUT_MAX bound applied to
+// every duration/number setting: finite, positive and representable in a Go
+// time.Duration (9223372036s * 1e9ns fits in an int64).
+const maxTimeoutSeconds = 9223372036.0
+
+// maxMetadataBytes bounds one retained [[models]] metadata table once
+// rendered as canonical JSON.
+const maxMetadataBytes = 64 * 1024
+
 // Server holds the [server] table.
 type Server struct {
 	Host                string
 	Port                int
-	AuthMode            string // "none" | "required"
+	AuthMode            string // "none" | "required" (omitted is inferred: keys -> required)
 	APIKeys             []string
 	AllowDynamicRoutes  bool
 	MaxBodyBytes        int64
@@ -57,7 +82,7 @@ type Server struct {
 	HeaderReadTimeout   float64
 	BodyReadTimeout     float64
 	WriteTimeout        float64
-	BearerSessionCompat bool
+	BearerSessionCompat bool // always false: enabled bearer_session_compat is rejected
 }
 
 // Retry holds the [retry] table.
@@ -81,10 +106,10 @@ type Provider struct {
 	Lossy         bool // compatibility = "lossy" (or legacy drop_params = true)
 	AuthHeader    string
 	CountTokens   *bool
-	SessionHeader string
-	// Session affinity beyond header passthrough is not implemented in
-	// milestones 1-2; the fields are accepted so configs load, but any
-	// non-empty session wiring is rejected at validation with guidance.
+	SessionHeader string // always "": session affinity is milestone 4 (rejected)
+	// Session affinity routing is not implemented in milestones 1-2; the
+	// fields are retained for API compatibility but any non-empty session
+	// wiring is rejected at validation with guidance.
 	SessionSourceHeaders  []string
 	SessionPromptCacheKey bool
 	SessionMissing        string
@@ -97,6 +122,10 @@ type Model struct {
 	Provider string
 	Upstream string // upstream model id ("model" key in TOML)
 	Aliases  []string
+	// Metadata is the retained [[models]] metadata table as canonical JSON
+	// (nil when the table is absent or empty). It is kept so a future
+	// listing endpoint can serve it; it is never logged or echoed in errors.
+	Metadata json.RawMessage
 }
 
 // Config is the validated router configuration.
@@ -133,412 +162,325 @@ func (p *Provider) EffectiveKey() string {
 // IsLossy reports whether the provider opts into diagnosed approximation.
 func (p *Provider) IsLossy() bool { return p.Lossy }
 
-// tomlValue is a parsed TOML value in the supported subset.
-type tomlValue struct {
-	kind string // "string","int","float","bool","array","table"
-	str  string
-	num  float64
-	b    bool
-	arr  []tomlValue
-	tab  map[string]tomlValue
-}
-
-// table accumulates keys for one TOML table path.
-type table struct {
-	keys map[string]tomlValue
-}
-
-// parsed is the raw parse result: tables in encounter order.
-type parsed struct {
-	order  []string
-	tables map[string]*table
-	models []map[string]tomlValue // [[models]] entries in order
-}
-
-// Load reads, parses and validates path. Env ${VAR} expansion applies to the
-// raw file text before parsing; missing/empty variables are errors.
+// Load reads, parses and validates path.
+//
+// Order of operations (mirroring the Python baseline): default credential
+// files are loaded first (existing environment wins), the file is parsed as
+// TOML, then ${ENV_VAR} expansion applies to parsed string values, then the
+// strict schema validates. Missing/empty variables are startup errors naming
+// the variable, never its value.
 func Load(path string) (*Config, error) {
+	loadDefaultCredentials()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	expanded, err := expandEnv(string(raw))
-	if err != nil {
+	var doc map[string]any
+	if err := toml.Unmarshal(raw, &doc); err != nil {
+		// go-toml errors name keys/positions, never values.
+		return nil, fmt.Errorf("config: invalid TOML: %v", err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	if err := expandEnvValues(doc, "config"); err != nil {
 		return nil, err
 	}
-	p, err := parseTOML(expanded)
-	if err != nil {
-		return nil, err
-	}
-	return buildConfig(p)
+	return buildConfig(doc)
 }
 
-func expandEnv(s string) (string, error) {
-	var out strings.Builder
-	for _, line := range strings.Split(s, "\n") {
-		// Expand only code: a ${...} inside a # comment is documentation.
-		code, comment := splitCommentLine(line)
-		expanded, err := expandLine(code)
-		if err != nil {
-			return "", err
-		}
-		out.WriteString(expanded + comment + "\n")
-	}
-	return out.String(), nil
-}
+var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
-// splitCommentLine separates trailing # comments, respecting quotes.
-func splitCommentLine(line string) (code, comment string) {
-	inStr := byte(0)
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if inStr != 0 {
-			if c == '\\' && inStr == '"' {
-				i++
-				continue
-			}
-			if c == inStr {
-				inStr = 0
-			}
-			continue
-		}
-		if c == '"' || c == '\'' {
-			inStr = c
-			continue
-		}
-		if c == '#' {
-			return line[:i], line[i:]
-		}
-	}
-	return line, ""
-}
-
-func expandLine(s string) (string, error) {
-	var out strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] == '$' && i+1 < len(s) && s[i+1] == '{' {
-			end := strings.IndexByte(s[i+2:], '}')
-			if end < 0 {
-				return "", fmt.Errorf("config: unterminated ${...} expansion")
-			}
-			name := s[i+2 : i+2+end]
-			val, ok := os.LookupEnv(name)
-			if !ok || strings.TrimSpace(val) == "" {
-				return "", fmt.Errorf("config: environment variable %s is missing or empty", name)
-			}
-			out.WriteString(val)
-			i += 2 + end + 1
-			continue
-		}
-		out.WriteByte(s[i])
-		i++
-	}
-	return out.String(), nil
-}
-
-func parseTOML(s string) (*parsed, error) {
-	p := &parsed{tables: map[string]*table{}}
-	cur := ""
-	isModels := false
-	var curModel map[string]tomlValue
-	flushModel := func() {
-		if isModels && curModel != nil {
-			p.models = append(p.models, curModel)
-			curModel = nil
-		}
-	}
-	for ln, line := range strings.Split(s, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "[[") {
-			if !strings.HasSuffix(line, "]]") {
-				return nil, fmt.Errorf("config line %d: bad table header", ln+1)
-			}
-			name := strings.TrimSpace(line[2 : len(line)-2])
-			if name != "models" {
-				return nil, fmt.Errorf("config line %d: unsupported array table [[%s]] "+
-					"(only [[models]] is supported in this build)", ln+1, name)
-			}
-			flushModel()
-			isModels = true
-			cur = ""
-			curModel = map[string]tomlValue{}
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			if !strings.HasSuffix(line, "]") {
-				return nil, fmt.Errorf("config line %d: bad table header", ln+1)
-			}
-			flushModel()
-			isModels = false
-			cur = strings.TrimSpace(line[1 : len(line)-1])
-			top := strings.SplitN(cur, ".", 2)[0]
-			switch top {
-			case "server", "retry", "providers":
+// expandEnvValues applies ${ENV_VAR} substitution to every string value in
+// the parsed document (keys are never expanded). A bare `$` that is not part
+// of `${...}` is left alone. Missing or whitespace-only variables are startup
+// errors naming the variable; any leftover `${` after valid substitutions is
+// an invalid-substitution error. Values already containing `${` sequences
+// (for example from an env value) pass through: only document syntax left
+// over from expansion is rejected.
+func expandEnvValues(v any, where string) error {
+	switch node := v.(type) {
+	case map[string]any:
+		for key, item := range node {
+			switch s := item.(type) {
+			case string:
+				expanded, err := expandString(s, where+"."+key)
+				if err != nil {
+					return err
+				}
+				node[key] = expanded
 			default:
-				return nil, fmt.Errorf("config line %d: unsupported table [%s] "+
-					"(supported: [server], [retry], [providers.<name>], [[models]]; "+
-					"discovery/catalog/search are not implemented in this build)", ln+1, cur)
+				if err := expandEnvValues(item, where+"."+key); err != nil {
+					return err
+				}
 			}
-			if _, ok := p.tables[cur]; !ok {
-				p.order = append(p.order, cur)
-				p.tables[cur] = &table{keys: map[string]tomlValue{}}
-			}
-			continue
 		}
-		key, val, err := parseKV(line)
-		if err != nil {
-			return nil, fmt.Errorf("config line %d: %w", ln+1, err)
-		}
-		if isModels {
-			if curModel == nil {
-				return nil, fmt.Errorf("config line %d: key outside any table", ln+1)
-			}
-			curModel[key] = val
-			continue
-		}
-		if cur == "" {
-			return nil, fmt.Errorf("config line %d: key outside any table", ln+1)
-		}
-		p.tables[cur].keys[key] = val
-	}
-	flushModel()
-	return p, nil
-}
-
-func parseKV(line string) (string, tomlValue, error) {
-	idx := strings.IndexByte(line, '=')
-	if idx < 0 {
-		return "", tomlValue{}, fmt.Errorf("expected key = value, got %q", line)
-	}
-	key := strings.TrimSpace(line[:idx])
-	rest := strings.TrimSpace(line[idx+1:])
-	// strip trailing comment outside strings
-	rest = stripComment(rest)
-	v, err := parseValue(rest)
-	if err != nil {
-		return "", tomlValue{}, err
-	}
-	if key == "" {
-		return "", tomlValue{}, fmt.Errorf("empty key in %q", line)
-	}
-	return key, v, nil
-}
-
-func stripComment(s string) string {
-	inStr := byte(0)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inStr != 0 {
-			if c == '\\' && inStr == '"' {
-				i++
+	case []any:
+		for i, item := range node {
+			if s, ok := item.(string); ok {
+				expanded, err := expandString(s, where)
+				if err != nil {
+					return err
+				}
+				node[i] = expanded
 				continue
 			}
-			if c == inStr {
-				inStr = 0
+			if err := expandEnvValues(item, where); err != nil {
+				return err
 			}
-			continue
 		}
-		if c == '"' || c == '\'' {
-			inStr = c
-			continue
+	}
+	return nil
+}
+
+func expandString(s, where string) (string, error) {
+	if !strings.Contains(s, "${") {
+		return s, nil
+	}
+	if strings.Contains(envPattern.ReplaceAllString(s, ""), "${") {
+		return "", fmt.Errorf("%s: invalid environment substitution; use ${ENV_VAR}", where)
+	}
+	var missing string
+	out := envPattern.ReplaceAllStringFunc(s, func(match string) string {
+		name := match[2 : len(match)-1]
+		val, ok := os.LookupEnv(name)
+		if !ok || strings.TrimSpace(val) == "" {
+			missing = name
+			return match
 		}
-		if c == '#' {
-			return strings.TrimSpace(s[:i])
+		return val
+	})
+	if missing != "" {
+		return "", fmt.Errorf("%s: environment variable %q is missing or empty", where, missing)
+	}
+	return out, nil
+}
+
+// --- credential files ---
+
+var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// cutInlineComment strips a trailing ` # comment` (any whitespace before
+// `#`), mirroring the baseline. A `#` without preceding whitespace is kept.
+func cutInlineComment(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '#' && i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimRight(s[:i], " \t")
 		}
 	}
 	return s
 }
 
-func parseValue(s string) (tomlValue, error) {
-	if s == "" {
-		return tomlValue{}, fmt.Errorf("empty value")
+// defaultEnvFiles mirrors the Python baseline: ~/.config/ai/credentials.env
+// (or $XDG_CONFIG_HOME/ai/credentials.env) is loaded automatically; existing
+// environment variables win.
+func defaultEnvFiles() []string {
+	var out []string
+	seen := map[string]bool{}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		p := filepath.Join(xdg, "ai", "credentials.env")
+		seen[p] = true
+		out = append(out, p)
 	}
-	switch {
-	case strings.HasPrefix(s, "\""):
-		str, err := parseBasicString(s)
-		return tomlValue{kind: "string", str: str}, err
-	case strings.HasPrefix(s, "'"):
-		if len(s) < 2 || !strings.HasSuffix(s, "'") {
-			return tomlValue{}, fmt.Errorf("unterminated literal string %q", s)
+	home, err := os.UserHomeDir()
+	if err == nil {
+		p := filepath.Join(home, ".config", "ai", "credentials.env")
+		if !seen[p] {
+			out = append(out, p)
 		}
-		return tomlValue{kind: "string", str: s[1 : len(s)-1]}, nil
-	case strings.HasPrefix(s, "["):
-		return parseArray(s)
-	case strings.HasPrefix(s, "{"):
-		return parseInlineTable(s)
-	case s == "true":
-		return tomlValue{kind: "bool", b: true}, nil
-	case s == "false":
-		return tomlValue{kind: "bool", b: false}, nil
-	default:
-		n, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return tomlValue{}, fmt.Errorf("unsupported value %q", s)
-		}
-		if strings.ContainsAny(s, ".eE") {
-			return tomlValue{kind: "float", num: n}, nil
-		}
-		return tomlValue{kind: "int", num: n}, nil
 	}
+	return out
 }
 
-func parseBasicString(s string) (string, error) {
-	var out strings.Builder
-	i := 1
-	for ; i < len(s); i++ {
-		c := s[i]
-		if c == '\\' {
-			i++
-			if i >= len(s) {
-				return "", fmt.Errorf("bad escape in %q", s)
-			}
-			switch s[i] {
-			case 'n':
-				out.WriteByte('\n')
-			case 't':
-				out.WriteByte('\t')
-			case 'r':
-				out.WriteByte('\r')
-			case '"':
-				out.WriteByte('"')
-			case '\\':
-				out.WriteByte('\\')
-			case 'u', 'U':
-				n := 4
-				if s[i] == 'U' {
-					n = 8
-				}
-				if i+n >= len(s) {
-					return "", fmt.Errorf("bad unicode escape in %q", s)
-				}
-				cp, err := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
-				if err != nil {
-					return "", fmt.Errorf("bad unicode escape in %q", s)
-				}
-				out.WriteRune(rune(cp))
-				i += n
-			default:
-				return "", fmt.Errorf("unsupported escape in %q", s)
-			}
+func loadDefaultCredentials() {
+	for _, path := range defaultEnvFiles() {
+		data, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
-		if c == '"' {
-			rest := strings.TrimSpace(s[i+1:])
-			if rest != "" {
-				return "", fmt.Errorf("trailing data after string in %q", s)
-			}
-			return out.String(), nil
-		}
-		out.WriteByte(c)
-	}
-	return "", fmt.Errorf("unterminated string %q", s)
-}
-
-func splitTop(s string, open, close byte, sep byte) ([]string, error) {
-	var parts []string
-	depth := 0
-	inStr := byte(0)
-	start := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inStr != 0 {
-			if c == '\\' && inStr == '"' {
-				i++
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			if c == inStr {
-				inStr = 0
+			// Optional leading `export`, exactly like the baseline.
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+			key, raw, found := strings.Cut(line, "=")
+			key = strings.TrimSpace(key)
+			if !found || !envKeyPattern.MatchString(key) {
+				continue // malformed lines are skipped, like the baseline
 			}
-			continue
-		}
-		switch {
-		case c == '"' || c == '\'':
-			inStr = c
-		case c == open || c == '[' && open != '{':
-			// arrays and tables may nest inside each other
-			depth++
-		case c == close || (open == '[' && c == ']'):
-			depth--
-			if depth < 0 {
-				return nil, fmt.Errorf("unbalanced brackets in %q", s)
+			value := strings.TrimSpace(raw)
+			if len(value) >= 2 && value[0] == value[len(value)-1] &&
+				(value[0] == '\'' || value[0] == '"') {
+				value = value[1 : len(value)-1]
+			} else {
+				value = cutInlineComment(value)
 			}
-		case c == sep && depth == 0:
-			parts = append(parts, s[start:i])
-			start = i + 1
+			if _, exists := os.LookupEnv(key); !exists {
+				_ = os.Setenv(key, value)
+			}
 		}
 	}
-	parts = append(parts, s[start:])
-	return parts, nil
 }
 
-func parseArray(s string) (tomlValue, error) {
-	if !strings.HasSuffix(strings.TrimSpace(s), "]") {
-		return tomlValue{}, fmt.Errorf("unterminated array %q", s)
-	}
-	inner := strings.TrimSpace(s[1 : len(s)-1])
-	if inner == "" {
-		return tomlValue{kind: "array", arr: nil}, nil
-	}
-	parts, err := splitTop(inner, '[', ']', ',')
-	if err != nil {
-		return tomlValue{}, err
-	}
-	var arr []tomlValue
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		v, err := parseValue(part)
-		if err != nil {
-			return tomlValue{}, err
-		}
-		arr = append(arr, v)
-	}
-	return tomlValue{kind: "array", arr: arr}, nil
+// --- strict decoding helpers over the TOML-decoded document ---
+//
+// go-toml decodes integers as int64, floats as float64, booleans as bool,
+// strings as string, arrays as []any and tables as map[string]any. The
+// helpers below keep those types strict: a float never satisfies an integer
+// field and a bool never satisfies a numeric field.
+
+func asString(v any) (string, bool) {
+	s, ok := v.(string)
+	return s, ok
 }
 
-func parseInlineTable(s string) (tomlValue, error) {
-	if !strings.HasSuffix(strings.TrimSpace(s), "}") {
-		return tomlValue{}, fmt.Errorf("unterminated inline table %q", s)
-	}
-	inner := strings.TrimSpace(s[1 : len(s)-1])
-	tab := map[string]tomlValue{}
-	if strings.TrimSpace(inner) == "" {
-		return tomlValue{kind: "table", tab: tab}, nil
-	}
-	parts, err := splitTop(inner, '{', '}', ',')
-	if err != nil {
-		return tomlValue{}, err
-	}
-	for _, part := range parts {
-		k, v, err := parseKV(part)
-		if err != nil {
-			return tomlValue{}, err
-		}
-		k = strings.Trim(k, "\"'")
-		tab[k] = v
-	}
-	return tomlValue{kind: "table", tab: tab}, nil
+func asBool(v any) (bool, bool) {
+	b, ok := v.(bool)
+	return b, ok
 }
 
-// --- validation ---
+func asInt(v any) (int64, bool) {
+	n, ok := v.(int64)
+	return n, ok
+}
 
-func buildConfig(p *parsed) (*Config, error) {
+func asNum(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
+}
+
+func asTable(v any) (map[string]any, bool) {
+	m, ok := v.(map[string]any)
+	return m, ok
+}
+
+func asArray(v any) ([]any, bool) {
+	a, ok := v.([]any)
+	return a, ok
+}
+
+// finitePositive mirrors Python's _config_number: finite, > 0 and
+// <= threading.TIMEOUT_MAX (9223372036.0), representable in time.Duration.
+func finitePositive(v any, where, field string) (float64, error) {
+	n, ok := asNum(v)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, fmt.Errorf("%s: '%s' must be a finite number", where, field)
+	}
+	if n <= 0 || n > maxTimeoutSeconds {
+		return 0, fmt.Errorf("%s: '%s' must be a positive number <= %v", where, field, maxTimeoutSeconds)
+	}
+	return n, nil
+}
+
+func positiveInt(v any, where, field string) (int64, error) {
+	n, ok := asInt(v)
+	if !ok || n <= 0 {
+		return 0, fmt.Errorf("%s: '%s' must be a positive integer", where, field)
+	}
+	return n, nil
+}
+
+// rejectUnknown fails on keys outside the supported schema. tableName is a
+// static path (never a value), so messages stay value-free.
+func rejectUnknown(table map[string]any, allowed map[string]bool, where, hint string) error {
+	keys := make([]string, 0, len(table))
+	for k := range table {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !allowed[k] {
+			if sub, ok := table[k].(map[string]any); ok && len(sub) > 0 {
+				_ = sub
+				return fmt.Errorf("%s.%s: nested tables are not supported in this build%s", where, k, hint)
+			}
+			return fmt.Errorf("%s.%s: unsupported setting in this build%s", where, k, hint)
+		}
+	}
+	return nil
+}
+
+var httpToken = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+
+// checkHeaders enforces HTTP token names and printable-ASCII values, plus
+// the Python baseline's ban on static session headers.
+func checkHeaders(v any, where string, sessionHeader string) (map[string]string, error) {
+	tab, ok := asTable(v)
+	if !ok {
+		return nil, fmt.Errorf("%s: 'headers' must be a table", where)
+	}
+	out := map[string]string{}
+	names := make([]string, 0, len(tab))
+	for k := range tab {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		s, ok := asString(tab[k])
+		if !ok || !httpToken.MatchString(k) || !printableASCII(s) {
+			return nil, fmt.Errorf("%s: 'headers' must contain HTTP header names and string values", where)
+		}
+		if isReservedSessionHeader(k, sessionHeader) {
+			return nil, fmt.Errorf("%s: static session headers are forbidden; supply a conversation identity on each request", where)
+		}
+		out[k] = s
+	}
+	return out, nil
+}
+
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+// nativeSessionHeaders mirrors Python's _NATIVE_SESSION_HEADERS plus the
+// router-owned session token: static configured headers may never carry
+// conversation identity.
+func isReservedSessionHeader(name, sessionHeader string) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "x-claude-code-session-id", "session-id", "session_id", "thread-id",
+		"conversation_id", "x-session-id", "x-mavis-session-id", "x-opencode-session":
+		return true
+	}
+	return sessionHeader != "" && lower == strings.ToLower(sessionHeader)
+}
+
+// --- top-level build ---
+
+func buildConfig(doc map[string]any) (*Config, error) {
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true}
+	for k := range doc {
+		if !topKeys[k] {
+			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
+		}
+	}
 	cfg := &Config{Providers: map[string]*Provider{}}
 	// server
 	srv := Server{
-		Host: DefaultHost, Port: DefaultPort, AuthMode: "required",
+		Host: DefaultHost, Port: DefaultPort, AuthMode: "",
 		AllowDynamicRoutes: true, MaxBodyBytes: DefaultMaxBodyBytes,
 		MaxConnections: DefaultMaxConnections, MaxGenerations: DefaultMaxGenerations,
 		HeaderReadTimeout: DefaultHeaderReadTimeout, BodyReadTimeout: DefaultBodyReadTimeout,
 		WriteTimeout: DefaultWriteTimeout,
 	}
-	if t, ok := p.tables["server"]; ok {
-		if err := fillServer(&srv, t); err != nil {
+	if raw, ok := doc["server"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("server: must be a table")
+		}
+		if err := fillServer(&srv, tab); err != nil {
 			return nil, err
 		}
 	}
@@ -547,83 +489,93 @@ func buildConfig(p *parsed) (*Config, error) {
 	r := Retry{MaxAttempts: DefaultMaxAttempts, Statuses: []int{429, 503},
 		ConnectErrors: true, BackoffBase: DefaultBackoffBase,
 		BackoffMax: DefaultBackoffMax, Deadline: DefaultDeadline}
-	if t, ok := p.tables["retry"]; ok {
-		if err := fillRetry(&r, t); err != nil {
+	if raw, ok := doc["retry"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("retry: must be a table")
+		}
+		if err := fillRetry(&r, tab); err != nil {
 			return nil, err
 		}
 	}
 	cfg.Retry = r
 	// providers
-	names := []string{}
-	for name := range p.tables {
-		if strings.HasPrefix(name, "providers.") {
-			names = append(names, strings.TrimPrefix(name, "providers."))
+	if raw, ok := doc["providers"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("providers: must be a table")
 		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if strings.Contains(name, ".") {
-			return nil, fmt.Errorf("providers.%s: nested provider tables are not supported", name)
+		names := make([]string, 0, len(tab))
+		for name := range tab {
+			names = append(names, name)
 		}
-		prov, err := fillProvider(name, p.tables["providers."+name])
-		if err != nil {
-			return nil, err
+		sort.Strings(names)
+		for _, name := range names {
+			if name == "" || name != strings.TrimSpace(name) || strings.Contains(name, "/") {
+				return nil, fmt.Errorf("providers: names must be non-empty without whitespace padding or '/'")
+			}
+			sub, ok := asTable(tab[name])
+			if !ok {
+				return nil, fmt.Errorf("providers.%s: must be a table", name)
+			}
+			prov, err := fillProvider(name, sub)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Providers[name] = prov
 		}
-		cfg.Providers[name] = prov
 	}
 	// models
-	for i, m := range p.models {
-		model, err := fillModel(i, m)
-		if err != nil {
-			return nil, err
+	if raw, ok := doc["models"]; ok {
+		arr, ok := asArray(raw)
+		if !ok {
+			return nil, fmt.Errorf("models: must be an array")
 		}
-		if _, ok := cfg.Providers[model.Provider]; !ok {
-			return nil, fmt.Errorf("[[models]] entry %d (%q): unknown provider %q",
-				i, model.Name, model.Provider)
+		for i, item := range arr {
+			tab, ok := asTable(item)
+			if !ok {
+				return nil, fmt.Errorf("models[%d]: must be a table", i)
+			}
+			model, err := fillModel(i, tab, cfg.Providers)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Models = append(cfg.Models, *model)
 		}
-		cfg.Models = append(cfg.Models, *model)
 	}
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
 		if _, dup := cfg.modelIndex[m.Name]; dup {
-			return nil, fmt.Errorf("duplicate model name or alias %q", m.Name)
+			return nil, fmt.Errorf("models: duplicate model name or alias %q", m.Name)
 		}
 		cfg.modelIndex[m.Name] = m
 		for _, a := range m.Aliases {
 			if _, dup := cfg.modelIndex[a]; dup {
-				return nil, fmt.Errorf("duplicate model name or alias %q", a)
+				return nil, fmt.Errorf("models: duplicate model name or alias %q", a)
 			}
 			cfg.modelIndex[a] = m
 		}
 	}
-	if err := validateServer(&cfg.Server); err != nil {
-		return nil, err
-	}
-	if err := validateRetry(&cfg.Retry); err != nil {
-		return nil, err
-	}
 	return cfg, nil
 }
 
-func cstr(v tomlValue) (string, bool) {
-	if v.kind == "string" {
-		return v.str, true
+func migrationHint(table string) string {
+	switch table {
+	case "catalog":
+		return "discovery catalogs are a later milestone; remove [catalog]"
+	case "llama_cpp":
+		return "automatic llama.cpp discovery is a later milestone; remove [llama_cpp]"
+	case "discovery_cache":
+		return "discovery persistence is a later milestone; remove [discovery_cache]"
+	case "capabilities":
+		return "capability overrides are a later milestone; remove [capabilities]"
+	default:
+		return "supported: [server], [retry], [providers.<name>], [[models]]"
 	}
-	return "", false
 }
-func cnum(v tomlValue) (float64, bool) {
-	if v.kind == "int" || v.kind == "float" {
-		return v.num, true
-	}
-	return 0, false
-}
-func cbool(v tomlValue) (bool, bool) {
-	if v.kind == "bool" {
-		return v.b, true
-	}
-	return false, false
-}
+
+// --- [server] ---
 
 var serverKeys = map[string]bool{
 	"host": true, "port": true, "auth_mode": true, "api_keys": true,
@@ -632,233 +584,213 @@ var serverKeys = map[string]bool{
 	"allow_dynamic_routes": true, "bearer_session_compat": true,
 }
 
-func fillServer(srv *Server, t *table) error {
-	for k := range t.keys {
-		if !serverKeys[k] {
-			return fmt.Errorf("server.%s: unsupported setting in this build", k)
-		}
+func fillServer(srv *Server, t map[string]any) error {
+	if err := rejectUnknown(t, serverKeys, "server",
+		" (supported: host, port, auth_mode, api_keys, allow_dynamic_routes, "+
+			"max_body_bytes, max_connections, max_generations, header/body/write timeouts, "+
+			"bearer_session_compat)"); err != nil {
+		return err
 	}
-	if v, ok := t.keys["host"]; ok {
-		s, ok := cstr(v)
-		if !ok {
-			return fmt.Errorf("server.host must be a string")
+	if v, ok := t["host"]; ok {
+		s, ok := asString(v)
+		if !ok || strings.TrimSpace(s) == "" {
+			return fmt.Errorf("server: 'host' must be a non-empty string")
 		}
-		srv.Host = s
+		srv.Host = strings.TrimSpace(s)
 	}
-	if v, ok := t.keys["port"]; ok {
-		n, ok := cnum(v)
-		if !ok || n != float64(int(n)) {
-			return fmt.Errorf("server.port must be an integer")
+	if v, ok := t["port"]; ok {
+		n, ok := asInt(v)
+		if !ok || n < 1 || n > 65535 {
+			return fmt.Errorf("server.port must be an integer between 1 and 65535")
 		}
 		srv.Port = int(n)
 	}
-	if v, ok := t.keys["auth_mode"]; ok {
-		s, ok := cstr(v)
+	if v, ok := t["auth_mode"]; ok {
+		s, ok := asString(v)
 		if !ok || (s != "none" && s != "required") {
-			return fmt.Errorf("server.auth_mode must be \"none\" or \"required\"")
+			return fmt.Errorf("server.auth_mode must be 'none' or 'required'")
 		}
 		srv.AuthMode = s
 	}
-	if v, ok := t.keys["api_keys"]; ok {
-		if v.kind != "array" {
-			return fmt.Errorf("server.api_keys must be an array of strings")
+	var configured []string
+	if v, ok := t["api_keys"]; ok {
+		arr, ok := asArray(v)
+		if !ok {
+			return fmt.Errorf("server.api_keys: must be an array of non-empty strings")
 		}
-		for _, e := range v.arr {
-			s, ok := cstr(e)
-			if !ok {
-				return fmt.Errorf("server.api_keys must be an array of strings")
+		for _, e := range arr {
+			s, ok := asString(e)
+			if !ok || strings.TrimSpace(s) == "" {
+				return fmt.Errorf("server.api_keys: must be an array of non-empty strings")
 			}
-			srv.APIKeys = append(srv.APIKeys, strings.TrimSpace(s))
+			configured = append(configured, strings.TrimSpace(s))
 		}
 	}
-	// MODEL_ROUTER_API_KEY(S) env fallback mirrors Python behavior.
-	if env := strings.TrimSpace(os.Getenv("MODEL_ROUTER_API_KEY")); env != "" {
-		srv.APIKeys = append(srv.APIKeys, env)
+	// Explicit auth_mode = "none" forbids ambient client keys; otherwise the
+	// MODEL_ROUTER_API_KEY(S) environment fallback mirrors Python behavior.
+	if srv.AuthMode == "none" && len(configured) > 0 {
+		return fmt.Errorf("server.auth_mode='none' conflicts with server.api_keys")
 	}
-	if env := strings.TrimSpace(os.Getenv("MODEL_ROUTER_API_KEYS")); env != "" {
-		for _, part := range strings.Split(env, ",") {
-			if strings.TrimSpace(part) != "" {
-				srv.APIKeys = append(srv.APIKeys, strings.TrimSpace(part))
+	keys := append([]string{}, configured...)
+	if srv.AuthMode != "none" {
+		if env := os.Getenv("MODEL_ROUTER_API_KEYS"); env != "" {
+			for _, part := range strings.Split(env, ",") {
+				if strings.TrimSpace(part) != "" {
+					keys = append(keys, strings.TrimSpace(part))
+				}
 			}
 		}
-	}
-	setInt := func(key string, dst *int64) error {
-		if v, ok := t.keys[key]; ok {
-			n, ok := cnum(v)
-			if !ok || n != float64(int64(n)) {
-				return fmt.Errorf("server.%s must be an integer", key)
-			}
-			*dst = int64(n)
+		if env := strings.TrimSpace(os.Getenv("MODEL_ROUTER_API_KEY")); env != "" {
+			keys = append(keys, env)
 		}
-		return nil
 	}
-	var body, conns, gens int64
-	if err := setInt("max_body_bytes", &body); err != nil {
-		return err
-	}
-	if body != 0 {
-		srv.MaxBodyBytes = body
-	}
-	if err := setInt("max_connections", &conns); err != nil {
-		return err
-	}
-	if conns != 0 {
-		srv.MaxConnections = int(conns)
-	}
-	if err := setInt("max_generations", &gens); err != nil {
-		return err
-	}
-	if gens != 0 {
-		srv.MaxGenerations = int(gens)
-	}
-	setFloat := func(key string, dst *float64) error {
-		if v, ok := t.keys[key]; ok {
-			n, ok := cnum(v)
-			if !ok {
-				return fmt.Errorf("server.%s must be a number", key)
-			}
-			*dst = n
+	// Order-preserving dedup.
+	seen := map[string]bool{}
+	deduped := keys[:0]
+	for _, k := range keys {
+		if !seen[k] {
+			seen[k] = true
+			deduped = append(deduped, k)
 		}
-		return nil
+	}
+	srv.APIKeys = deduped
+	if srv.AuthMode == "" {
+		// Python inference: an unset auth_mode allows keys when configured
+		// and stays open otherwise.
+		if len(srv.APIKeys) > 0 {
+			srv.AuthMode = "required"
+		} else {
+			srv.AuthMode = "none"
+		}
+	} else if srv.AuthMode == "required" && len(srv.APIKeys) == 0 {
+		return fmt.Errorf("server.auth_mode='required' requires at least one non-empty API key")
+	}
+	if v, ok := t["max_body_bytes"]; ok {
+		n, err := positiveInt(v, "server", "max_body_bytes")
+		if err != nil {
+			return err
+		}
+		srv.MaxBodyBytes = n
+	}
+	if v, ok := t["max_connections"]; ok {
+		n, err := positiveInt(v, "server", "max_connections")
+		if err != nil {
+			return err
+		}
+		srv.MaxConnections = int(n)
+	}
+	if v, ok := t["max_generations"]; ok {
+		n, err := positiveInt(v, "server", "max_generations")
+		if err != nil {
+			return err
+		}
+		srv.MaxGenerations = int(n)
+	}
+	if srv.MaxGenerations > srv.MaxConnections {
+		return fmt.Errorf("server.max_generations must not exceed max_connections")
 	}
 	for _, f := range []struct {
 		k string
 		d *float64
 	}{{"header_read_timeout", &srv.HeaderReadTimeout}, {"body_read_timeout", &srv.BodyReadTimeout}, {"write_timeout", &srv.WriteTimeout}} {
-		if err := setFloat(f.k, f.d); err != nil {
-			return err
+		if v, ok := t[f.k]; ok {
+			n, err := finitePositive(v, "server", f.k)
+			if err != nil {
+				return err
+			}
+			*f.d = n
 		}
 	}
-	if v, ok := t.keys["allow_dynamic_routes"]; ok {
-		b, ok := cbool(v)
+	if v, ok := t["allow_dynamic_routes"]; ok {
+		b, ok := asBool(v)
 		if !ok {
 			return fmt.Errorf("server.allow_dynamic_routes must be boolean")
 		}
 		srv.AllowDynamicRoutes = b
 	}
-	if v, ok := t.keys["bearer_session_compat"]; ok {
-		b, ok := cbool(v)
+	if v, ok := t["bearer_session_compat"]; ok {
+		b, ok := asBool(v)
 		if !ok {
 			return fmt.Errorf("server.bearer_session_compat must be boolean")
 		}
-		srv.BearerSessionCompat = b
+		if b {
+			return fmt.Errorf("server.bearer_session_compat=true is not implemented in this build " +
+				"(harness session helpers are a later milestone); remove it or set false. " +
+				"Unauthenticated access is already available via auth_mode = \"none\"")
+		}
+		srv.BearerSessionCompat = false
 	}
 	return nil
 }
 
-func validateServer(s *Server) error {
-	if s.AuthMode == "none" && len(s.APIKeys) > 0 {
-		return fmt.Errorf("server.auth_mode='none' conflicts with server.api_keys")
-	}
-	if s.AuthMode == "required" && len(s.APIKeys) == 0 {
-		// Mirror Python: required mode resolves keys from env at load; an
-		// explicit empty list is a startup error.
-		return fmt.Errorf("server.auth_mode='required' needs server.api_keys or MODEL_ROUTER_API_KEY(S)")
-	}
-	if s.BearerSessionCompat && len(s.APIKeys) > 0 {
-		return fmt.Errorf("server.bearer_session_compat requires unauthenticated client access")
-	}
-	if s.MaxConnections <= 0 || s.MaxGenerations <= 0 {
-		return fmt.Errorf("server.max_connections and server.max_generations must be positive")
-	}
-	if s.MaxGenerations > s.MaxConnections {
-		return fmt.Errorf("server.max_generations must not exceed max_connections")
-	}
-	if s.MaxBodyBytes <= 0 {
-		return fmt.Errorf("server.max_body_bytes must be positive")
-	}
-	for _, f := range []struct {
-		n string
-		v float64
-	}{{"header_read_timeout", s.HeaderReadTimeout}, {"body_read_timeout", s.BodyReadTimeout}, {"write_timeout", s.WriteTimeout}} {
-		if f.v <= 0 {
-			return fmt.Errorf("server.%s must be positive", f.n)
-		}
-	}
-	return nil
-}
+// --- [retry] ---
 
 var retryKeys = map[string]bool{
 	"max_attempts": true, "statuses": true, "connect_errors": true,
 	"backoff_base": true, "backoff_max": true, "deadline": true,
 }
 
-func fillRetry(r *Retry, t *table) error {
-	for k := range t.keys {
-		if !retryKeys[k] {
-			return fmt.Errorf("retry.%s: unsupported setting in this build", k)
-		}
+func fillRetry(r *Retry, t map[string]any) error {
+	if err := rejectUnknown(t, retryKeys, "retry",
+		" (supported: max_attempts, statuses, connect_errors, backoff_base, backoff_max, deadline)"); err != nil {
+		return err
 	}
-	if v, ok := t.keys["max_attempts"]; ok {
-		n, ok := cnum(v)
-		if !ok || n != float64(int(n)) {
+	if v, ok := t["max_attempts"]; ok {
+		n, ok := asInt(v)
+		if !ok || n < 1 || n > 20 {
 			return fmt.Errorf("retry.max_attempts must be an integer between 1 and 20")
 		}
 		r.MaxAttempts = int(n)
 	}
-	if v, ok := t.keys["statuses"]; ok {
-		if v.kind != "array" {
-			return fmt.Errorf("retry.statuses must be an array of status codes")
+	if v, ok := t["statuses"]; ok {
+		arr, ok := asArray(v)
+		if !ok {
+			return fmt.Errorf("retry.statuses: must be an array of status codes")
 		}
 		r.Statuses = nil
-		for _, e := range v.arr {
-			n, ok := cnum(e)
-			if !ok || n != float64(int(n)) {
-				return fmt.Errorf("retry.statuses must be an array of status codes")
+		for _, e := range arr {
+			n, ok := asInt(e)
+			if !ok || (n != 429 && (n < 500 || n > 599)) {
+				return fmt.Errorf("retry.statuses: only 429 and 5xx are configurable")
 			}
 			r.Statuses = append(r.Statuses, int(n))
 		}
 	}
-	if v, ok := t.keys["connect_errors"]; ok {
-		b, ok := cbool(v)
+	if v, ok := t["connect_errors"]; ok {
+		b, ok := asBool(v)
 		if !ok {
 			return fmt.Errorf("retry.connect_errors must be boolean")
 		}
 		r.ConnectErrors = b
 	}
-	if v, ok := t.keys["backoff_base"]; ok {
-		n, ok := cnum(v)
-		if !ok {
-			return fmt.Errorf("retry.backoff_base must be a number")
+	if v, ok := t["backoff_base"]; ok {
+		n, err := finitePositive(v, "retry", "backoff_base")
+		if err != nil {
+			return err
 		}
 		r.BackoffBase = n
 	}
-	if v, ok := t.keys["backoff_max"]; ok {
-		n, ok := cnum(v)
-		if !ok {
-			return fmt.Errorf("retry.backoff_max must be a number")
+	if v, ok := t["backoff_max"]; ok {
+		n, err := finitePositive(v, "retry", "backoff_max")
+		if err != nil {
+			return err
 		}
 		r.BackoffMax = n
 	}
-	if v, ok := t.keys["deadline"]; ok {
-		n, ok := cnum(v)
-		if !ok {
-			return fmt.Errorf("retry.deadline must be a number")
+	if r.BackoffBase > r.BackoffMax {
+		return fmt.Errorf("retry.backoff_base must not exceed retry.backoff_max")
+	}
+	if v, ok := t["deadline"]; ok {
+		n, err := finitePositive(v, "retry", "deadline")
+		if err != nil {
+			return err
 		}
 		r.Deadline = n
 	}
 	return nil
 }
 
-func validateRetry(r *Retry) error {
-	if r.MaxAttempts < 1 || r.MaxAttempts > 20 {
-		return fmt.Errorf("retry.max_attempts must be an integer between 1 and 20")
-	}
-	for _, s := range r.Statuses {
-		if s != 429 && (s < 500 || s > 599) {
-			return fmt.Errorf("retry.statuses: only 429 and 5xx are configurable (got %d)", s)
-		}
-	}
-	for _, f := range []struct {
-		n string
-		v float64
-	}{{"backoff_base", r.BackoffBase}, {"backoff_max", r.BackoffMax}, {"deadline", r.Deadline}} {
-		if f.v <= 0 {
-			return fmt.Errorf("retry.%s must be positive", f.n)
-		}
-	}
-	return nil
-}
+// --- [providers.*] ---
 
 var providerKeys = map[string]bool{
 	"dialect": true, "base_url": true, "api_key": true, "api_key_env": true,
@@ -868,211 +800,304 @@ var providerKeys = map[string]bool{
 	"session_prompt_cache_key": true, "session_missing": true,
 }
 
-func fillProvider(name string, t *table) (*Provider, error) {
+var nativeSessionSources = map[string]bool{
+	"x-claude-code-session-id": true, "session-id": true, "session_id": true,
+	"thread-id": true, "conversation_id": true, "x-session-id": true,
+	"x-mavis-session-id": true,
+}
+
+func fillProvider(name string, t map[string]any) (*Provider, error) {
 	where := "providers." + name
-	for k := range t.keys {
-		if !providerKeys[k] {
-			return nil, fmt.Errorf("%s.%s: unsupported setting in this build "+
-				"(litellm_kwargs and other LiteLLM-era options have no mapping; "+
-				"see go/README.md)", where, k)
-		}
+	if err := rejectUnknown(t, providerKeys, where,
+		" (LiteLLM-era options such as litellm_kwargs have no portable mapping; "+
+			"use compatibility/timeout/headers/auth_header instead. "+
+			"Discovery, catalog and session-affinity tables are later milestones)"); err != nil {
+		return nil, err
 	}
 	p := &Provider{Name: name, Headers: map[string]string{}, Timeout: DefaultProviderTimeout}
-	if v, ok := t.keys["dialect"]; ok {
-		s, ok := cstr(v)
-		if !ok {
-			return nil, fmt.Errorf("%s.dialect must be a string", where)
-		}
-		switch s {
-		case DialectOpenAIChat, DialectOpenAIResponses, DialectAnthropic, DialectGemini:
-			p.Dialect = s
-		default:
-			return nil, fmt.Errorf("%s.dialect must be one of openai-chat, openai-responses, anthropic, gemini", where)
-		}
-	} else {
+	v, ok := t["dialect"]
+	if !ok {
 		return nil, fmt.Errorf("%s.dialect is required", where)
 	}
-	if v, ok := t.keys["base_url"]; ok {
-		s, ok := cstr(v)
-		if !ok || strings.TrimSpace(s) == "" {
-			return nil, fmt.Errorf("%s.base_url must be a non-empty string", where)
-		}
-		p.BaseURL = strings.TrimRight(strings.TrimSpace(s), "/")
-	} else {
+	s, ok := asString(v)
+	if !ok {
+		return nil, fmt.Errorf("%s: 'dialect' must be one of openai-chat, openai-responses, anthropic, gemini", where)
+	}
+	switch s {
+	case DialectOpenAIChat, DialectOpenAIResponses, DialectAnthropic, DialectGemini:
+		p.Dialect = s
+	default:
+		return nil, fmt.Errorf("%s: 'dialect' must be one of openai-chat, openai-responses, anthropic, gemini", where)
+	}
+	v, ok = t["base_url"]
+	if !ok {
 		return nil, fmt.Errorf("%s.base_url is required", where)
 	}
-	key, err := resolveCredential(where, t.keys)
+	base, ok := asString(v)
+	if !ok || strings.TrimSpace(base) == "" {
+		return nil, fmt.Errorf("%s: 'base_url' must be a non-empty string", where)
+	}
+	normalized, err := normalizeBaseURL(strings.TrimSpace(base))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", where, err)
+	}
+	p.BaseURL = normalized
+	key, err := resolveCredential(where, t)
 	if err != nil {
 		return nil, err
 	}
 	p.APIKey = key
-	if v, ok := t.keys["headers"]; ok {
-		if v.kind != "table" {
-			return nil, fmt.Errorf("%s.headers must be an inline table", where)
+	if v, ok := t["headers"]; ok {
+		hdrs, err := checkHeaders(v, where, "")
+		if err != nil {
+			return nil, err
 		}
-		for hk, hv := range v.tab {
-			s, ok := cstr(hv)
-			if !ok {
-				return nil, fmt.Errorf("%s.headers.%s must be a string", where, hk)
-			}
-			p.Headers[hk] = s
-		}
+		p.Headers = hdrs
 	}
-	if v, ok := t.keys["timeout"]; ok {
-		n, ok := cnum(v)
-		if !ok || n <= 0 {
-			return nil, fmt.Errorf("%s.timeout must be a positive number", where)
+	if v, ok := t["timeout"]; ok {
+		n, err := finitePositive(v, where, "timeout")
+		if err != nil {
+			return nil, err
 		}
 		p.Timeout = n
 	}
-	if v, ok := t.keys["compatibility"]; ok {
-		s, ok := cstr(v)
+	dropPresent := false
+	var drop bool
+	if v, ok := t["drop_params"]; ok {
+		b, ok := asBool(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: 'drop_params' must be boolean", where)
+		}
+		dropPresent, drop = true, b
+	}
+	if v, ok := t["compatibility"]; ok {
+		s, ok := asString(v)
 		if !ok || (s != "strict" && s != "lossy") {
-			return nil, fmt.Errorf("%s.compatibility must be \"strict\" or \"lossy\"", where)
+			return nil, fmt.Errorf("%s: 'compatibility' must be \"strict\" or \"lossy\"", where)
+		}
+		if dropPresent && drop != (s == "lossy") {
+			return nil, fmt.Errorf("%s: 'drop_params' must be boolean and agree with 'compatibility'", where)
 		}
 		p.CompatibilityRaw = s
 		p.Lossy = s == "lossy"
+	} else if drop {
+		// Legacy LiteLLM-era spelling selects the diagnosed lossy policy.
+		p.CompatibilityRaw = "lossy"
+		p.Lossy = true
 	}
-	if v, ok := t.keys["drop_params"]; ok {
-		b, ok := cbool(v)
+	if v, ok := t["auth_header"]; ok {
+		s, ok := asString(v)
 		if !ok {
-			return nil, fmt.Errorf("%s.drop_params must be boolean", where)
+			return nil, fmt.Errorf("%s: 'auth_header' must be a string", where)
 		}
-		if b {
-			// Legacy LiteLLM-era spelling selects the diagnosed lossy policy.
-			p.Lossy = true
-		}
-	}
-	if v, ok := t.keys["auth_header"]; ok {
-		s, ok := cstr(v)
-		if !ok || (s != "bearer" && s != "x-api-key" && s != "api-key" && s != "") {
-			return nil, fmt.Errorf("%s.auth_header must be \"bearer\", \"x-api-key\" or \"api-key\"", where)
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" && s != "bearer" && s != "x-api-key" && s != "api-key" {
+			return nil, fmt.Errorf("%s: 'auth_header' must be \"bearer\", \"x-api-key\", \"api-key\" or empty", where)
 		}
 		p.AuthHeader = s
 	}
-	if v, ok := t.keys["count_tokens"]; ok {
-		b, ok := cbool(v)
+	if v, ok := t["count_tokens"]; ok {
+		b, ok := asBool(v)
 		if !ok {
-			return nil, fmt.Errorf("%s.count_tokens must be boolean", where)
+			return nil, fmt.Errorf("%s: 'count_tokens' must be boolean", where)
 		}
-		if p.Dialect != DialectAnthropic {
-			return nil, fmt.Errorf("%s.count_tokens is only valid on anthropic-dialect providers", where)
+		if b && p.Dialect != DialectAnthropic {
+			return nil, fmt.Errorf("%s: 'count_tokens' can only be enabled for the anthropic dialect", where)
 		}
 		p.CountTokens = &b
 	}
-	if v, ok := t.keys["session_header"]; ok {
-		s, ok := cstr(v)
-		if !ok {
-			return nil, fmt.Errorf("%s.session_header must be a string", where)
-		}
-		p.SessionHeader = s
-	}
-	if v, ok := t.keys["session_source_headers"]; ok {
-		if v.kind != "array" {
-			return nil, fmt.Errorf("%s.session_source_headers must be an array of strings", where)
-		}
-		for _, e := range v.arr {
-			s, ok := cstr(e)
-			if !ok {
-				return nil, fmt.Errorf("%s.session_source_headers must be an array of strings", where)
-			}
-			p.SessionSourceHeaders = append(p.SessionSourceHeaders, s)
-		}
-	}
-	if v, ok := t.keys["session_prompt_cache_key"]; ok {
-		b, ok := cbool(v)
-		if !ok {
-			return nil, fmt.Errorf("%s.session_prompt_cache_key must be boolean", where)
-		}
-		p.SessionPromptCacheKey = b
-	}
-	if v, ok := t.keys["session_missing"]; ok {
-		s, ok := cstr(v)
-		if !ok || (s != "omit" && s != "reject") {
-			return nil, fmt.Errorf("%s.session_missing must be \"omit\" or \"reject\"", where)
-		}
-		p.SessionMissing = s
-	}
-	if p.SessionHeader == "" && (len(p.SessionSourceHeaders) > 0 || p.SessionPromptCacheKey || p.SessionMissing != "") {
-		return nil, fmt.Errorf("%s: session_* options require session_header", where)
-	}
-	if p.SessionHeader != "" || p.SessionPromptCacheKey {
-		// Session affinity routing is a milestone-4 concern; accepting the
-		// config while refusing to run keeps the failure explicit.
-		return nil, fmt.Errorf("%s: session affinity is not implemented in this build "+
-			"(milestone 4); remove the session_* options", where)
+	if err := fillSessionPolicy(p, t, where); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
-func resolveCredential(where string, keys map[string]tomlValue) (string, error) {
-	var raw *tomlValue
+// normalizeBaseURL enforces an http(s) URL with no userinfo, query or
+// fragment, mirroring the credential-isolation policy: credentials travel in
+// configured headers, never in URLs.
+func normalizeBaseURL(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("'base_url' must start with http:// or https://")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("'base_url' must start with http:// or https://")
+	}
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return "", fmt.Errorf("'base_url' must be a bare http(s) origin/path without userinfo, query or fragment")
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+func fillSessionPolicy(p *Provider, t map[string]any, where string) error {
+	var sessionHeader string
+	if v, ok := t["session_header"]; ok {
+		s, ok := asString(v)
+		if !ok {
+			return fmt.Errorf("%s: 'session_header' must be a string", where)
+		}
+		sessionHeader = strings.ToLower(s)
+		if sessionHeader != "" && (!httpToken.MatchString(sessionHeader) || isDropHeader(sessionHeader)) {
+			return fmt.Errorf("%s: 'session_header' must be a dedicated identity header, "+
+				"separate from credentials, protocol and transport headers", where)
+		}
+		// Static headers must not carry conversation identity, even when a
+		// session header is configured.
+		for name := range p.Headers {
+			if isReservedSessionHeader(name, sessionHeader) {
+				return fmt.Errorf("%s: static session headers are forbidden; supply a conversation identity on each request", where)
+			}
+		}
+	}
+	if v, ok := t["session_source_headers"]; ok {
+		arr, ok := asArray(v)
+		if !ok {
+			return fmt.Errorf("%s: 'session_source_headers' must be an array of reviewed header names", where)
+		}
+		seen := map[string]bool{}
+		for _, e := range arr {
+			s, ok := asString(e)
+			if !ok || !nativeSessionSources[strings.ToLower(s)] {
+				return fmt.Errorf("%s: 'session_source_headers' must be an array of reviewed header names", where)
+			}
+			lower := strings.ToLower(s)
+			if seen[lower] {
+				return fmt.Errorf("%s: 'session_source_headers' contains duplicate headers", where)
+			}
+			seen[lower] = true
+			p.SessionSourceHeaders = append(p.SessionSourceHeaders, lower)
+		}
+	}
+	if v, ok := t["session_prompt_cache_key"]; ok {
+		b, ok := asBool(v)
+		if !ok {
+			return fmt.Errorf("%s: 'session_prompt_cache_key' must be boolean", where)
+		}
+		p.SessionPromptCacheKey = b
+	}
+	if v, ok := t["session_missing"]; ok {
+		s, ok := asString(v)
+		if !ok || (s != "omit" && s != "reject") {
+			return fmt.Errorf("%s: 'session_missing' must be \"omit\" or \"reject\"", where)
+		}
+		p.SessionMissing = s
+	} else {
+		p.SessionMissing = "omit"
+	}
+	p.SessionHeader = sessionHeader
+	_, hasSources := t["session_source_headers"]
+	_, hasCacheKey := t["session_prompt_cache_key"]
+	_, hasMissing := t["session_missing"]
+	if sessionHeader == "" && (hasSources || hasCacheKey || hasMissing) {
+		return fmt.Errorf("%s: session policy requires 'session_header'", where)
+	}
+	if sessionHeader != "" || p.SessionPromptCacheKey {
+		// Session affinity routing is a milestone-4 concern; accepting the
+		// config while refusing to run keeps the failure explicit.
+		return fmt.Errorf("%s: session affinity is not implemented in this build "+
+			"(milestone 4); remove the session_* options", where)
+	}
+	return nil
+}
+
+// dropHeaders mirrors the Python baseline's reserved set: credential,
+// hop-by-hop, representation and attribution headers that a session identity
+// header must stay separate from.
+func isDropHeader(lower string) bool {
+	switch lower {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+		"te", "trailer", "transfer-encoding", "upgrade",
+		"host", "content-length", "authorization", "x-api-key", "api-key",
+		"x-goog-api-key", "x-model-router-reasoning-effort",
+		"x-goog-user-project", "x-goog-quota-user", "cookie", "user-agent",
+		"content-type", "content-encoding", "content-md5", "content-digest",
+		"repr-digest", "digest", "content-range", "content-location",
+		"content-language", "etag", "last-modified", "signature", "signature-input",
+		"accept", "accept-encoding", "anthropic-beta", "anthropic-version", "openai-beta":
+		return true
+	}
+	return false
+}
+
+// resolveCredential applies the exact precedence from the baseline: a present
+// api_key always wins (stripped at use); else api_key_env is read from the
+// environment; else api_key_file is read and stripped; else "". Env/file
+// sources must be non-empty strings and resolve to non-empty values.
+// Literal os.environ/NAME values are rejected — use api_key_env.
+func resolveCredential(where string, keys map[string]any) (string, error) {
+	for _, field := range []string{"api_key_env", "api_key_file"} {
+		if v, ok := keys[field]; ok {
+			s, ok := asString(v)
+			if !ok || strings.TrimSpace(s) == "" {
+				return "", fmt.Errorf("%s: '%s' must be a non-empty string", where, field)
+			}
+		}
+	}
 	if v, ok := keys["api_key"]; ok {
-		v := v
-		raw = &v
+		s, ok := asString(v)
+		if !ok {
+			return "", fmt.Errorf("%s: 'api_key' must be a string (omit it for an unauthenticated upstream)", where)
+		}
+		if strings.HasPrefix(s, "os.environ/") {
+			return "", fmt.Errorf("%s: use api_key_env for environment references", where)
+		}
+		return s, nil
 	}
 	if v, ok := keys["api_key_env"]; ok {
-		s, ok := cstr(v)
-		if !ok {
-			return "", fmt.Errorf("%s.api_key_env must be a string", where)
-		}
-		val, present := os.LookupEnv(s)
+		name, _ := asString(v)
+		val, present := os.LookupEnv(name)
 		if !present || strings.TrimSpace(val) == "" {
-			return "", fmt.Errorf("%s: api_key_env %s is missing or empty", where, s)
+			return "", fmt.Errorf("%s: environment variable %q is missing or empty", where, name)
 		}
 		return val, nil
 	}
 	if v, ok := keys["api_key_file"]; ok {
-		s, ok := cstr(v)
-		if !ok {
-			return "", fmt.Errorf("%s.api_key_file must be a string", where)
-		}
-		path := s
+		path, _ := asString(v)
 		if strings.HasPrefix(path, "~/") {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return "", fmt.Errorf("%s: cannot expand api_key_file: %v", where, err)
+				return "", fmt.Errorf("%s: cannot resolve api_key_file", where)
 			}
 			path = filepath.Join(home, path[2:])
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s: cannot read api_key_file: %v", where, err)
+			return "", fmt.Errorf("%s: cannot read api_key_file", where)
 		}
 		if strings.TrimSpace(string(data)) == "" {
 			return "", fmt.Errorf("%s: api_key_file is empty", where)
 		}
-		return string(data), nil
+		return strings.TrimSpace(string(data)), nil
 	}
-	if raw == nil {
-		// Omitted key: unauthenticated upstream placeholder at send time.
-		return "", nil
-	}
-	s, ok := cstr(*raw)
-	if !ok {
-		return "", fmt.Errorf("%s.api_key must be a string (omit it for an unauthenticated upstream)", where)
-	}
-	return s, nil
+	// Omitted key: unauthenticated upstream placeholder at send time.
+	return "", nil
 }
 
-func fillModel(i int, m map[string]tomlValue) (*Model, error) {
+// --- [[models]] ---
+
+var modelKeys = map[string]bool{
+	"name": true, "provider": true, "model": true, "dialect": true,
+	"metadata": true, "enabled": true, "aliases": true,
+}
+
+func fillModel(i int, m map[string]any, providers map[string]*Provider) (*Model, error) {
+	where := fmt.Sprintf("models[%d]", i)
 	for k := range m {
-		switch k {
-		case "name", "provider", "model", "aliases", "metadata":
-		default:
-			return nil, fmt.Errorf("[[models]] entry %d: unsupported key %q in this build", i, k)
+		if !modelKeys[k] {
+			return nil, fmt.Errorf("%s: unsupported key %q in this build "+
+				"(supported: name, provider, model, aliases, metadata)", where, k)
 		}
 	}
 	get := func(k string) (string, error) {
 		v, ok := m[k]
 		if !ok {
-			return "", fmt.Errorf("[[models]] entry %d: missing %q", i, k)
+			return "", fmt.Errorf("%s: missing %q", where, k)
 		}
-		s, ok := cstr(v)
+		s, ok := asString(v)
 		if !ok || strings.TrimSpace(s) == "" {
-			return "", fmt.Errorf("[[models]] entry %d: %q must be a non-empty string", i, k)
+			return "", fmt.Errorf("%s: %q must be a non-empty string", where, k)
 		}
-		return s, nil
+		return strings.TrimSpace(s), nil
 	}
 	name, err := get("name")
 	if err != nil {
@@ -1082,21 +1107,74 @@ func fillModel(i int, m map[string]tomlValue) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	upstream, err := get("model")
-	if err != nil {
-		return nil, err
-	}
-	model := &Model{Name: name, Provider: provider, Upstream: upstream}
-	if v, ok := m["aliases"]; ok {
-		if v.kind != "array" {
-			return nil, fmt.Errorf("[[models]] entry %d: aliases must be an array of strings", i)
+	if _, ok := providers[provider]; !ok {
+		names := make([]string, 0, len(providers))
+		for n := range providers {
+			names = append(names, n)
 		}
-		for _, e := range v.arr {
-			s, ok := cstr(e)
-			if !ok {
-				return nil, fmt.Errorf("[[models]] entry %d: aliases must be an array of strings", i)
+		sort.Strings(names)
+		return nil, fmt.Errorf("%s: unknown provider %q; known providers: %s", where, provider, strings.Join(names, ", "))
+	}
+	model := &Model{Name: name, Provider: provider}
+	if v, ok := m["model"]; ok {
+		upstream, ok := asString(v)
+		if !ok || strings.TrimSpace(upstream) == "" {
+			return nil, fmt.Errorf("%s: 'model' must be a non-empty string", where)
+		}
+		model.Upstream = strings.TrimSpace(upstream)
+	} else if strings.HasPrefix(name, provider+"/") && strings.Contains(name, "/") {
+		model.Upstream = strings.SplitN(name, "/", 2)[1]
+	} else {
+		model.Upstream = name
+	}
+	if v, ok := m["dialect"]; ok {
+		s, ok := asString(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: 'dialect' must be a string", where)
+		}
+		if s != providers[provider].Dialect {
+			return nil, fmt.Errorf("%s: per-route dialect overrides are not implemented in this build "+
+				"(milestone 4+); declare the route under a provider with dialect %q", where, s)
+		}
+		// An explicit dialect equal to the provider's is a harmless no-op.
+	}
+	if v, ok := m["enabled"]; ok {
+		b, ok := asBool(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: 'enabled' must be boolean", where)
+		}
+		if !b {
+			return nil, fmt.Errorf("%s: disabling routes with enabled = false is not implemented in this build "+
+				"(milestone 4+); remove the entry instead", where)
+		}
+	}
+	if v, ok := m["aliases"]; ok {
+		arr, ok := asArray(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: 'aliases' must be an array of strings", where)
+		}
+		for _, e := range arr {
+			s, ok := asString(e)
+			if !ok || strings.TrimSpace(s) == "" {
+				return nil, fmt.Errorf("%s: 'aliases' must be an array of strings", where)
 			}
-			model.Aliases = append(model.Aliases, s)
+			model.Aliases = append(model.Aliases, strings.TrimSpace(s))
+		}
+	}
+	if v, ok := m["metadata"]; ok {
+		tab, ok := asTable(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: 'metadata' must be a table", where)
+		}
+		if len(tab) > 0 {
+			canonical, err := json.Marshal(tab)
+			if err != nil {
+				return nil, fmt.Errorf("%s: 'metadata' must be JSON-representable", where)
+			}
+			if len(canonical) > maxMetadataBytes {
+				return nil, fmt.Errorf("%s: 'metadata' exceeds the size bound", where)
+			}
+			model.Metadata = json.RawMessage(canonical)
 		}
 	}
 	return model, nil
