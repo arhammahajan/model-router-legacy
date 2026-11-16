@@ -24,8 +24,9 @@ type GeminiToResponsesJSONArrayTranslator struct {
 
 // Translate reads the JSON array from r and writes Responses SSE events to
 // w, calling flush after each frame. It returns after the closing bracket
-// without requiring EOF; bytes after `]` belong to the next generation and
-// are left unread.
+// without requiring EOF. Pre-commit failures emit no bytes; post-commit
+// failures emit exactly one response.failed. The HTTP body ends at the
+// terminal; trailing bytes are ignored by the transport.
 func (t *GeminiToResponsesJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	s := newG2RStreamState(t.PublicModel, t.Limits)
 	br := bufio.NewReaderSize(r, 64*1024)
@@ -49,6 +50,7 @@ func (t *GeminiToResponsesJSONArrayTranslator) Translate(r io.Reader, w io.Write
 			// Bare closing bracket: the framing-distinct terminal. The
 			// finishReason element must already have been handled.
 			if !s.sawFinish {
+				s.failAfterCommit(w, flush)
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}
@@ -67,10 +69,12 @@ func (t *GeminiToResponsesJSONArrayTranslator) Translate(r io.Reader, w io.Write
 			// Closing bracket right after the element: the element must
 			// have carried the finishReason.
 			if !isTerminal && !s.sawFinish {
+				s.failAfterCommit(w, flush)
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}
 			if !s.sawFinish {
+				s.failAfterCommit(w, flush)
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}

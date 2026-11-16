@@ -37,7 +37,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // TranslateGeminiJSONToResponses converts one Gemini generateContent
@@ -161,13 +160,24 @@ func TranslateGeminiJSONToResponses(raw []byte, publicModel string, lim Limits) 
 			return nil, bad
 		}
 	}
-	text, calls, rerr := g2rDecodeContent(rawContent, lim)
+	blocks, rerr := g2rDecodeContent(rawContent, lim)
 	if rerr != nil {
 		return nil, rerr
 	}
 	status, incompleteReason, rerr := g2rFinishReason(finish)
 	if rerr != nil {
 		return nil, rerr
+	}
+	// A safety-filter terminal with tool calls contradicts the stream
+	// contract, which rejects safety+calls as an unrepresentable blocked
+	// turn. Fail closed in JSON as well for coherence.
+	if incompleteReason == "content_filter" {
+		for _, b := range blocks {
+			if b.IsCall {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned a contradictory blocked response"}
+			}
+		}
 	}
 	rawUsage, ok := obj["usageMetadata"]
 	if !ok || isNull(rawUsage) {
@@ -178,19 +188,12 @@ func TranslateGeminiJSONToResponses(raw []byte, publicModel string, lim Limits) 
 		return nil, rerr
 	}
 
-	output := g2rBuildOutput(text, calls, status)
+	output := g2rBuildOutput(blocks, status)
 	data, rerr := renderResponsesResponse(publicModel, responsesNowUnix(), status, incompleteReason, output, usage)
 	if rerr != nil {
 		return nil, rerr
 	}
 	return data, nil
-}
-
-// g2rToolCall is one validated Gemini functionCall for Responses rendering.
-type g2rToolCall struct {
-	ID        string
-	Name      string
-	Arguments json.RawMessage
 }
 
 // g2rFinishReason maps a Gemini finish reason onto the Responses status
@@ -213,39 +216,33 @@ func g2rFinishReason(finish string) (status, incompleteReason string, rerr *Rout
 	}
 }
 
-// g2rDecodeContent validates one candidate content and splits it into
-// concatenated text and ordered function calls. Only text and complete
-// functionCall parts are supported; thought parts and signatures,
-// opaque signatures, media, executable code, server tool parts,
-// function responses and partial-arg streaming all fail closed.
-func g2rDecodeContent(raw json.RawMessage, lim Limits) (string, []g2rToolCall, *RouterError) {
+// g2rDecodeContent validates one candidate content into ordered blocks
+// preserving upstream part order. Only text and complete functionCall
+// parts are supported; thought parts and signatures, opaque signatures,
+// media, executable code, server tool parts, function responses and
+// partial-arg streaming all fail closed. Consecutive text parts coalesce
+// into one message block so text->call->text renders as
+// [message, function_call, message] and tool-first renders as
+// [function_call, message].
+func g2rDecodeContent(raw json.RawMessage, lim Limits) ([]g2rOrderedBlock, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrepresentable := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
-	}
 	content, rerr := responsesStrictObject(raw, map[string]bool{
 		"role": true, "parts": true,
 	}, "response.candidates[0].content")
 	if rerr != nil {
-		return "", nil, rerr
+		return nil, rerr
 	}
-	if rawRole, ok := content["role"]; ok && !isNull(rawRole) {
-		var role string
-		if err := json.Unmarshal(rawRole, &role); err != nil || (role != "model" && role != "assistant") {
-			return "", nil, bad
-		}
+	if rerr := g2rCheckRole(content, "response.candidates[0].content"); rerr != nil {
+		return nil, rerr
 	}
 	rawParts, ok := content["parts"]
 	if !ok || isNull(rawParts) {
-		return "", nil, bad
+		return nil, bad
 	}
 	var parts []json.RawMessage
 	if err := json.Unmarshal(rawParts, &parts); err != nil || parts == nil {
-		return "", nil, bad
+		return nil, bad
 	}
-	var sb strings.Builder
-	var calls []g2rToolCall
 	seenIDs := map[string]bool{}
 	// Reserve every provider-supplied id before minting compatibility
 	// ids, so a minted `g2r-call-n` never collides with a supplied one
@@ -288,7 +285,9 @@ func g2rDecodeContent(raw json.RawMessage, lim Limits) (string, []g2rToolCall, *
 			}
 		}
 	}
+	var blocks []g2rOrderedBlock
 	totalArgs := 0
+	callCount := 0
 	for pi, praw := range parts {
 		part, rerr := responsesStrictObject(praw, map[string]bool{
 			"text": true, "functionCall": true, "functionResponse": true,
@@ -298,163 +297,90 @@ func g2rDecodeContent(raw json.RawMessage, lim Limits) (string, []g2rToolCall, *
 			"videoMetadata": true, "partMetadata": true, "mediaProcessing": true,
 		}, fmt.Sprintf("response.candidates[0].content.parts[%d]", pi))
 		if rerr != nil {
-			return "", nil, rerr
+			return nil, rerr
 		}
-		// Part.data is a oneof union: at most one content payload may be
-		// set per part. Multiple payloads are malformed upstream data.
-		payloads := 0
-		for _, k := range []string{"text", "inlineData", "fileData", "functionCall",
-			"functionResponse", "executableCode", "codeExecutionResult"} {
-			if rawV, ok := part[k]; ok && !isNull(rawV) {
-				payloads++
-			}
-		}
-		if payloads > 1 {
-			return "", nil, bad
-		}
-		// Thought and opaque-signature semantics require a reviewed
-		// mapping; never stripped, never merged into ordinary text.
-		if rawT, ok := part["thought"]; ok && !isNull(rawT) {
-			var b bool
-			if err := json.Unmarshal(rawT, &b); err != nil {
-				return "", nil, bad
-			}
-			if b {
-				return "", nil, unrepresentable(fmt.Sprintf("response.candidates[0].content.parts[%d].thought", pi))
-			}
-		}
-		for _, k := range []string{"thoughtSignature", "inlineData", "fileData", "executableCode",
-			"codeExecutionResult", "toolCall", "toolResponse", "mediaResolution", "videoMetadata",
-			"partMetadata", "mediaProcessing", "functionResponse"} {
-			if rawV, ok := part[k]; ok && !isNull(rawV) {
-				if k == "mediaResolution" || k == "mediaProcessing" || k == "videoMetadata" || k == "partMetadata" {
-					// Metadata alongside otherwise supported parts
-					// still carries unreviewed semantics.
-				}
-				return "", nil, unrepresentable(fmt.Sprintf("response.candidates[0].content.parts[%d].%s", pi, k))
-			}
+		if rerr := g2rCheckPartPayloads(part, pi, "response.candidates[0].content"); rerr != nil {
+			return nil, rerr
 		}
 		if rawText, ok := part["text"]; ok && !isNull(rawText) {
 			var s string
 			if err := json.Unmarshal(rawText, &s); err != nil {
-				return "", nil, bad
+				return nil, bad
 			}
-			// Empty text parts are preserved (they may carry the turn's
-			// signature position); they simply contribute no characters.
-			sb.WriteString(s)
+			// Empty text parts carry no characters and create no item;
+			// nonempty runs coalesce so text->call->text keeps three
+			// items instead of collapsing to text-before-call.
+			if s != "" {
+				if len(blocks) > 0 && !blocks[len(blocks)-1].IsCall {
+					blocks[len(blocks)-1].Text += s
+				} else {
+					blocks = append(blocks, g2rOrderedBlock{Text: s})
+				}
+			}
 		}
 		if rawFC, ok := part["functionCall"]; ok && !isNull(rawFC) {
-			fc, rerr := responsesStrictObject(rawFC, map[string]bool{
-				"name": true, "args": true, "id": true,
-				"partialArgs": true, "willContinue": true, "thoughtSignature": true,
-			}, fmt.Sprintf("response.candidates[0].content.parts[%d].functionCall", pi))
+			name, id, hasID, args, rerr := g2rParseFunctionCall(rawFC, pi, lim, "response.candidates[0].content")
 			if rerr != nil {
-				return "", nil, rerr
+				return nil, rerr
 			}
-			// Partial-arg streaming requires an explicit reviewed
-			// mapping; standard calls carry complete args objects.
-			if rawPA, ok := fc["partialArgs"]; ok && !isNull(rawPA) {
-				var arr []json.RawMessage
-				if err := json.Unmarshal(rawPA, &arr); err != nil || len(arr) > 0 {
-					return "", nil, unrepresentable(fmt.Sprintf("response.candidates[0].content.parts[%d].functionCall.partialArgs", pi))
-				}
-			}
-			if rawWC, ok := fc["willContinue"]; ok && !isNull(rawWC) {
-				var b bool
-				if err := json.Unmarshal(rawWC, &b); err != nil {
-					return "", nil, bad
-				}
-				if b {
-					return "", nil, unrepresentable(fmt.Sprintf("response.candidates[0].content.parts[%d].functionCall.willContinue", pi))
-				}
-			}
-			if rawTS, ok := fc["thoughtSignature"]; ok && !isNull(rawTS) {
-				return "", nil, unrepresentable(fmt.Sprintf("response.candidates[0].content.parts[%d].functionCall.thoughtSignature", pi))
-			}
-			var name string
-			if rawN, ok := fc["name"]; !ok || json.Unmarshal(rawN, &name) != nil || strings.TrimSpace(name) == "" {
-				return "", nil, bad
-			}
-			if err := validateToolName(name); err != nil {
-				return "", nil, bad
-			}
-			var id string
-			if rawID, ok := fc["id"]; ok && !isNull(rawID) {
-				if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
-					return "", nil, bad
-				}
-				// Call IDs are opaque provider handles, never tool
-				// names: preserve any bounded nonempty string exactly.
-				if err := validateCallID(id, lim); err != nil {
-					return "", nil, bad
-				}
-			} else {
+			if !hasID {
 				id = mintID()
 			}
 			if seenIDs[id] {
-				return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream returned conflicting tool call identities"}
 			}
 			seenIDs[id] = true
-			args := json.RawMessage("{}")
-			if rawArgs, ok := fc["args"]; ok && !isNull(rawArgs) {
-				// The shared Gemini args validator preserves the object
-				// exactly (no float64 round-trip) and enforces the
-				// per-call size bound with 502 diagnostics.
-				compacted, rerr := g2cCompactArgsObject(
-					fmt.Sprintf("response.candidates[0].content.parts[%d].functionCall.args", pi), rawArgs, lim)
-				if rerr != nil {
-					return "", nil, rerr
-				}
-				args = compacted
-			}
 			totalArgs += len(args)
 			if totalArgs > lim.MaxStreamArgsChars {
-				return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
-			calls = append(calls, g2rToolCall{ID: id, Name: name, Arguments: args})
+			callCount++
+			blocks = append(blocks, g2rOrderedBlock{IsCall: true, Call: g2rToolCall{ID: id, Name: name, Arguments: args}})
 		}
 	}
-	if len(calls) > lim.MaxToolCalls {
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+	if callCount > lim.MaxToolCalls {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 	}
-	return sb.String(), calls, nil
+	return blocks, nil
 }
 
-// g2rBuildOutput renders the terminal Responses output array: one assistant
-// message item (carrying the concatenated text, or an empty content list
-// when the turn carried no text) followed by one function_call item per
-// validated call, preserving call order.
-func g2rBuildOutput(text string, calls []g2rToolCall, status string) []any {
+// g2rBuildOutput renders the terminal Responses output array preserving
+// upstream part order: each text run becomes one message item and each
+// call becomes one function_call item in order. A calls-only turn emits
+// just the function_call items; an empty turn emits one empty message.
+func g2rBuildOutput(blocks []g2rOrderedBlock, status string) []any {
 	itemStatus := "completed"
 	if status == "incomplete" {
 		itemStatus = "incomplete"
 	}
-	output := make([]any, 0, 1+len(calls))
-	// Mirror the Chat bridge: the message item carries text when the turn
-	// produced any, and an empty content list only when the turn produced
-	// no calls at all. A calls-only turn emits just the function_call
-	// items, never a spurious empty message.
-	if text != "" || len(calls) == 0 {
-		var content []any
-		if text != "" {
-			content = append(content, map[string]any{
-				"type": "output_text", "text": text,
-				"annotations": []any{}, "logprobs": []any{},
+	output := make([]any, 0, len(blocks)+1)
+	for _, b := range blocks {
+		if b.IsCall {
+			c := b.Call
+			output = append(output, map[string]any{
+				"type": "function_call", "id": newResponsesID("fc"),
+				"call_id": c.ID, "name": c.Name,
+				"arguments": string(c.Arguments), "status": itemStatus,
 			})
-		} else {
-			content = []any{}
+			continue
+		}
+		if b.Text == "" {
+			continue
 		}
 		output = append(output, map[string]any{
 			"type": "message", "id": newResponsesID("msg"),
-			"status": itemStatus, "role": "assistant", "content": content,
+			"status": itemStatus, "role": "assistant",
+			"content": []any{map[string]any{
+				"type": "output_text", "text": b.Text,
+				"annotations": []any{}, "logprobs": []any{},
+			}},
 		})
 	}
-	for _, c := range calls {
+	if len(output) == 0 {
 		output = append(output, map[string]any{
-			"type": "function_call", "id": newResponsesID("fc"),
-			"call_id": c.ID, "name": c.Name,
-			"arguments": string(c.Arguments), "status": itemStatus,
+			"type": "message", "id": newResponsesID("msg"),
+			"status": itemStatus, "role": "assistant", "content": []any{},
 		})
 	}
 	return output

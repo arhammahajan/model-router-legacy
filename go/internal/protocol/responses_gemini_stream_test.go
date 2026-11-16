@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -326,5 +327,267 @@ func TestGeminiToResponsesStreamBounds(t *testing.T) {
 		g2rPartsChunk([]string{big}, "STOP", g2rUsageJSON(1, 1)))), &out, nil)
 	if rerr == nil || rerr.Status != 502 {
 		t.Fatalf("oversize args must fail, got %v", rerr)
+	}
+}
+
+// failWriter counts downstream writes and fails every write. It proves a
+// downstream failure never triggers additional writes (no failed-event
+// retry after a broken sink).
+type g2rFailWriter struct {
+	writes int
+}
+
+func (w *g2rFailWriter) Write(p []byte) (int, error) {
+	w.writes++
+	return 0, errG2RDownstream
+}
+
+var errG2RDownstream = errors.New("downstream write failed")
+
+func TestGeminiToResponsesStreamInterleavedOrder(t *testing.T) {
+	upstream := g2rSSEUpstream(
+		g2rTextChunk("a", "", ""),
+		g2rPartsChunk([]string{`{"functionCall":{"name":"f","args":{},"id":"c1"}}`}, "", ""),
+		g2rTextChunk("b", "STOP", g2rUsageJSON(4, 6)),
+	)
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(upstream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	events := parseG2REvents(t, out.String())
+	var added []g2rEvent
+	for i, e := range events {
+		if seq := e.data["sequence_number"].(float64); int(seq) != i {
+			t.Fatalf("event %d (%s): sequence_number = %v", i, e.name, e.data["sequence_number"])
+		}
+		if e.name == "response.output_item.added" {
+			added = append(added, e)
+		}
+	}
+	if len(added) != 3 {
+		t.Fatalf("added = %d, want 3 (message, call, message): %v", len(added), out.String())
+	}
+	if added[0].data["item"].(map[string]any)["type"] != "message" ||
+		added[1].data["item"].(map[string]any)["type"] != "function_call" ||
+		added[2].data["item"].(map[string]any)["type"] != "message" {
+		t.Fatalf("order lost: %v %v %v", added[0].data["item"], added[1].data["item"], added[2].data["item"])
+	}
+	i0 := added[0].data["output_index"].(float64)
+	i1 := added[1].data["output_index"].(float64)
+	i2 := added[2].data["output_index"].(float64)
+	if !(i0 < i1 && i1 < i2) {
+		t.Fatalf("output_index not monotonic: %v %v %v", i0, i1, i2)
+	}
+	terminal := events[len(events)-1]
+	if terminal.name != "response.completed" {
+		t.Fatalf("terminal = %s", terminal.name)
+	}
+	respOut := terminal.data["response"].(map[string]any)["output"].([]any)
+	if len(respOut) != 3 ||
+		respOut[0].(map[string]any)["type"] != "message" ||
+		respOut[1].(map[string]any)["type"] != "function_call" ||
+		respOut[2].(map[string]any)["type"] != "message" {
+		t.Fatalf("terminal order lost: %v", terminal.data["response"])
+	}
+}
+
+func TestGeminiToResponsesStreamToolFirstOrder(t *testing.T) {
+	upstream := g2rSSEUpstream(
+		g2rPartsChunk([]string{`{"functionCall":{"name":"f","args":{},"id":"call1"}}`}, "", ""),
+		g2rTextChunk("after", "STOP", g2rUsageJSON(1, 1)),
+	)
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(upstream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	events := parseG2REvents(t, out.String())
+	terminal := events[len(events)-1].data["response"].(map[string]any)
+	output := terminal["output"].([]any)
+	if len(output) != 2 || output[0].(map[string]any)["type"] != "function_call" ||
+		output[1].(map[string]any)["type"] != "message" {
+		t.Fatalf("tool-first order lost: %v", output)
+	}
+}
+
+func TestGeminiToResponsesStreamRoleModelOnly(t *testing.T) {
+	// Assistant alias rejected before any write.
+	raw := `{"candidates":[{"content":{"role":"assistant","parts":[{"text":"x"}]}}]}`
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	rerr := tr.Translate(strings.NewReader(g2rSSEUpstream(raw)), &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("assistant role must fail, got %v", rerr)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("role failure pre-commit must emit no bytes, got %q", out.String())
+	}
+	// Missing role stays allowed.
+	rawOK := `{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}],"usageMetadata":` + g2rUsageJSON(1, 1) + `}`
+	out.Reset()
+	if rerr := tr.Translate(strings.NewReader(g2rSSEUpstream(rawOK)), &out, nil); rerr != nil {
+		t.Fatalf("missing role must succeed: %v", rerr)
+	}
+}
+
+func TestGeminiToResponsesStreamEOFPostCommitFailed(t *testing.T) {
+	// Valid text then EOF truncation: exactly one response.failed.
+	upstream := g2rSSEUpstream(g2rTextChunk("x", "", ""))
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	rerr := tr.Translate(strings.NewReader(upstream), &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("expected 502, got %v", rerr)
+	}
+	events := parseG2REvents(t, out.String())
+	failed := 0
+	for _, e := range events {
+		if e.name == "response.failed" {
+			failed++
+		}
+		if e.name == "response.completed" || e.name == "response.incomplete" {
+			t.Fatalf("no success marker allowed, got %s", e.name)
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("post-commit EOF must emit exactly one response.failed, got %d", failed)
+	}
+	// Same guarantee for the JSON-array framing: valid element then EOF.
+	out.Reset()
+	ja := "[" + g2rTextChunk("x", "", "") + ","
+	trJA := &GeminiToResponsesJSONArrayTranslator{PublicModel: "m", Limits: DefaultLimits()}
+	rerr = trJA.Translate(strings.NewReader(ja), &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("expected 502 for array EOF, got %v", rerr)
+	}
+	events = parseG2REvents(t, out.String())
+	failed = 0
+	for _, e := range events {
+		if e.name == "response.failed" {
+			failed++
+		}
+		if e.name == "response.completed" || e.name == "response.incomplete" {
+			t.Fatalf("no success marker allowed, got %s", e.name)
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("array post-commit EOF must emit exactly one response.failed, got %d", failed)
+	}
+}
+
+func TestGeminiToResponsesStreamWriterFailureNoRetry(t *testing.T) {
+	upstream := g2rSSEUpstream(
+		g2rTextChunk("hi", "", ""),
+		g2rTextChunk("there", "STOP", g2rUsageJSON(1, 1)),
+	)
+	fw := &g2rFailWriter{}
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	rerr := tr.Translate(strings.NewReader(upstream), fw, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("expected downstream 502, got %v", rerr)
+	}
+	// First downstream write fails; no failed-event retry may follow.
+	if fw.writes != 1 {
+		t.Fatalf("downstream failure must not trigger additional writes, writes=%d", fw.writes)
+	}
+}
+
+func TestGeminiToResponsesStreamModelVersionStable(t *testing.T) {
+	withVer := func(text, ver, finish, usage string) string {
+		chunk := g2rTextChunk(text, finish, usage)
+		if ver == "" {
+			return chunk
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(chunk), &m); err != nil {
+			t.Fatalf("fixture: %v", err)
+		}
+		m["modelVersion"] = ver
+		b, _ := json.Marshal(m)
+		return string(b)
+	}
+	stable := g2rSSEUpstream(
+		withVer("a", "m1", "", ""),
+		withVer("b", "m1", "STOP", g2rUsageJSON(1, 1)),
+	)
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stable), &out, nil); rerr != nil {
+		t.Fatalf("stable modelVersion must succeed: %v", rerr)
+	}
+	out.Reset()
+	changed := g2rSSEUpstream(
+		withVer("a", "m1", "", ""),
+		withVer("b", "m2", "STOP", g2rUsageJSON(1, 1)),
+	)
+	rerr := tr.Translate(strings.NewReader(changed), &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("changed modelVersion must fail, got %v", rerr)
+	}
+	if strings.Contains(rerr.Msg, "m1") || strings.Contains(rerr.Msg, "m2") {
+		t.Fatalf("identity error must not leak values: %q", rerr.Msg)
+	}
+}
+
+func TestGeminiToResponsesStreamBlockedCoherence(t *testing.T) {
+	// Blocked prompt after already emitted text fails even with no calls.
+	upstream := g2rSSEUpstream(
+		g2rTextChunk("hi", "", ""),
+		`{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":`+g2rUsageJSON(4, 0)+`}`,
+	)
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(upstream), &out, nil); rerr == nil {
+		t.Fatalf("blocked after text must fail")
+	} else if rerr.Status != 502 {
+		t.Fatalf("blocked after text: status = %d", rerr.Status)
+	}
+	// Safety finish with calls fails, matching the JSON contract.
+	out.Reset()
+	upstream = g2rSSEUpstream(
+		g2rPartsChunk([]string{
+			`{"text":"x"}`,
+			`{"functionCall":{"name":"f","args":{},"id":"c1"}}`,
+		}, "SAFETY", g2rUsageJSON(4, 6)),
+	)
+	if rerr := tr.Translate(strings.NewReader(upstream), &out, nil); rerr == nil {
+		t.Fatalf("safety+call must fail")
+	} else if rerr.Status != 502 {
+		t.Fatalf("safety+call: status = %d", rerr.Status)
+	}
+}
+
+func TestGeminiToResponsesStreamEmptyLifecycle(t *testing.T) {
+	// Empty parts with STOP still emit a valid empty message lifecycle and
+	// terminal output matching added/done identities.
+	empty := g2rSSEUpstream(
+		`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":` + g2rUsageJSON(2, 0) + `}`,
+	)
+	var out strings.Builder
+	tr := &GeminiToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(empty), &out, nil); rerr != nil {
+		t.Fatalf("empty generation must succeed: %v", rerr)
+	}
+	events := parseG2REvents(t, out.String())
+	var addedID string
+	for _, e := range events {
+		if e.name == "response.output_item.added" {
+			addedID = e.data["item"].(map[string]any)["id"].(string)
+		}
+	}
+	if addedID == "" {
+		t.Fatalf("empty generation must emit added lifecycle: %v", out.String())
+	}
+	terminal := events[len(events)-1]
+	if terminal.name != "response.completed" {
+		t.Fatalf("terminal = %s", terminal.name)
+	}
+	output := terminal.data["response"].(map[string]any)["output"].([]any)
+	if len(output) != 1 || output[0].(map[string]any)["type"] != "message" {
+		t.Fatalf("empty terminal output = %v", output)
+	}
+	if output[0].(map[string]any)["id"] != addedID {
+		t.Fatalf("terminal id must match added id")
 	}
 }

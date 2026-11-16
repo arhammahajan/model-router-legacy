@@ -65,6 +65,24 @@ import (
 	"strings"
 )
 
+// g2rStreamMsg is one Responses message item in upstream order. A new
+// message starts after any function call so text->call->text renders as
+// [message, function_call, message] instead of collapsing to
+// text-before-call.
+type g2rStreamMsg struct {
+	id      string
+	outIdx  int
+	text    strings.Builder
+	textLen int
+}
+
+// g2rOrderEntry preserves upstream part order across text and calls.
+type g2rOrderEntry struct {
+	isCall bool
+	msg    *g2rStreamMsg
+	callID string
+}
+
 // g2rStreamState is the shared Gemini->Responses stream translator state.
 // Both upstream framings drive it with one complete GenerateContentResponse
 // object per frame/element; it emits Responses deltas immediately and the
@@ -77,21 +95,20 @@ type g2rStreamState struct {
 	createdAt int64
 	seq       int
 	started   bool
+	writeFailed bool
 	sawFinish bool
 	status    string
 	inGateway string
 	done      bool
 	failed    bool
 
-	text    strings.Builder
-	textLen int
-	msgID   string
-	textIdx int
 	nextIdx int
 
-	slots     map[string]*g2rStreamCall
-	slotOrder []string
+	order   []g2rOrderEntry
+	curMsg  *g2rStreamMsg
+	slots   map[string]*g2rStreamCall
 	totalArgs int
+	textTotal int
 
 	// usage is the authoritative terminal accounting. Intermediate chunks
 	// may carry running counts, but only the terminal chunk's own
@@ -104,6 +121,7 @@ type g2rStreamState struct {
 	chunkUsage bool
 
 	response string
+	modelVersion string
 	blocked  bool
 }
 
@@ -112,13 +130,11 @@ type g2rStreamState struct {
 // so there is no fragment cursor: args are validated, bounded and emitted
 // exactly once at arrival.
 type g2rStreamCall struct {
-	fcID      string
-	callID    string
-	name      string
-	args      strings.Builder
-	emitted   bool
-	outIdx    int
-	finalArgs string
+	fcID   string
+	callID string
+	name   string
+	args   string
+	outIdx int
 }
 
 func newG2RStreamState(publicModel string, lim Limits) *g2rStreamState {
@@ -127,13 +143,14 @@ func newG2RStreamState(publicModel string, lim Limits) *g2rStreamState {
 		limits:      lim,
 		respID:      newResponsesID("resp"),
 		createdAt:   responsesNowUnix(),
-		msgID:       newResponsesID("msg"),
-		textIdx:     -1,
 		slots:       map[string]*g2rStreamCall{},
 	}
 }
 
 func (s *g2rStreamState) writeEvent(w io.Writer, flush func(), name string, payload map[string]any) *RouterError {
+	if s.writeFailed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
+	}
 	payload["type"] = name
 	payload["sequence_number"] = s.seq
 	s.seq++
@@ -154,8 +171,14 @@ func (s *g2rStreamState) writeEvent(w io.Writer, flush func(), name string, payl
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream response exceeds the size bound"}
 	}
 	if _, err := w.Write(buf.Bytes()); err != nil {
+		// A downstream write failure is terminal: no further writes or
+		// reads may be attempted. Mark and stop; failAfterCommit no-ops.
+		s.writeFailed = true
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
 	}
+	// Any successful downstream write commits the stream: later failures
+	// are post-commit and must emit exactly one response.failed.
+	s.started = true
 	if flush != nil {
 		flush()
 	}
@@ -184,10 +207,12 @@ func (s *g2rStreamState) g2rSkeleton(status, incompleteReason string, output []a
 }
 
 func (s *g2rStreamState) ensureStarted(w io.Writer, flush func()) *RouterError {
+	if s.writeFailed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
+	}
 	if s.started {
 		return nil
 	}
-	s.started = true
 	if rerr := s.writeEvent(w, flush, "response.created", map[string]any{
 		"response": s.g2rSkeleton("in_progress", "", nil, nil),
 	}); rerr != nil {
@@ -199,10 +224,11 @@ func (s *g2rStreamState) ensureStarted(w io.Writer, flush func()) *RouterError {
 }
 
 // failAfterCommit reports an upstream failure in-band after commitment.
-// Best effort: a write failure here is terminal anyway. It emits at most
-// one response.failed per stream and never a success marker.
+// It emits at most one response.failed per stream and never a success
+// marker. Pre-commit failures emit no bytes. A downstream write failure
+// is terminal: no additional writes are attempted.
 func (s *g2rStreamState) failAfterCommit(w io.Writer, flush func()) {
-	if !s.started || s.done || s.failed {
+	if !s.started || s.done || s.failed || s.writeFailed {
 		return
 	}
 	s.failed = true
@@ -243,7 +269,9 @@ func (s *g2rStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 	if _, rerr := g2rValidateResponseEnvelope(data); rerr != nil {
 		return false, rerr
 	}
-	// Response identity must stay constant across chunks.
+	// Response identity must stay constant across chunks. The upstream
+	// model version is tracked the same way: a change before any success
+	// marker fails closed without leaking values.
 	if rawRID, ok := top["responseId"]; ok && !isNull(rawRID) {
 		var rid string
 		if err := json.Unmarshal(rawRID, &rid); err != nil || rid == "" {
@@ -254,6 +282,18 @@ func (s *g2rStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		} else if s.response != rid {
 			return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream changed its response identity"}
+		}
+	}
+	if rawMV, ok := top["modelVersion"]; ok && !isNull(rawMV) {
+		var mv string
+		if err := json.Unmarshal(rawMV, &mv); err != nil || mv == "" {
+			return false, bad
+		}
+		if s.modelVersion == "" {
+			s.modelVersion = mv
+		} else if s.modelVersion != mv {
+			return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream changed its model version"}
 		}
 	}
 	if rawPF, ok := top["promptFeedback"]; ok && !isNull(rawPF) {
@@ -271,7 +311,7 @@ func (s *g2rStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		// signal — and for a blocked prompt it IS the terminal: there is
 		// no finishReason chunk to wait for. Usage rides the same chunk.
 		if s.blocked {
-			if len(s.slots) > 0 {
+			if len(s.slots) > 0 || s.textTotal > 0 || len(s.order) > 0 {
 				return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream returned a contradictory blocked response"}
 			}
@@ -392,7 +432,7 @@ func (s *g2rStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 			return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned a contradictory blocked response"}
 		}
-		if s.blocked && len(s.slots) > 0 {
+		if s.blocked && (len(s.slots) > 0 || s.textTotal > 0) {
 			return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned a contradictory blocked response"}
 		}
@@ -403,19 +443,6 @@ func (s *g2rStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		s.sawFinish = true
 		s.status = status
 		s.inGateway = incomplete
-		// Every opened call must carry a complete args object now;
-		// partial-arg streaming was already refused at arrival.
-		for _, key := range s.slotOrder {
-			slot := s.slots[key]
-			args := slot.args.String()
-			if args == "" {
-				args = "{}"
-			}
-			if _, rerr := g2cCompactArgsObject("chunk.functionCall.args", json.RawMessage(args), s.limits); rerr != nil {
-				return false, rerr
-			}
-			slot.finalArgs = args
-		}
 		return true, nil
 	}
 	if s.blocked {

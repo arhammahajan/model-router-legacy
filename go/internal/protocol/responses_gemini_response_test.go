@@ -308,3 +308,89 @@ func TestGeminiToResponsesUnrepresentable(t *testing.T) {
 		t.Fatalf("array args: status = %d", rerr.Status)
 	}
 }
+
+func TestGeminiToResponsesToolFirstPreservesOrder(t *testing.T) {
+	usage, _ := json.Marshal(map[string]any{
+		"promptTokenCount": 4, "candidatesTokenCount": 6, "totalTokenCount": 10,
+	})
+	raw := `{"candidates":[{"content":{"role":"model","parts":[
+		{"functionCall":{"name":"f","args":{},"id":"call1"}},
+		{"text":"after"}]},
+		"finishReason":"STOP"}],"usageMetadata":` + string(usage) + `}`
+	decoded := g2rJSON(t, raw)
+	output := decoded["output"].([]any)
+	if len(output) != 2 {
+		t.Fatalf("output len = %d: %v", len(output), decoded["output"])
+	}
+	if output[0].(map[string]any)["type"] != "function_call" {
+		t.Fatalf("tool-first order lost: %v", decoded["output"])
+	}
+	if output[1].(map[string]any)["type"] != "message" {
+		t.Fatalf("tool-first order lost: %v", decoded["output"])
+	}
+	msg := output[1].(map[string]any)["content"].([]any)[0].(map[string]any)
+	if msg["text"] != "after" {
+		t.Fatalf("text = %v", msg)
+	}
+}
+
+func TestGeminiToResponsesInterleavedPreservesOrder(t *testing.T) {
+	usage, _ := json.Marshal(map[string]any{
+		"promptTokenCount": 4, "candidatesTokenCount": 6, "totalTokenCount": 10,
+	})
+	raw := `{"candidates":[{"content":{"role":"model","parts":[
+		{"text":"a"},
+		{"functionCall":{"name":"f","args":{},"id":"c1"}},
+		{"text":"b"}]},
+		"finishReason":"STOP"}],"usageMetadata":` + string(usage) + `}`
+	decoded := g2rJSON(t, raw)
+	output := decoded["output"].([]any)
+	if len(output) != 3 {
+		t.Fatalf("output len = %d: %v", len(output), decoded["output"])
+	}
+	if output[0].(map[string]any)["type"] != "message" ||
+		output[1].(map[string]any)["type"] != "function_call" ||
+		output[2].(map[string]any)["type"] != "message" {
+		t.Fatalf("interleaved order lost: %v", decoded["output"])
+	}
+	first := output[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]
+	second := output[2].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]
+	if first != "a" || second != "b" {
+		t.Fatalf("texts = %q %q", first, second)
+	}
+}
+
+func TestGeminiToResponsesRoleModelOnly(t *testing.T) {
+	usage, _ := json.Marshal(map[string]any{
+		"promptTokenCount": 4, "candidatesTokenCount": 6, "totalTokenCount": 10,
+	})
+	mk := func(roleFragment string) string {
+		return `{"candidates":[{"content":{` + roleFragment + `"parts":[{"text":"x"}]},
+			"finishReason":"STOP"}],"usageMetadata":` + string(usage) + `}`
+	}
+	// Explicit model role succeeds.
+	g2rJSON(t, mk(`"role":"model",`))
+	// Missing role stays allowed (consistent with existing policy).
+	g2rJSON(t, mk(``))
+	// Chat assistant alias is rejected on a Gemini response.
+	if rerr := g2rJSONErr(t, mk(`"role":"assistant",`)); rerr.Status != 502 {
+		t.Fatalf("assistant role: status = %d, want 502", rerr.Status)
+	}
+	// Malformed roles fail.
+	if rerr := g2rJSONErr(t, mk(`"role":42,`)); rerr.Status != 502 {
+		t.Fatalf("numeric role: status = %d, want 502", rerr.Status)
+	}
+}
+
+func TestGeminiToResponsesFilterCallsContradiction(t *testing.T) {
+	usage, _ := json.Marshal(map[string]any{
+		"promptTokenCount": 4, "candidatesTokenCount": 6, "totalTokenCount": 10,
+	})
+	raw := `{"candidates":[{"content":{"role":"model","parts":[
+		{"text":"x"},
+		{"functionCall":{"name":"f","args":{},"id":"c1"}}]},
+		"finishReason":"SAFETY"}],"usageMetadata":` + string(usage) + `}`
+	if rerr := g2rJSONErr(t, raw); rerr.Status != 502 {
+		t.Fatalf("filter+call: status = %d, want 502", rerr.Status)
+	}
+}

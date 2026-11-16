@@ -3,7 +3,8 @@
 // sentinel. The protocol terminal is the finishReason chunk: the translator
 // emits the Responses terminal and returns promptly without requiring EOF.
 // Truncation (EOF or an upstream `[DONE]` before the finish chunk) fails
-// without a success marker.
+// without a success marker. HTTP bodies end at the terminal; trailing bytes
+// are ignored by the transport and never treated as a next generation.
 package protocol
 
 import (
@@ -21,8 +22,8 @@ type GeminiToResponsesSSETranslator struct {
 
 // Translate reads Gemini SSE from r and writes Responses SSE events to w,
 // calling flush after each frame. It returns promptly after the valid
-// terminal (finishReason chunk) without requiring EOF; bytes after the
-// terminal belong to the next generation and are left unread.
+// terminal (finishReason chunk) without requiring EOF. Pre-commit failures
+// emit no bytes; post-commit failures emit exactly one response.failed.
 func (t *GeminiToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	s := newG2RStreamState(t.PublicModel, t.Limits)
 	br := bufio.NewReaderSize(r, 64*1024)
@@ -64,13 +65,16 @@ func (t *GeminiToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flu
 						return nil
 					}
 				}
+				s.failAfterCommit(w, flush)
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended without completion"}
 			}
+			s.failAfterCommit(w, flush)
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: err.Error()}
 		}
 		frameBytes += len(line) + 1
 		if frameBytes > t.Limits.MaxFrameBytes {
+			s.failAfterCommit(w, flush)
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
 		}
 		if line == "" {
@@ -86,8 +90,8 @@ func (t *GeminiToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flu
 			}
 			if terminal {
 				// Protocol terminal reached: return without requiring
-				// EOF. Bytes after the finish chunk belong to the next
-				// generation.
+				// EOF. The HTTP body ends here; trailing bytes are
+				// ignored by the transport.
 				if rerr := s.writeTerminal(w, flush); rerr != nil {
 					s.failAfterCommit(w, flush)
 					return rerr
