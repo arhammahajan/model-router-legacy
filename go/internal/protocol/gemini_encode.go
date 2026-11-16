@@ -1,0 +1,273 @@
+// Chat -> Gemini request encoding. One plan is built and encoded once;
+// there is no dry-run encoder that could drift from actual encoding.
+//
+// Wire contract (REST, not SDK-only kwargs):
+//   - model and generation method belong to the HTTP URL, never the body:
+//     no `model` or `stream` members are emitted here.
+//   - contents: ordered conversation turns; system prompts hoisted into
+//     systemInstruction (text only); assistant history with tool calls uses
+//     role `model` with functionCall parts; tool results use role `user`
+//     with functionResponse parts (the generate-content role table allows
+//     `user`/`model`; function responses ride as `user` turns carrying
+//     functionResponse parts, matching the Gemini 3 tool-combination shape).
+//   - tools: one entry carrying functionDeclarations; each declaration
+//     uses parametersJsonSchema (full JSON Schema, mutually exclusive with
+//     parameters) so the validated Chat schema is carried exactly with no
+//     OpenAPI-subset rewriting. Requires Gemini 2.5+; older models reject
+//     the field upstream (preserved, never silently rewritten).
+//   - toolConfig.functionCallingConfig: none->NONE, auto->AUTO, any/required
+//     ->ANY, specific->ANY+allowedFunctionNames. Omitted choice with tools
+//     omits toolConfig (server default AUTO).
+//   - generationConfig: temperature, topP (camelCase), maxOutputTokens,
+//     stopSequences (at most 5, enforced at decode).
+//
+// History identity: Chat call/result IDs are preserved exactly on the wire
+// (functionCall.id / functionResponse.id, supported on v1beta1 for Gemini 3+;
+// older models reject unknown id fields upstream and that 400 is preserved,
+// never silently dropped). Consecutive tool results are merged into one
+// `user` content so all responses follow all calls in one turn.
+//
+// Sources:
+//   - GenerateContentRequest contents/systemInstruction/tools/toolConfig/
+//     generationConfig
+//     (https://ai.google.dev/api/generate-content#method:-models.generateContent)
+//   - parameters vs parametersJsonSchema mutual exclusivity
+//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1beta1/FunctionDeclaration)
+//   - functionCall/functionResponse id matching
+//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/function-calling)
+package protocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// EncodeGeminiRequest renders the IR as a Gemini generateContent request
+// body. The model name and streaming method live in the HTTP URL and are
+// never emitted here.
+func EncodeGeminiRequest(g *Generation) ([]byte, *RouterError) {
+	contents, sysInstr, rerr := c2gEncodeContents(g.Messages)
+	if rerr != nil {
+		return nil, rerr
+	}
+	body := map[string]any{
+		"contents": contents,
+	}
+	if sysInstr != nil {
+		body["systemInstruction"] = sysInstr
+	}
+	if len(g.Tools) > 0 {
+		decls := make([]any, 0, len(g.Tools))
+		for _, t := range g.Tools {
+			schema := t.Schema
+			if len(schema) == 0 {
+				schema = json.RawMessage(`{"type":"object"}`)
+			}
+			entry := map[string]any{"name": t.Name, "parametersJsonSchema": json.RawMessage(append(json.RawMessage(nil), schema...))}
+			if t.Description != "" {
+				entry["description"] = t.Description
+			}
+			decls = append(decls, entry)
+		}
+		body["tools"] = []any{map[string]any{"functionDeclarations": decls}}
+		if cfg := c2gToolConfig(g); cfg != nil {
+			body["toolConfig"] = cfg
+		}
+	} else if g.Choice != nil && g.Choice.Mode == "none" {
+		// No tools to constrain: omitting toolConfig already means no
+		// calls, so nothing is emitted.
+	}
+	var genCfg map[string]any
+	if g.Temperature != nil {
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["temperature"] = *g.Temperature
+	}
+	if g.TopP != nil {
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["topP"] = *g.TopP
+	}
+	if g.MaxTokens != nil {
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["maxOutputTokens"] = *g.MaxTokens
+	}
+	if len(g.Stop) > 0 {
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["stopSequences"] = g.Stop
+	}
+	if genCfg != nil {
+		body["generationConfig"] = genCfg
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
+	}
+	return out, nil
+}
+
+// c2gToolConfig maps the IR tool choice onto Gemini functionCallingConfig.
+// Modes per the REST contract: AUTO (default), ANY (constrained to calls),
+// NONE (no calls). A named choice constrains ANY to one allowed name.
+func c2gToolConfig(g *Generation) map[string]any {
+	if g.Choice == nil {
+		return nil
+	}
+	switch g.Choice.Mode {
+	case "none":
+		return map[string]any{"functionCallingConfig": map[string]any{"mode": "NONE"}}
+	case "auto":
+		return map[string]any{"functionCallingConfig": map[string]any{"mode": "AUTO"}}
+	case "any":
+		return map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY"}}
+	case "specific":
+		return map[string]any{"functionCallingConfig": map[string]any{
+			"mode": "ANY", "allowedFunctionNames": []string{g.Choice.Name},
+		}}
+	default:
+		return nil
+	}
+}
+
+// c2gEncodeContents renders IR messages as Gemini contents plus an optional
+// systemInstruction. System texts are hoisted; everything else keeps caller
+// order. Consecutive tool results merge into one `user` content so all
+// function responses follow all function calls in the turn.
+func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
+	callNames := map[string]string{}
+	for _, m := range msgs {
+		for _, tc := range m.ToolCalls {
+			if _, dup := callNames[tc.ID]; dup {
+				continue
+			}
+			callNames[tc.ID] = tc.Name
+		}
+	}
+	var sysTexts []string
+	var contents []any
+	var pendingFR []any
+	flushFR := func() {
+		if len(pendingFR) == 0 {
+			return
+		}
+		contents = append(contents, map[string]any{"role": "user", "parts": pendingFR})
+		pendingFR = nil
+	}
+	for i, m := range msgs {
+		switch m.Role {
+		case RoleSystem:
+			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries tools on a system message", i)}
+			}
+			for _, t := range m.Texts {
+				sysTexts = append(sysTexts, t.Text)
+			}
+		case RoleUser:
+			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a user message", i)}
+			}
+			flushFR()
+			var sb strings.Builder
+			for _, t := range m.Texts {
+				sb.WriteString(t.Text)
+			}
+			contents = append(contents, map[string]any{
+				"role": "user", "parts": []any{map[string]any{"text": sb.String()}},
+			})
+		case RoleAssistant:
+			if len(m.Results) > 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries tool results on an assistant message", i)}
+			}
+			flushFR()
+			var parts []any
+			var sb strings.Builder
+			for _, t := range m.Texts {
+				sb.WriteString(t.Text)
+			}
+			if sb.Len() > 0 {
+				parts = append(parts, map[string]any{"text": sb.String()})
+			}
+			for _, tc := range m.ToolCalls {
+				if strings.TrimSpace(tc.ID) == "" {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'messages[%d].tool_calls' history entries require stable IDs", i)}
+				}
+				args := tc.Arguments
+				if len(args) == 0 {
+					args = json.RawMessage("{}")
+				}
+				// Arguments were validated as a JSON object at decode
+				// time and preserved as compact raw JSON: embed them
+				// verbatim so large integers survive exactly.
+				fc := map[string]any{"name": tc.Name, "args": json.RawMessage(append(json.RawMessage(nil), args...))}
+				// Preserve the Chat identity exactly. v1beta1 Gemini 3+
+				// matches responses by id; older models reject the
+				// field upstream (preserved 400, never dropped here).
+				fc["id"] = tc.ID
+				parts = append(parts, map[string]any{"functionCall": fc})
+			}
+			if len(parts) == 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries no translatable content", i)}
+			}
+			contents = append(contents, map[string]any{"role": "model", "parts": parts})
+		case RoleTool:
+			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries non-result state on a tool message", i)}
+			}
+			if len(m.Results) == 0 {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' has no tool results", i)}
+			}
+			for _, r := range m.Results {
+				if strings.TrimSpace(r.CallID) == "" {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'messages[%d].tool_call_id' is required on tool messages", i)}
+				}
+				name, ok := callNames[r.CallID]
+				if !ok || name == "" {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'messages[%d]' references an unmatched tool call identity", i)}
+				}
+				fr := map[string]any{
+					"name":     name,
+					"response": map[string]any{"output": r.Content},
+					"id":       r.CallID,
+				}
+				pendingFR = append(pendingFR, map[string]any{"functionResponse": fr})
+			}
+		}
+	}
+	flushFR()
+	var sysInstr map[string]any
+	// Hoist system turns into systemInstruction (text only). Empty system
+	// texts contribute empty parts which the upstream rejects, so only
+	// non-empty system text is carried; an all-empty system block is
+	// omitted rather than sent as an empty instruction.
+	var sysParts []any
+	for _, t := range sysTexts {
+		if t == "" {
+			continue
+		}
+		sysParts = append(sysParts, map[string]any{"text": t})
+	}
+	if len(sysParts) > 0 {
+		sysInstr = map[string]any{"parts": sysParts}
+	}
+	if len(contents) == 0 {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'messages' must contain at least one translatable message"}
+	}
+	return contents, sysInstr, nil
+}
