@@ -45,103 +45,20 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // TranslateAnthropicJSONToGemini converts one Anthropic Messages response
-// into a GenerateContentResponse for the public model name. The public
-// model is stamped as modelVersion and the upstream Anthropic id is
-// preserved as responseId; the candidate index is always 0.
+// into a GenerateContentResponse for the public model name. Compatibility
+// wrapper selecting (Anthropic source decoder, Gemini target encoder); it
+// retains no pair semantics of its own.
 func TranslateAnthropicJSONToGemini(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var top map[string]json.RawMessage
-	if err := dec.Decode(&top); err != nil || top == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	obj, rerr := c2gemStrictObject(raw, map[string]bool{
-		"id": true, "type": true, "role": true, "model": true,
-		"content": true, "stop_reason": true, "stop_sequence": true, "usage": true,
-	}, "response")
+	resp, rerr := DecodeAnthropicResponse(raw, lim)
 	if rerr != nil {
 		return nil, rerr
 	}
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	var typ, role string
-	if err := json.Unmarshal(obj["type"], &typ); err != nil || typ != "message" {
-		return nil, bad
-	}
-	if err := json.Unmarshal(obj["role"], &role); err != nil || role != "assistant" {
-		return nil, bad
-	}
-	var upstreamID string
-	if rawID, ok := obj["id"]; !ok || isNull(rawID) || json.Unmarshal(rawID, &upstreamID) != nil || strings.TrimSpace(upstreamID) == "" {
-		return nil, bad
-	}
-	if _, rerr := responseString(obj, "model"); rerr != nil {
-		return nil, rerr
-	}
-	rawStop, ok := obj["stop_reason"]
-	if !ok || isNull(rawStop) {
-		return nil, bad
-	}
-	var stop string
-	if err := json.Unmarshal(rawStop, &stop); err != nil {
-		return nil, bad
-	}
-	finishReason, rerr := a2gemFinishReason(stop)
-	if rerr != nil {
-		return nil, rerr
-	}
-	// The matched stop sequence is documented harmless metadata: it echoes
-	// the request's own stop_sequences. A well-formed echo is ignored;
-	// a mistyped one fails closed.
-	if rawSS, ok := obj["stop_sequence"]; ok && !isNull(rawSS) {
-		var ss string
-		if err := json.Unmarshal(rawSS, &ss); err != nil {
-			return nil, bad
-		}
-	}
-	rawUsage, ok := obj["usage"]
-	if !ok || isNull(rawUsage) {
-		return nil, bad
-	}
-	usage, rerr := a2gemUsage(rawUsage)
-	if rerr != nil {
-		return nil, rerr
-	}
-	rawContent, ok := obj["content"]
-	if !ok || isNull(rawContent) {
-		return nil, bad
-	}
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(rawContent, &blocks); err != nil || blocks == nil {
-		return nil, bad
-	}
-	parts, rerr := a2gemResponseParts(blocks, lim)
-	if rerr != nil {
-		return nil, rerr
-	}
-	out := map[string]any{
-		"candidates": []any{map[string]any{
-			"content":      map[string]any{"role": "model", "parts": parts},
-			"index":        0,
-			"finishReason": finishReason,
-		}},
-		"modelVersion": publicModel,
-		"responseId":   upstreamID,
-	}
-	if usage != nil {
-		out["usageMetadata"] = usage
-	}
-	data, err := json.Marshal(out)
-	if err != nil {
-		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-	}
-	return data, nil
+	return EncodeGeminiResponse(resp, publicModel)
 }
 
 // a2gemFinishReason maps an Anthropic stop reason onto the Gemini
@@ -176,150 +93,6 @@ func a2gemToolName(name string) *RouterError {
 		}
 	}
 	return nil
-}
-
-// a2gemResponseParts validates Anthropic content blocks and renders the
-// ordered Gemini parts. Text comes through in block order, then complete
-// tool_use blocks become functionCall parts with raw-exact arguments.
-// Validation is closed per kind: text allows only type/text/citations and
-// tool_use allows only type/id/name/input; cross-kind members and unknown
-// members fail closed (null policy matches c2gemStrictObject: unknown
-// members are never ignored). Complete tool_use requires a present input
-// object — missing or null never invents {} — verified against the primary
-// Messages contract. Anything without a Gemini representation fails closed.
-func a2gemResponseParts(blocks []json.RawMessage, lim Limits) ([]any, *RouterError) {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrepresentable := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Gemini representation", what)}
-	}
-	parts := []any{}
-	var totalArgs int
-	toolCount := 0
-	seenIDs := map[string]bool{}
-	for bi, braw := range blocks {
-		var kindProbe map[string]json.RawMessage
-		if err := json.Unmarshal(braw, &kindProbe); err != nil || kindProbe == nil {
-			return nil, bad
-		}
-		var btype string
-		if rawT, ok := kindProbe["type"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &btype) != nil {
-			return nil, bad
-		}
-		what := fmt.Sprintf("response.content[%d]", bi)
-		switch btype {
-		case "text":
-			b, rerr := c2gemStrictObject(braw, map[string]bool{
-				"type": true, "text": true, "citations": true,
-			}, what)
-			if rerr != nil {
-				return nil, rerr
-			}
-			rawText, ok := b["text"]
-			if !ok || isNull(rawText) {
-				return nil, bad
-			}
-			var text string
-			if err := json.Unmarshal(rawText, &text); err != nil {
-				return nil, bad
-			}
-			if rawCit, ok := b["citations"]; ok && !isNull(rawCit) {
-				var cits []json.RawMessage
-				if err := json.Unmarshal(rawCit, &cits); err != nil || len(cits) > 0 {
-					return nil, unrepresentable(fmt.Sprintf("response.content[%d].citations", bi))
-				}
-			}
-			if text != "" {
-				parts = append(parts, map[string]any{"text": text})
-			}
-		case "tool_use":
-			b, rerr := c2gemStrictObject(braw, map[string]bool{
-				"type": true, "id": true, "name": true, "input": true,
-			}, what)
-			if rerr != nil {
-				return nil, rerr
-			}
-			toolCount++
-			if toolCount > lim.MaxToolCalls {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
-			}
-			rawID, okID := b["id"]
-			rawName, okName := b["name"]
-			if !okID || !okName {
-				return nil, bad
-			}
-			var toolID, toolName string
-			if err := json.Unmarshal(rawID, &toolID); err != nil {
-				return nil, bad
-			}
-			if err := validateCallID(toolID, lim); err != nil {
-				return nil, bad
-			}
-			if err := json.Unmarshal(rawName, &toolName); err != nil {
-				return nil, bad
-			}
-			if rerr := a2gemToolName(toolName); rerr != nil {
-				return nil, rerr
-			}
-			if seenIDs[toolID] {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream returned conflicting tool call identities"}
-			}
-			seenIDs[toolID] = true
-			rawInput, ok := b["input"]
-			if !ok || isNull(rawInput) {
-				return nil, bad
-			}
-			compacted, rerr := compactObject(rawInput)
-			if rerr != nil {
-				return nil, rerr
-			}
-			if len(compacted) > lim.MaxArgsChars {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-			}
-			args := compacted
-			totalArgs += len(args)
-			if totalArgs > lim.MaxStreamArgsChars {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-			}
-			parts = append(parts, map[string]any{"functionCall": map[string]any{
-				"name": toolName, "args": json.RawMessage(args), "id": toolID,
-			}})
-		default:
-			// Thinking and redacted-thinking blocks, server tools and
-			// their results, media, citations and any unknown block have
-			// no Gemini representation and fail the translation,
-			// including in lossy mode.
-			return nil, unrepresentable(btype)
-		}
-	}
-	return parts, nil
-}
-
-// a2gemUsage validates one Anthropic usage object and renders the Gemini
-// usageMetadata contract. Only the documented scalar counters cross the
-// bridge; the TTL cache breakdown, thinking breakdown, server-tool counts
-// and service/geo/speed members have no Gemini representation and fail
-// closed when non-null. Explicit null means absent.
-func a2gemUsage(raw json.RawMessage) (map[string]any, *RouterError) {
-	obj, rerr := c2gemStrictObject(raw, map[string]bool{
-		"input_tokens": true, "output_tokens": true,
-		"cache_creation_input_tokens": true, "cache_read_input_tokens": true,
-		"cache_creation": true, "output_tokens_details": true,
-		"server_tool_use": true, "service_tier": true,
-		"speed": true, "inference_geo": true,
-	}, "response.usage")
-	if rerr != nil {
-		return nil, rerr
-	}
-	u, rerr := a2gemReadCounters(obj, true, true)
-	if rerr != nil {
-		return nil, rerr
-	}
-	if rerr := a2gemRejectBilling(obj, "response.usage"); rerr != nil {
-		return nil, rerr
-	}
-	return a2gemUsageFromScalars(u.input, u.creation, u.read, u.output)
 }
 
 // a2gemCounters holds validated Anthropic token scalars.

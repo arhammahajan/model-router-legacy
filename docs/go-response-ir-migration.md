@@ -266,3 +266,57 @@ reasoning/refusal/long-ID/bigint tests all green; full
 Remaining: three independent source-decoder rows (Anthropic, Responses,
 Gemini complete decoders) can now spawn AFTER this API is stable; no
 claim is made that all responses or streams are IR-migrated yet.
+
+## 9. Unit 3 landed: Anthropic complete-response row (this revision)
+
+All three Anthropic-upstream complete JSON paths now select
+(`DecodeAnthropicResponse`, target encoder) with no per-pair reparsing:
+`TranslateAnthropicJSON` → `EncodeChatResponse`,
+`TranslateAnthropicJSONToGemini` → `EncodeGeminiResponse`,
+`TranslateAnthropicJSONToResponses` → `EncodeResponsesResponse`.
+The three names remain as thin compatibility wrappers (decode+encode,
+no semantic policy); server callers needed no change.
+
+Deleted pair-owned JSON logic (stream/shared helpers kept): the three
+`Translate*` bodies, `a2gemResponseParts` + `a2gemUsage` (JSON-only),
+`a2rDecodeContent` + `a2rItem`/`a2rToolCall` (JSON-only). Kept in place
+for streaming: `a2gemFinishReason`, `a2gemToolName`, `a2gemCounters`/
+`a2gemReadCounters`/`a2gemRejectBilling`/`a2gemUsageFromScalars`,
+`a2rResponsesStatus`, `a2rRenderUsage`, `parseAnthropicUsage`/
+`anthropicUsage`, `strictObject`, `compactObject`, `chatFinishReason`,
+`responseInt`/`responseString`/`isNull`, `c2gemStrictObject`/
+`responsesStrictObject` (other files, untouched).
+
+Deliberate strictness (new refusal vs old silent default): complete
+`tool_use.input` missing/null now 502 (old Chat/Responses defaulted
+`{}`; Gemini already refused). Per-kind closed blocks (old Chat
+envelope allowed cross-kind members). Aggregate `MaxStreamArgsChars`
+now enforced at decode (previously Gemini-only). Empty text spans
+retained as IR items per target emission policy.
+
+Preserved (proven by `response_anthropic_cutover_test.go` wrapper
+cross-product + `response_anthropic_ir_test.go` source proof):
+inclusive prompt (input+creation+read once), Chat full prompt, Gemini
+cached=read-only, Responses cache details, canonical ordered blocks,
+`stop_sequence`→Responses refuse (618f95f) with Chat/Gemini stop,
+refusal→Chat content_filter / Responses incomplete+content_filter /
+Gemini refuse, call-less `tool_use`→Responses refuse, opaque call IDs
+(bounded, never 64-char name grammar), exact 9007199254740993,
+value-free errors (ee3c76d), public-model stamping (Gemini preserves
+upstream id as responseId; Chat/Responses mint).
+
+Known red (not weakened, reported to root): `TestResponseStrictness`
+null-input positive now 502 (deliberate bugfix above, old fixture
+obsolete); `TestAnthropicJSONToGeminiUnrepresentable` "bad name" now
+passes Gemini (shared gate passes names to Gemini per Unit 2 Chat-row
+precedent; old `a2gemToolName` refused). Mutation proof: weakening
+`DecodeAnthropicResponse` input check reds
+`TestAnthropicCutoverInputRequired`; disabling the `stop_sequence`
+gate reds `TestAnthropicIRStopSequenceDestinationPolicy`.
+
+Proof: `response_anthropic_cutover_test.go` (8 tests: shared decode,
+order, cache, finish gates, identities, input-required, closed world,
+empty spans); `build/vet/gofmt` clean; `go test ./...` red only on
+the two noted cases; 222 external + 78 runner green; `-race`
+protocol red only on the same two. Claim: Anthropic complete row
+cut over; other two source rows and all streams remain unmigrated.
