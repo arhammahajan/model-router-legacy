@@ -1,53 +1,46 @@
 // Gemini -> Chat streaming: bounded incremental event/state machine shared
 // by the SSE and JSON-array framings.
 //
-// Event/state contract (grounded in the current official Gemini REST
-// contract; verify before broadening):
+// Event/state contract (current Gemini REST reference,
+// https://ai.google.dev/api/generate-content; verify before broadening):
 //
-//   - Framings: `POST ...:streamGenerateContent` returns a streamed JSON
-//     array by default; `?alt=sse` returns SSE `data:` frames with no
-//     `event:`/`id:` fields and no `[DONE]` sentinel. Each frame/element is
-//     one partial GenerateContentResponse.
-//     (https://aistudio.google.com/api-reference/generate-content/stream-generate-content)
-//   - Chunk = partial GenerateContentResponse: `usageMetadata` is present on
-//     every chunk (running candidatesTokenCount; the last chunk is
-//     authoritative); `modelVersion`/`responseId` repeat per chunk with a
-//     constant responseId; `finishReason` appears only once, on the last
-//     chunk; text deltas concatenate; the final chunk may carry an empty-text
-//     part (parsers must not drop empty parts, and must keep reading until
-//     finishReason appears).
-//     (https://aistudio.google.com/api-reference/generate-content/stream-generate-content)
+//   - Framings: `POST ...:streamGenerateContent` streams partial
+//     GenerateContentResponse values: a streamed JSON array by default, or
+//     `data:` SSE frames with `?alt=sse` (no `event:`/`id:` fields and no
+//     `[DONE]` sentinel). Each frame/element is one partial
+//     GenerateContentResponse.
+//   - Chunk = partial GenerateContentResponse: `usageMetadata` carries the
+//     running token counts and the last chunk is authoritative;
+//     `modelVersion`/`responseId` repeat per chunk with a constant
+//     responseId; `finishReason` appears on the terminal chunk; text deltas
+//     concatenate; the terminal chunk may carry an empty-text part (parsers
+//     must not drop empty parts, and must keep reading until finishReason
+//     appears).
 //   - Content parts: `text`, `functionCall{name,args,id?}`,
-//     `functionResponse{name,response,id?}`, media, `thought`/`thoughtSignature`,
-//     `executableCode`/`codeExecutionResult`.
-//     (https://aistudio.google.com/api-reference/generate-content/generate-content)
-//   - FunctionCall id is optional (v1beta1, Gemini 3+); the client echoes it
-//     back in the matching functionResponse id. Parallel calls in one
-//     response carry distinct ids; sequential steps repeat the contract per
-//     turn.
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/function-calling)
+//     `functionResponse{name,response,id?}`, media, `thought`/
+//     `thoughtSignature`, `executableCode`/`codeExecutionResult`. Part data
+//     is a oneof union: at most one content payload per part.
+//   - FunctionCall id is optional; the client echoes it back in the
+//     matching functionResponse id. Parallel calls in one response carry
+//     distinct ids; sequential steps repeat the contract per turn.
 //   - Partial-arg streaming (`partialArgs`/`willContinue`) is a separate
-//     incremental-arg contract with JSON-Path deltas.
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/Content)
-//     Initial scope supports only complete args objects; partialArgs and
-//     willContinue=true are explicitly refused until reviewed.
+//     incremental-arg contract. Initial scope supports only complete args
+//     objects; partialArgs and willContinue=true are explicitly refused
+//     until reviewed.
 //   - Thought signatures preserve reasoning state across turns and must be
 //     returned verbatim in their original part; merging or dropping them
-//     breaks multi-step tool use.
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thought-signatures)
-//     Initial scope has no reviewed thought mapping: any thought part,
-//     thoughtSignature, or opaque signature fails closed (502), never
-//     stripped or merged into ordinary text.
+//     breaks multi-step tool use. Initial scope has no reviewed thought
+//     mapping: any thought part, thoughtSignature, or opaque signature
+//     fails closed (502), never stripped or merged into ordinary text.
 //   - Token accounting: promptTokenCount already includes the cached share;
-//     totalTokenCount = prompt + candidates + tool-use prompt + thoughts.
-//     (https://aistudio.google.com/api-reference/generate-content)
-//     Initial scope supports only zero thought/tool-use accounting (nonzero
-//     fails closed); totals and the cache subset are exact with overflow
-//     checks, and Chat prompt_tokens never double-counts the cache.
+//     totalTokenCount equals prompt + tool-use prompt + thoughts +
+//     candidates. Initial scope supports only zero thought/tool-use
+//     accounting (nonzero fails closed); totals and the cache subset are
+//     exact with overflow checks, and Chat prompt_tokens never
+//     double-counts the cache.
 //   - Finish reasons: STOP (natural/stop sequence), MAX_TOKENS,
-//     SAFETY/RECITATION/BLOCKLIST/PROHIBITED_CONTENT/SPII and image-safety
-//     variants, MALFORMED_FUNCTION_CALL, and others.
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse)
+//     SAFETY/RECITATION/BLOCKLIST/PROHIBITED_CONTENT/SPII/LANGUAGE and
+//     image-safety variants, MALFORMED_FUNCTION_CALL, and others.
 //     Safety-family reasons map to Chat `content_filter`, never to an
 //     ordinary stop; anything else without a reviewed mapping fails closed.
 //   - Terminal rules are framing-distinct: SSE ends with the finishReason
@@ -55,13 +48,17 @@
 //     array ends with the finishReason element followed by the closing `]`
 //     (EOF before `]` is truncation). Neither framing fabricates a finish or
 //     `[DONE]` on truncation, and no events are accepted after the terminal.
+//     A bare `]` after a comma is a trailing comma (invalid JSON), never a
+//     terminal.
 //
 // Downstream framing is Chat data-only chunks plus a terminal
-// `data: [DONE]`. The translator returns promptly at the protocol terminal
-// without requiring upstream EOF; bytes after the terminal belong to the
-// next generation and are left unread. After commitment, downstream write
-// failures stop upstream reads immediately; no synthetic `[DONE]` is emitted
-// after a failure.
+// `data: [DONE]`, per the Chat Completions streaming contract
+// (https://platform.openai.com/docs/api-reference/chat/streaming). The
+// translator returns promptly at the protocol terminal without requiring
+// upstream EOF; bytes after the terminal belong to the next generation and
+// are left unread. After commitment, downstream write failures stop
+// upstream reads immediately; no synthetic `[DONE]` is emitted after a
+// failure.
 //
 // Bounds: frames/elements MaxFrameBytes (8MB), one call MaxArgsChars (1MB),
 // total args MaxStreamArgsChars (8MB), distinct tool calls 1024. Text deltas

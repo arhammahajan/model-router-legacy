@@ -32,6 +32,59 @@ const maxLossRecords = 64
 // DecodeChatRequest decodes raw JSON Chat request bytes into the IR plus the
 // planned losses. It performs no I/O.
 func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterError) {
+	return decodeChatSource(raw, lim, chatSourcePolicy{
+		dest:         chatDestAnthropic,
+		decodeTool:   decodeChatToolAnthropic,
+		validateLoss: validateLossField,
+	})
+}
+
+// decodeChatToolAnthropic adapts decodeChatTool to the shared source
+// policy hook. The Anthropic destination carries no strict slot in the
+// reviewed scope: an explicit bool is validated and otherwise ignored.
+func decodeChatToolAnthropic(i int, item map[string]json.RawMessage, lim Limits, _ func(string, string)) (*ToolDef, *RouterError) {
+	return decodeChatTool(i, item, lim)
+}
+
+// chatDest selects the destination contract for the shared Chat source
+// validator. The three Chat ingress entrypoints share one source contract
+// and differ only where the destination wire contract differs.
+type chatDest int
+
+const (
+	// chatDestAnthropic targets the Anthropic bridge (DecodeChatRequest).
+	chatDestAnthropic chatDest = iota
+	// chatDestResponses targets the Responses bridge.
+	chatDestResponses
+	// chatDestGemini targets the Gemini bridge.
+	chatDestGemini
+)
+
+// chatSourcePolicy is the typed destination policy for decodeChatSource:
+// one private Chat source validator plus per-destination hooks, so the
+// ~400-line top-level decode is written once instead of three times.
+// Wrappers preserve the public Decode* APIs and their exact loss and
+// error behavior; no serialize/decode intermediate is involved.
+type chatSourcePolicy struct {
+	dest chatDest
+	// decodeTool validates one ordinary function tool for the destination.
+	decodeTool func(i int, item map[string]json.RawMessage, lim Limits, lose func(string, string)) (*ToolDef, *RouterError)
+	// validateLoss validates a known-but-unbridged top-level field for
+	// the destination. The Anthropic and Responses validators differ
+	// observably (quoted numerics, audio/prediction shapes), so each
+	// destination keeps its own function rather than a merged one.
+	validateLoss func(key string, raw json.RawMessage, lose func(string, string)) *RouterError
+	// storeLossReason diagnoses an explicit store:true for destinations
+	// without stored state. Unused for the Anthropic destination, which
+	// routes store through validateLoss instead.
+	storeLossReason string
+}
+
+// decodeChatSource validates a Chat Completions request body into the IR
+// under the destination policy. Malformed known fields and unknown nested
+// members are validation errors in both modes; well-formed known fields
+// without a reviewed destination mapping become diagnosed losses.
+func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -75,12 +128,6 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		g.Stream = b
 	}
 
-	// metadata: same-protocol only (mirrors Python); not overridable by lossy.
-	if _, ok := top["metadata"]; ok {
-		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: "OpenAI metadata requires a same-protocol route"}
-	}
-
 	// Closed field gate: every admitted field is represented, diagnosed, or
 	// rejected. Known-but-unbridged fields are validated for shape first; a
 	// malformed value is a 400 even in lossy mode.
@@ -91,6 +138,39 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 			"tools", "tool_choice", "parallel_tool_calls", "extra_body":
 			// handled below
 		default:
+			if key == "metadata" {
+				// Same-protocol route: never silently dropped. The
+				// Anthropic entrypoint rejects any metadata key; the
+				// Responses and Gemini entrypoints treat null as
+				// absent and reject any present value.
+				if pol.dest == chatDestAnthropic {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: "OpenAI metadata requires a same-protocol route"}
+				}
+				if rawM, ok := top[key]; ok && !isNull(rawM) {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: "OpenAI metadata requires a same-protocol route"}
+				}
+				continue
+			}
+			if key == "store" && pol.dest != chatDestAnthropic {
+				// Destinations without stored state: explicit false
+				// matches exactly; true would change the request and is
+				// a diagnosed loss. Malformed is 400.
+				rawS := top[key]
+				if isNull(rawS) {
+					continue
+				}
+				var b bool
+				if err := json.Unmarshal(rawS, &b); err != nil {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: "'store' must be bool"}
+				}
+				if b {
+					loseDrop("store", pol.storeLossReason)
+				}
+				continue
+			}
 			if knownChatField(key) {
 				if key == "n" {
 					// n is validated with the numeric fields below.
@@ -99,7 +179,7 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 				if isNull(top[key]) {
 					continue // explicit null means absent.
 				}
-				if rerr := validateLossField(key, top[key], loseDrop); rerr != nil {
+				if rerr := pol.validateLoss(key, top[key], loseDrop); rerr != nil {
 					return nil, nil, rerr
 				}
 				continue
@@ -114,15 +194,46 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		if !ok || isNull(raw) {
 			return nil, nil
 		}
-		var n json.Number
-		if err := json.Unmarshal(raw, &n); err != nil {
+		if pol.dest != chatDestAnthropic {
+			// Reject quoted numerics: encoding/json coerces some quoted
+			// values into json.Number, so check the literal first. The
+			// Anthropic entrypoint predates this guard and keeps its
+			// historical behavior verbatim.
+			lit := strings.TrimSpace(string(raw))
+			if lit == "" {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' must be a number", key)}
+			}
+			if lit[0] == '"' || lit[0] == '\'' {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' must be a number", key)}
+			}
+			if lit[0] != '-' && lit[0] != '+' && (lit[0] < '0' || lit[0] > '9') && lit[0] != '.' {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' must be a number", key)}
+			}
+		}
+		if pol.dest == chatDestAnthropic {
+			var n json.Number
+			if err := json.Unmarshal(raw, &n); err != nil {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' must be a number", key)}
+			}
+			f, err := n.Float64()
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'body' must contain finite JSON numbers"}
+			}
+			if f < min || f > max {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' is outside the supported numeric range", key)}
+			}
+			return &f, nil
+		}
+		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
+		if rerr != nil {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s' must be a number", key)}
-		}
-		f, err := n.Float64()
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'body' must contain finite JSON numbers"}
 		}
 		if f < min || f > max {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -177,7 +288,11 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		}
 	}
 
-	// stop: string or array of strings.
+	// stop: string or array of strings. The Anthropic destination preserves
+	// it; Responses has no stop-sequence contract in the reviewed scope
+	// (well-formed values are a diagnosed loss); Gemini maps it onto
+	// generationConfig.stopSequences (at most 5 entries: more than that has
+	// no exact mapping and is diagnosed, never truncated).
 	if rawStop, ok := top["stop"]; ok && !isNull(rawStop) {
 		var single string
 		if err := json.Unmarshal(rawStop, &single); err == nil {
@@ -196,6 +311,18 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 				}
 				g.Stop = append(g.Stop, s)
 			}
+		}
+		switch pol.dest {
+		case chatDestResponses:
+			g.Stop = nil
+			loseDrop("stop", "no reviewed bridge mapping")
+		case chatDestGemini:
+			if len(g.Stop) > 5 {
+				loseDrop("stop", "Gemini stopSequences supports at most 5 entries")
+				g.Stop = nil
+			}
+		case chatDestAnthropic:
+			// Preserved exactly.
 		}
 	}
 
@@ -230,7 +357,10 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 	}
 
 	// extra_body: closed generation extension. Known members are strictly
-	// typed; unknown members are validation errors in both modes.
+	// typed; unknown members are validation errors in both modes. top_k is
+	// an Anthropic-native control: the Anthropic destination stashes it
+	// for the encoder, while the Responses and Gemini destinations
+	// diagnose it (never forwarded as a foreign topK).
 	var extraTopK *int
 	if rawEB, ok := top["extra_body"]; ok && !isNull(rawEB) {
 		var eb map[string]json.RawMessage
@@ -246,8 +376,12 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 						Msg: "Unsupported or invalid extra_body generation extension"}
 				}
-				tk := int(i)
-				extraTopK = &tk
+				if pol.dest == chatDestAnthropic {
+					tk := int(i)
+					extraTopK = &tk
+				} else {
+					loseDrop("extra_body."+k, "no reviewed bridge mapping")
+				}
 			case "min_p", "repetition_penalty":
 				f, rerr := jsonFinite(v, "Unsupported or invalid extra_body generation extension")
 				if rerr != nil {
@@ -267,7 +401,7 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		}
 	}
 
-	// messages.
+	// messages: destination-neutral text-plus-ordinary-tools scope.
 	rawMsgs, ok := top["messages"]
 	if !ok || isNull(rawMsgs) {
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -279,8 +413,8 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 	}
 	g.Messages = msgs
 
-	// tools: ordinary JSON-schema function tools only in milestone 2. Any
-	// other tool type is rejected specifically, in both modes.
+	// tools: ordinary JSON-schema function tools only in the reviewed
+	// scope. Any other tool type is rejected specifically, in both modes.
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		var arr []map[string]json.RawMessage
 		if err := json.Unmarshal(rawTools, &arr); err != nil {
@@ -289,7 +423,7 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		}
 		names := map[string]bool{}
 		for i, item := range arr {
-			def, rerr := decodeChatTool(i, item, lim)
+			def, rerr := pol.decodeTool(i, item, lim, loseDrop)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
@@ -312,14 +446,20 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 		g.Choice = choice
 	}
 
-	// parallel_tool_calls: explicit bool; null means absent.
+	// parallel_tool_calls: explicit bool; null means absent. Gemini has no
+	// parallel-disable mapping in the reviewed contract: false is a
+	// diagnosed loss, true (or omitted) is exact.
 	if rawPTC, ok := top["parallel_tool_calls"]; ok && !isNull(rawPTC) {
 		var b bool
 		if err := json.Unmarshal(rawPTC, &b); err != nil {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: "'parallel_tool_calls' must be bool"}
 		}
-		g.ParallelToolCalls = &b
+		if pol.dest == chatDestGemini && !b {
+			loseDrop("parallel_tool_calls", "no reviewed bridge mapping")
+		} else {
+			g.ParallelToolCalls = &b
+		}
 	}
 
 	if (g.Choice != nil && (g.Choice.Mode == "specific" || g.Choice.Mode == "any")) && !g.HasTools {

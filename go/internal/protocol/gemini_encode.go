@@ -1,7 +1,8 @@
 // Chat -> Gemini request encoding. One plan is built and encoded once;
 // there is no dry-run encoder that could drift from actual encoding.
 //
-// Wire contract (REST, not SDK-only kwargs):
+// Wire contract (Gemini REST reference,
+// https://ai.google.dev/api/generate-content):
 //   - model and generation method belong to the HTTP URL, never the body:
 //     no `model` or `stream` members are emitted here.
 //   - contents: ordered conversation turns; system prompts hoisted into
@@ -9,12 +10,12 @@
 //     role `model` with functionCall parts; tool results use role `user`
 //     with functionResponse parts (the generate-content role table allows
 //     `user`/`model`; function responses ride as `user` turns carrying
-//     functionResponse parts, matching the Gemini 3 tool-combination shape).
+//     functionResponse parts).
 //   - tools: one entry carrying functionDeclarations; each declaration
 //     uses parametersJsonSchema (full JSON Schema, mutually exclusive with
 //     parameters) so the validated Chat schema is carried exactly with no
-//     OpenAPI-subset rewriting. Requires Gemini 2.5+; older models reject
-//     the field upstream (preserved, never silently rewritten).
+//     OpenAPI-subset rewriting. Newer models accept the field; older
+//     models reject it upstream (preserved, never silently rewritten).
 //   - toolConfig.functionCallingConfig: none->NONE, auto->AUTO, any/required
 //     ->ANY, specific->ANY+allowedFunctionNames. Omitted choice with tools
 //     omits toolConfig (server default AUTO).
@@ -22,19 +23,11 @@
 //     stopSequences (at most 5, enforced at decode).
 //
 // History identity: Chat call/result IDs are preserved exactly on the wire
-// (functionCall.id / functionResponse.id, supported on v1beta1 for Gemini 3+;
-// older models reject unknown id fields upstream and that 400 is preserved,
-// never silently dropped). Consecutive tool results are merged into one
-// `user` content so all responses follow all calls in one turn.
-//
-// Sources:
-//   - GenerateContentRequest contents/systemInstruction/tools/toolConfig/
-//     generationConfig
-//     (https://ai.google.dev/api/generate-content#method:-models.generateContent)
-//   - parameters vs parametersJsonSchema mutual exclusivity
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1beta1/FunctionDeclaration)
-//   - functionCall/functionResponse id matching
-//     (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/function-calling)
+// (functionCall.id / functionResponse.id are optional identifiers per the
+// current REST reference). Unknown id fields are never silently dropped:
+// any upstream rejection surfaces as-is. Consecutive tool results are
+// merged into one `user` content so all responses follow all calls in one
+// turn.
 package protocol
 
 import (
