@@ -66,8 +66,13 @@ Architecture correction (priority before further feature expansion):
   args, pending IDs, and unchanged per-item terminal status.
 - [ ] Preserve late Responses model reporting as typed events; implementation
   delegated. Do not invent metadata or alter accepted minimal-start fixtures.
-- [ ] Anthropic-source runtime cutover is delegated; Responses cutover waits for
-  the metadata refinement. Gemini source migration remains pending.
+- [x] Flush the validated shared Chat encoder start immediately; the main race
+  suite and the held Anthropic cutover's upstream-close/flush regression pass.
+- [ ] Anthropic-source runtime cutover is implemented in its worktree but held
+  for shared Gemini encoder corrections: emit completed tools promptly and
+  preserve block order. Existing delivery/order assertions remain required.
+  Responses cutover waits for the metadata refinement; Gemini source migration
+  remains pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
