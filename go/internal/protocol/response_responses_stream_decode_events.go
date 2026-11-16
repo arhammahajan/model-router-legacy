@@ -1,11 +1,12 @@
-// Responses source stream codec: delta/done/terminal handlers.
+// Responses source stream codec: delta/done handlers.
 //
-// This file owns the content-part, text/args delta, done-marker, item-done
-// and terminal validation for ResponsesStreamDecoder (see
+// This file owns the content-part, text/args delta, and done-marker
+// validation for ResponsesStreamDecoder (see
 // response_responses_stream_decode.go for the wire contract, provenance,
-// and divergence log). Splitting keeps each module under the migration
-// module-map bound; no behavior lives here that the header file does not
-// describe.
+// and divergence log). Item-done and terminal validation live in
+// response_responses_stream_decode_terminal.go. Splitting keeps each
+// module under the migration module-map bound; no behavior lives here
+// that the header file does not describe.
 package protocol
 
 import (
@@ -113,6 +114,10 @@ func (d *ResponsesStreamDecoder) onPartAdded(body map[string]json.RawMessage) ([
 	if rerr != nil {
 		return nil, rerr
 	}
+	// The withheld identity now flows into the lifecycle's post-open
+	// budget: release the decoder's pending retention.
+	d.pendingIdentityBytes -= int64(s.pendingIdentityBytes)
+	s.pendingIdentityBytes = 0
 	return []ResponseEvent{open}, nil
 }
 
@@ -447,234 +452,76 @@ func (d *ResponsesStreamDecoder) onPartDone(body map[string]json.RawMessage) *Ro
 			return rsBad()
 		}
 	}
-	// Validate part payload shape: documented empty annotations/logprobs
-	// are harmless defaults; populated semantic content fails closed.
-	if rawPart, ok := body["part"]; ok && !isNull(rawPart) {
-		partObj, rerr := responsesStreamObject(rawPart, map[string]bool{
-			"type": true, "text": true, "refusal": true,
-			"annotations": true, "logprobs": true,
-		}, ev+".part")
-		if rerr != nil {
-			return rerr
-		}
-		for _, k := range []string{"annotations", "logprobs"} {
-			if rawV, ok := partObj[k]; ok && !isNull(rawV) {
-				var arr []json.RawMessage
-				if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
-					return rsUnrep(ev + ".part." + k)
-				}
-			}
-		}
+	// The full part payload must cohere with the opened kind and the
+	// accumulated text: part.done carries the complete part text (not
+	// an empty echo), validated by hash/length against the text.done
+	// marker. Populated annotations/logprobs fail as unrepresentable.
+	// The text.done marker must precede part.done in stream order.
+	if !s.textDone {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream ended with unfinished content"}
 	}
-	s.partDone = true
-	return nil
-}
-
-func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]ResponseEvent, *RouterError) {
-	if _, rerr := responsesStreamObject(mustRaw(body), map[string]bool{
-		"type": true, "sequence_number": true, "output_index": true, "item": true,
-	}, "response.output_item.done"); rerr != nil {
-		return nil, rerr
+	rawPart, ok := body["part"]
+	if !ok || isNull(rawPart) {
+		return rsBad()
 	}
-	if rerr := d.checkSequence(body); rerr != nil {
-		return nil, rerr
-	}
-	rawIdx, ok := body["output_index"]
-	if !ok || isNull(rawIdx) {
-		return nil, rsBad()
-	}
-	outIdx, rerr := responseInt(rawIdx)
+	partObj, rerr := responsesStreamObject(rawPart, map[string]bool{
+		"type": true, "text": true, "refusal": true,
+		"annotations": true, "logprobs": true,
+	}, ev+".part")
 	if rerr != nil {
-		return nil, rsBad()
+		return rerr
 	}
-	s, ok := d.slots[outIdx]
-	if !ok {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var ptype string
+	if rawT, ok := partObj["type"]; !ok || json.Unmarshal(rawT, &ptype) != nil {
+		return rsBad()
 	}
-	if s.itemDone {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream sent duplicate done markers"}
-	}
-	rawItem, ok := body["item"]
-	if !ok || isNull(rawItem) {
-		return nil, rsBad()
-	}
-	var probe struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(rawItem, &probe); err != nil || probe.Type == "" {
-		return nil, rsBad()
-	}
-	switch probe.Type {
-	case "message", "function_call":
-		// Identity stability: done items must match added identities;
-		// full payload agreement is proven at the terminal via hashes.
-		var idProbe struct {
-			ID     string `json:"id"`
-			CallID string `json:"call_id"`
+	var full string
+	switch ptype {
+	case "output_text":
+		if s.partKind != "text" {
+			return rsBad()
 		}
-		_ = json.Unmarshal(rawItem, &idProbe)
-		if idProbe.ID == "" || idProbe.ID != s.itemID {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		rawT, ok := partObj["text"]
+		if !ok || isNull(rawT) {
+			return rsBad()
 		}
-		if probe.Type == "function_call" && idProbe.CallID != s.callID {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		if err := json.Unmarshal(rawT, &full); err != nil {
+			return rsBad()
 		}
-		var stProbe struct {
-			Status *string `json:"status"`
+		if rawR, ok := partObj["refusal"]; ok && !isNull(rawR) {
+			return rsBad()
 		}
-		_ = json.Unmarshal(rawItem, &stProbe)
-		if stProbe.Status != nil && *stProbe.Status != "completed" && *stProbe.Status != "incomplete" {
-			return nil, rsBad()
+	case "refusal":
+		if s.partKind != "refusal" {
+			return rsBad()
+		}
+		rawR, ok := partObj["refusal"]
+		if !ok || isNull(rawR) {
+			return rsBad()
+		}
+		if err := json.Unmarshal(rawR, &full); err != nil {
+			return rsBad()
+		}
+		if rawT, ok := partObj["text"]; ok && !isNull(rawT) {
+			return rsBad()
 		}
 	default:
-		return nil, rsUnrep("response.output_item.done.item.type")
+		return rsUnrep(ev + ".part.type")
 	}
-	// Every opened block must be fully closed before the terminal: an
-	// unfinished block contradicts the stream. A message item that never
-	// received a content part contributes nothing (the complete row drops
-	// empty spans); it closes without events since no block ever opened.
-	if s.kind == "message" {
-		if s.partKind == "" {
-			s.itemDone = true
-			return nil, nil
-		}
-		if !s.textDone || !s.partDone {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: "Upstream stream ended with unfinished content"}
-		}
-	} else {
-		if !s.argsDone {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: "Upstream stream ended with unfinished content"}
-		}
-	}
-	s.itemDone = true
-	var evs []ResponseEvent
-	if s.malformedTool() {
-		d.malformed++
-		evs = append(evs, MalformedToolEvent{Item: ItemID(s.itemID)})
-	}
-	evs = append(evs, BlockClose{Item: ItemID(s.itemID)})
-	return evs, nil
-}
-
-func (d *ResponsesStreamDecoder) onTerminal(body map[string]json.RawMessage, kind string) ([]ResponseEvent, *RouterError) {
-	ev := "response." + kind
-	if _, rerr := responsesStreamObject(mustRaw(body), map[string]bool{
-		"type": true, "sequence_number": true, "response": true,
-	}, ev); rerr != nil {
-		return nil, rerr
-	}
-	if rerr := d.checkSequence(body); rerr != nil {
-		return nil, rerr
-	}
-	rawResp, ok := body["response"]
-	if !ok || isNull(rawResp) {
-		return nil, rsBad()
-	}
-	// The terminal envelope IS the actual source wire: its status must
-	// match the event kind before the shared complete-row validator runs.
-	var statusProbe struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(rawResp, &statusProbe); err != nil || statusProbe.Status != kind {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream sent contradictory terminal state"}
-	}
-	// Reuse the shared complete-response validator: envelope, output,
-	// usage, and finish validation stay single-sourced (this is the
-	// terminal Responses envelope, not an intermediate).
-	resp, rerr := DecodeResponsesResponse([]byte(rawResp), d.lim)
-	if rerr != nil {
-		return nil, rerr
-	}
-	if string(resp.ID) != d.respID || resp.Model != d.model {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream changed its response identity"}
-	}
-	for _, idx := range d.order {
-		if !d.slots[idx].itemDone {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: "Upstream stream ended with unfinished content"}
-		}
-	}
-	if rerr := d.checkTerminalOutput(resp); rerr != nil {
-		return nil, rerr
-	}
-	var evs []ResponseEvent
-	evs = append(evs, UsageEvent{Usage: resp.Usage})
-	complete, rerr := NewCompletionEvent(resp.Finish)
-	if rerr != nil {
-		return nil, rerr
-	}
-	evs = append(evs, complete)
-	d.done = true
-	return evs, nil
-}
-
-// checkTerminalOutput proves the shared-validator terminal output agrees
-// with the streamed blocks: same valid blocks in arrival order (malformed
-// tools omitted, empty text spans dropped per the complete-row policy),
-// hash/identity/argument agreement, and matching malformed counts.
-func (d *ResponsesStreamDecoder) checkTerminalOutput(resp Response) *RouterError {
-	contradictory := &RouterError{Status: 502, Code: CodeUpstreamBad,
-		Msg: "Upstream stream sent contradictory terminal output"}
-	if resp.MalformedTools != d.malformed {
-		return contradictory
-	}
-	pos := 0
-	for _, idx := range d.order {
-		s := d.slots[idx]
-		if s.kind == "tool" && s.malformedTool() {
-			continue // omitted from terminal output, counted above
-		}
-		if s.kind == "message" && s.textLen == 0 {
-			continue // complete row drops empty spans
-		}
-		if pos >= len(resp.Items) {
-			return contradictory
-		}
-		switch s.kind {
-		case "message":
-			var want string
-			if s.partKind == "refusal" {
-				ri, ok := resp.Items[pos].(RefusalItem)
-				if !ok {
-					return contradictory
-				}
-				want = ri.Text
-			} else {
-				ti, ok := resp.Items[pos].(TextItem)
-				if !ok {
-					return contradictory
-				}
-				want = ti.Text
+	for _, k := range []string{"annotations", "logprobs"} {
+		if rawV, ok := partObj[k]; ok && !isNull(rawV) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
+				return rsUnrep(ev + ".part." + k)
 			}
-			h := sha256.Sum256([]byte(want))
-			if h != s.doneHash || len(want) != s.doneLen {
-				return contradictory
-			}
-		case "tool":
-			tc, ok := resp.Items[pos].(ToolCallItem)
-			if !ok || string(tc.CallID) != s.callID || tc.Name != s.name {
-				return contradictory
-			}
-			raw := s.args.String()
-			if raw == "" {
-				raw = "{}"
-			}
-			compacted, rerr := CompactArgs(json.RawMessage(raw))
-			if rerr != nil || string(compacted) != string(tc.Arguments) {
-				return contradictory
-			}
-		default:
-			return contradictory
 		}
-		pos++
 	}
-	if pos != len(resp.Items) {
-		return contradictory
+	h := sha256.Sum256([]byte(full))
+	if h != s.doneHash || len(full) != s.doneLen {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream terminal output contradicts streamed deltas"}
 	}
+	s.partDone = true
 	return nil
 }

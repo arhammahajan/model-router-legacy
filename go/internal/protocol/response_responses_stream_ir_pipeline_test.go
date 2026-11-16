@@ -19,31 +19,33 @@ func TestResponsesStreamIRToolsParallelBigintEmpty(t *testing.T) {
 	usage := rsUsage(30, 20)
 	resp := rsResp(t, "completed", []any{
 		rsMsgOut("msg_1", ""),
-		rsToolOut("fc_2", "call_B", "calc", `{"n":9007199254740993}`),
 		rsToolOut("fc_1", "call_A", "get_time", `{"tz":"UTC"}`),
+		rsToolOut("fc_2", "call_B", "calc", `{"n":9007199254740993}`),
 	}, usage, "")
 	frames := []Frame{
 		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "gpt-4o")),
 		rsF("response.output_item.added", rsMsgAdded(t, 1, 0, "msg_1")),
-		rsF("response.output_item.added", rsToolAdded(t, 2, 2, "fc_2", "call_B", "calc", "")),
-		rsF("response.output_item.added", rsToolAdded(t, 3, 1, "fc_1", "call_A", "get_time", "")),
+		rsF("response.output_item.added", rsToolAdded(t, 2, 1, "fc_1", "call_A", "get_time", "")),
+		rsF("response.output_item.added", rsToolAdded(t, 3, 2, "fc_2", "call_B", "calc", "")),
 		rsF("response.content_part.added", rsPartAdded(t, 4, 0, "msg_1", "output_text")),
 		rsF("response.output_text.done", rsDone(t, 5, 0, "msg_1", "", false)),
-		rsF("response.content_part.done", rsPartDone(t, 6, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 7, 0, "msg_1")),
-		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 8, 2, "fc_2", `{"n":`)),
-		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 9, 1, "fc_1", `{"tz":`)),
-		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 10, 2, "fc_2", `9007199254740993}`)),
-		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 11, 1, "fc_1", `"UTC"}`)),
-		rsF("response.function_call_arguments.done", rsArgsDone(t, 12, 2, "fc_2", big)),
-		rsF("response.function_call_arguments.done", rsArgsDone(t, 13, 1, "fc_1", `{"tz":"UTC"}`)),
-		rsF("response.output_item.done", rsItemDoneTool(t, 14, 2, "fc_2", "call_B")),
-		rsF("response.output_item.done", rsItemDoneTool(t, 15, 1, "fc_1", "call_A")),
+		rsF("response.content_part.done", rsPartDone(t, 6, 0, "msg_1", "", false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 7, 0, "msg_1", "", false)),
+		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 8, 1, "fc_1", `{"tz":`)),
+		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 9, 2, "fc_2", `{"n":`)),
+		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 10, 1, "fc_1", `"UTC"}`)),
+		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 11, 2, "fc_2", `9007199254740993}`)),
+		rsF("response.function_call_arguments.done", rsArgsDone(t, 12, 1, "fc_1", `{"tz":"UTC"}`)),
+		rsF("response.function_call_arguments.done", rsArgsDone(t, 13, 2, "fc_2", big)),
+		rsF("response.output_item.done", rsItemDoneTool(t, 14, 1, "fc_1", "call_A", "get_time", `{"tz":"UTC"}`)),
+		rsF("response.output_item.done", rsItemDoneTool(t, 15, 2, "fc_2", "call_B", "calc", big)),
 		rsF("response.completed", rsTerminal(t, 16, "completed", resp)),
 	}
 	evs := rsFullSuccess(t, frames)
-	// Arrival order is preserved (never sorted): tool index 2 opens
-	// before tool index 1.
+	// Arrival order is the canonical order and must be sorted by
+	// output_index: tool index 1 opens before tool index 2. A reordered
+	// arrival is refused as unrepresentable order (see the review
+	// tests), never sorted or normalized.
 	var kinds []string
 	for _, ev := range evs {
 		switch e := ev.(type) {
@@ -56,10 +58,10 @@ func TestResponsesStreamIRToolsParallelBigintEmpty(t *testing.T) {
 		}
 	}
 	want := []string{
-		"open:fc_2", "open:fc_1", "open:msg_1", "close:msg_1",
-		`args:fc_2:{"n":`, `args:fc_1:{"tz":`,
-		`args:fc_2:9007199254740993}`, `args:fc_1:"UTC"}`,
-		"close:fc_2", "close:fc_1",
+		"open:fc_1", "open:fc_2", "open:msg_1", "close:msg_1",
+		`args:fc_1:{"tz":`, `args:fc_2:{"n":`,
+		`args:fc_1:"UTC"}`, `args:fc_2:9007199254740993}`,
+		"close:fc_1", "close:fc_2",
 	}
 	if len(kinds) != len(want) {
 		t.Fatalf("tool event trace = %q, want %q", kinds, want)
@@ -77,9 +79,9 @@ func TestResponsesStreamIRToolsParallelBigintEmpty(t *testing.T) {
 			opens = append(opens, e)
 		}
 	}
-	if len(opens) != 2 || opens[0].Item != "fc_2" || opens[0].SourceIndex == nil || *opens[0].SourceIndex != 2 ||
-		string(opens[0].Call) != "call_B" || opens[1].SourceIndex == nil || *opens[1].SourceIndex != 1 {
-		t.Fatalf("tool opens = %+v, want indices [2 1]", opens)
+	if len(opens) != 2 || opens[0].Item != "fc_1" || opens[0].SourceIndex == nil || *opens[0].SourceIndex != 1 ||
+		string(opens[0].Call) != "call_A" || opens[1].SourceIndex == nil || *opens[1].SourceIndex != 2 {
+		t.Fatalf("tool opens = %+v, want indices [1 2]", opens)
 	}
 	// Bigint arguments survive exactly through the terminal compare.
 	complete, ok := evs[len(evs)-1].(CompletionEvent)
@@ -96,8 +98,8 @@ func TestResponsesStreamIRToolsParallelBigintEmpty(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("lifecycle Result: %v", rerr)
 	}
-	if len(res.Blocks) != 3 || res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 2 {
-		t.Fatalf("summary blocks = %+v, want tool index 2 first", res.Blocks)
+	if len(res.Blocks) != 3 || res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 1 {
+		t.Fatalf("summary blocks = %+v, want tool index 1 first", res.Blocks)
 	}
 }
 
@@ -112,24 +114,41 @@ func TestResponsesStreamIREmptyArgs(t *testing.T) {
 		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "gpt-4o")),
 		rsF("response.output_item.added", rsToolAdded(t, 1, 0, "fc_1", "to_1", "ping", "")),
 		rsF("response.function_call_arguments.done", rsArgsDone(t, 2, 0, "fc_1", "")),
-		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "fc_1", "to_1")),
+		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "fc_1", "to_1", "ping", "")),
 		rsF("response.completed", rsTerminal(t, 4, "completed", resp)),
 	}
 	evs := rsFullSuccess(t, frames)
 	var opens, args, closes int
+	var fragText string
 	for _, ev := range evs {
-		switch ev.(type) {
+		switch e := ev.(type) {
 		case BlockOpen:
 			opens++
 		case ArgsFragment:
 			args++
+			fragText = e.Fragment
 		case BlockClose:
 			closes++
 		}
 	}
-	if opens != 1 || closes != 1 || args != 0 {
-		t.Fatalf("empty-arg tool trace: opens=%d args=%d closes=%d (empty args emit no fragment)", opens, args, closes)
+	if opens != 1 || closes != 1 || args != 1 || fragText != "{}" {
+		t.Fatalf("empty-arg tool trace: opens=%d args=%d closes=%d frag=%q (want 1/1/1 with canonical {})", opens, args, closes, fragText)
 	}
+	// The canonical fragment counts in both the per-call and aggregate
+	// args bounds: a one-byte aggregate rejects the two-byte fallback.
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 1
+	dec := NewResponsesStreamDecoder(lim)
+	for i, f := range frames {
+		_, rerr := dec.DecodeFrame(f)
+		if rerr != nil {
+			if i != 3 {
+				t.Fatalf("empty-args bound must fail at item.done, failed at frame %d: %v", i, rerr)
+			}
+			return
+		}
+	}
+	t.Fatal("empty args bypassed one-byte aggregate")
 }
 
 // --- Malformed tools are typed provenance, not 502 --------------------
@@ -148,9 +167,11 @@ func TestResponsesStreamIRMalformedClassified(t *testing.T) {
 	}
 	for _, c := range cases {
 		usage := rsUsage(3, 2)
-		// The terminal carries the model output verbatim; the shared
-		// validator classifies the malformed call and omits it.
+		// The terminal carries the model output verbatim in output_index
+		// order (position 0 holds output_index 0); the shared validator
+		// classifies the malformed call and omits it.
 		termOut := []any{
+			rsToolOut("fc_1", "c1", c.toolName, c.termArgs),
 			map[string]any{
 				"type": "message", "id": "msg_9", "status": "completed", "role": "assistant",
 				"content": []any{map[string]any{
@@ -158,10 +179,6 @@ func TestResponsesStreamIRMalformedClassified(t *testing.T) {
 					"annotations": []any{}, "logprobs": []any{},
 				}},
 			},
-			rsToolOut("fc_1", "c1", "good-name", c.termArgs),
-		}
-		if c.name == "badname" {
-			termOut[1] = rsToolOut("fc_1", "c1", "has space", `{}`)
 		}
 		resp := rsResp(t, "completed", termOut, usage, "")
 		frames := []Frame{
@@ -173,9 +190,9 @@ func TestResponsesStreamIRMalformedClassified(t *testing.T) {
 			rsF("response.content_part.added", rsPartAdded(t, 5, 1, "msg_9", "output_text")),
 			rsF("response.output_text.delta", rsDelta(t, 6, 1, "msg_9", "hi", false)),
 			rsF("response.output_text.done", rsDone(t, 7, 1, "msg_9", "hi", false)),
-			rsF("response.content_part.done", rsPartDone(t, 8, 1, "msg_9")),
-			rsF("response.output_item.done", rsItemDoneMsg(t, 9, 1, "msg_9")),
-			rsF("response.output_item.done", rsItemDoneTool(t, 10, 0, "fc_1", "c1")),
+			rsF("response.content_part.done", rsPartDone(t, 8, 1, "msg_9", "hi", false)),
+			rsF("response.output_item.done", rsItemDoneMsg(t, 9, 1, "msg_9", "hi", false)),
+			rsF("response.output_item.done", rsItemDoneTool(t, 10, 0, "fc_1", "c1", c.toolName, c.argsFrag)),
 			rsF("response.completed", rsTerminal(t, 11, "completed", resp)),
 		}
 		evs := rsFullSuccess(t, frames)
@@ -231,7 +248,7 @@ func TestResponsesStreamIRIdentityRules(t *testing.T) {
 		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "gpt-4o")),
 		rsF("response.output_item.added", rsToolAdded(t, 1, 0, "shared", "shared", "f", "")),
 		rsF("response.function_call_arguments.done", rsArgsDone(t, 2, 0, "shared", "")),
-		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "shared", "shared")),
+		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "shared", "shared", "f", "")),
 		rsF("response.completed", rsTerminal(t, 4, "completed", resp)),
 	})
 	if _, ok := evs[len(evs)-1].(CompletionEvent); !ok {
@@ -268,7 +285,7 @@ func TestResponsesStreamIRIdentityRules(t *testing.T) {
 		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "gpt-4o")),
 		rsF("response.output_item.added", rsToolAdded(t, 1, 0, "fc_1", "c1", "has space", "")),
 		rsF("response.function_call_arguments.done", rsArgsDone(t, 2, 0, "fc_1", "")),
-		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "fc_1", "c1")),
+		rsF("response.output_item.done", rsItemDoneTool(t, 3, 0, "fc_1", "c1", "has space", "")),
 		rsF("response.completed", rsTerminal(t, 4, "completed", rsResp(t, "completed", []any{
 			rsToolOut("fc_1", "c1", "has space", `{}`),
 		}, rsUsage(5, 2), ""))),
@@ -294,8 +311,8 @@ func TestResponsesStreamIRTerminalDrift(t *testing.T) {
 			rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 			rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 			rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
+			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", "hi", false)),
 		}
 	}
 	usage := rsUsage(2, 1)
@@ -317,7 +334,7 @@ func TestResponsesStreamIRTerminalDrift(t *testing.T) {
 		rsF("response.output_item.added", rsToolAdded(t, 1, 0, "fc_1", "c1", "f", "")),
 		rsF("response.function_call_arguments.delta", rsArgsDelta(t, 2, 0, "fc_1", `{"a":1}`)),
 		rsF("response.function_call_arguments.done", rsArgsDone(t, 3, 0, "fc_1", `{"a":1}`)),
-		rsF("response.output_item.done", rsItemDoneTool(t, 4, 0, "fc_1", "c1")),
+		rsF("response.output_item.done", rsItemDoneTool(t, 4, 0, "fc_1", "c1", "f", `{"a":1}`)),
 	}
 	rsMustFail(t, append(toolBase,
 		rsF("response.completed", rsTerminal(t, 5, "completed",
@@ -342,7 +359,7 @@ func TestResponsesStreamIRTerminalDrift(t *testing.T) {
 		rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 		rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
 		rsF("response.completed", rsTerminal(t, 6, "completed",
 			rsResp(t, "completed", []any{rsMsgOut("msg_1", "hi")}, usage, ""))),
 	})
@@ -373,14 +390,14 @@ func TestResponsesStreamIRRefusalAndUsageCarry(t *testing.T) {
 		rsF("response.refusal.delta", rsDelta(t, 6, 1, "msg_2", "no", true)),
 		rsF("response.output_text.done", rsDone(t, 7, 0, "msg_1", "partial", false)),
 		rsF("response.refusal.done", rsDone(t, 8, 1, "msg_2", "no", true)),
-		rsF("response.content_part.done", rsPartDone(t, 9, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, 9, 0, "msg_1", "partial", false)),
 		rsF("response.content_part.done", rsJ(t, map[string]any{
 			"type": "response.content_part.done", "sequence_number": 10,
 			"output_index": 1, "item_id": "msg_2", "content_index": 0,
 			"part": map[string]any{"type": "refusal", "refusal": "no"},
 		})),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 11, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 12, 1, "msg_2")),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 11, 0, "msg_1", "partial", false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 12, 1, "msg_2", "no", true)),
 		rsF("response.completed", rsTerminal(t, 13, "completed", resp)),
 	}
 	evs := rsFullSuccess(t, frames)
@@ -488,8 +505,8 @@ func TestResponsesStreamIRBounds(t *testing.T) {
 		rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", big, false)),
 		rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", big, false)),
-		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", big, false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", big, false)),
 		rsF("response.completed", rsTerminal(t, 7, "completed", rsResp(t, "completed", []any{rsMsgOut("msg_1", big)}, rsUsage(2, 1), ""))),
 	})
 	if _, ok := evs[len(evs)-1].(CompletionEvent); !ok {

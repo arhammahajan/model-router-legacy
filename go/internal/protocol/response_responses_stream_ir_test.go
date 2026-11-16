@@ -144,36 +144,51 @@ func rsArgsDone(t *testing.T, seq, outIdx int, itemID, args string) string {
 	}, seq))
 }
 
-func rsPartDone(t *testing.T, seq, outIdx int, itemID string) string {
+func rsPartDone(t *testing.T, seq, outIdx int, itemID, text string, refusal bool) string {
 	t.Helper()
+	part := map[string]any{"type": "output_text", "text": text}
+	if refusal {
+		part = map[string]any{"type": "refusal", "refusal": text}
+	} else {
+		part["annotations"] = []any{}
+		part["logprobs"] = []any{}
+	}
 	return rsJ(t, rsWithSeq(map[string]any{
 		"type": "response.content_part.done", "output_index": outIdx,
-		"item_id": itemID, "content_index": 0,
-		"part": map[string]any{
-			"type": "output_text", "text": "",
-			"annotations": []any{}, "logprobs": []any{},
-		},
+		"item_id": itemID, "content_index": 0, "part": part,
 	}, seq))
 }
 
-func rsItemDoneMsg(t *testing.T, seq, outIdx int, itemID string) string {
+func rsItemDoneMsg(t *testing.T, seq, outIdx int, itemID, text string, refusal bool) string {
 	t.Helper()
+	content := []any{}
+	if text != "" {
+		if refusal {
+			content = append(content, map[string]any{"type": "refusal", "refusal": text})
+		} else {
+			content = append(content, map[string]any{
+				"type": "output_text", "text": text,
+				"annotations": []any{}, "logprobs": []any{},
+			})
+		}
+	}
 	return rsJ(t, rsWithSeq(map[string]any{
 		"type": "response.output_item.done", "output_index": outIdx,
 		"item": map[string]any{
 			"type": "message", "id": itemID, "status": "completed",
-			"role": "assistant", "content": []any{},
+			"role": "assistant", "content": content,
 		},
 	}, seq))
 }
 
-func rsItemDoneTool(t *testing.T, seq, outIdx int, itemID, callID string) string {
+func rsItemDoneTool(t *testing.T, seq, outIdx int, itemID, callID, name, args string) string {
 	t.Helper()
 	return rsJ(t, rsWithSeq(map[string]any{
 		"type": "response.output_item.done", "output_index": outIdx,
 		"item": map[string]any{
 			"type": "function_call", "id": itemID,
-			"call_id": callID, "status": "completed",
+			"call_id": callID, "name": name, "arguments": args,
+			"status": "completed",
 		},
 	}, seq))
 }
@@ -309,8 +324,8 @@ func rsTextStream(t *testing.T, seq0 int, text, doneText string) []Frame {
 		rsF("response.content_part.added", rsPartAdded(t, seq0+2, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, seq0+3, 0, "msg_1", text, false)),
 		rsF("response.output_text.done", rsDone(t, seq0+4, 0, "msg_1", doneText, false)),
-		rsF("response.content_part.done", rsPartDone(t, seq0+5, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, seq0+6, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, seq0+5, 0, "msg_1", doneText, false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, seq0+6, 0, "msg_1", doneText, false)),
 		rsF("response.completed", rsTerminal(t, seq0+7, "completed", resp)),
 	}
 }
@@ -455,8 +470,8 @@ func TestResponsesStreamIREventCoherence(t *testing.T) {
 		rsF("", rsPartAdded(t, -1, 0, "msg_1", "output_text")),
 		rsF("", rsDelta(t, -1, 0, "msg_1", "hi", false)),
 		rsF("", rsDone(t, -1, 0, "msg_1", "hi", false)),
-		rsF("", rsPartDone(t, -1, 0, "msg_1")),
-		rsF("", rsItemDoneMsg(t, -1, 0, "msg_1")),
+		rsF("", rsPartDone(t, -1, 0, "msg_1", "hi", false)),
+		rsF("", rsItemDoneMsg(t, -1, 0, "msg_1", "hi", false)),
 		rsF("", rsTerminal(t, -1, "completed", rsResp(t, "completed", []any{rsMsgOut("msg_1", "hi")}, rsUsage(2, 1), ""))),
 	})
 	if _, ok := evs[len(evs)-1].(CompletionEvent); !ok {
@@ -493,8 +508,8 @@ func TestResponsesStreamIRSequence(t *testing.T) {
 		rsF("response.content_part.added", rsPartAdded(t, -1, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, -1, 0, "msg_1", "hi", false)),
 		rsF("response.output_text.done", rsDone(t, -1, 0, "msg_1", "hi", false)),
-		rsF("response.content_part.done", rsPartDone(t, -1, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, -1, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, -1, 0, "msg_1", "hi", false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, -1, 0, "msg_1", "hi", false)),
 		rsF("response.completed", rsTerminal(t, -1, "completed", rsResp(t, "completed", []any{rsMsgOut("msg_1", "hi")}, rsUsage(2, 1), ""))),
 	})
 	rsStart(t, evs[0])
@@ -510,8 +525,8 @@ func TestResponsesStreamIRUnknownFields(t *testing.T) {
 		rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 		rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", "hi", false)),
 		rsF("response.completed", rsTerminal(t, 7, "completed", rsResp(t, "completed", []any{rsMsgOut("msg_1", "hi")}, rsUsage(2, 1), ""))),
 	})
 	if _, ok := evs[len(evs)-1].(CompletionEvent); !ok {
@@ -579,8 +594,8 @@ func TestResponsesStreamIRFinishMapping(t *testing.T) {
 			rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 			rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 			rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
+			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", "hi", false)),
 			rsF("response."+c.kind, rsTerminal(t, 7, c.kind, resp)),
 		}
 		evs := rsFullSuccess(t, frames)
@@ -601,8 +616,8 @@ func TestResponsesStreamIRFinishMapping(t *testing.T) {
 			rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 			rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 			rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+			rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
+			rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", "hi", false)),
 			rsF("response.incomplete", rsTerminal(t, 7, "incomplete", bad)),
 		})
 		if strings.Contains(rerr.Msg, secret) {
@@ -620,8 +635,8 @@ func TestResponsesStreamIRFinishMapping(t *testing.T) {
 		rsF("response.content_part.added", rsPartAdded(t, 2, 0, "msg_1", "output_text")),
 		rsF("response.output_text.delta", rsDelta(t, 3, 0, "msg_1", "hi", false)),
 		rsF("response.output_text.done", rsDone(t, 4, 0, "msg_1", "hi", false)),
-		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1")),
-		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1")),
+		rsF("response.content_part.done", rsPartDone(t, 5, 0, "msg_1", "hi", false)),
+		rsF("response.output_item.done", rsItemDoneMsg(t, 6, 0, "msg_1", "hi", false)),
 		rsF("response.incomplete", rsTerminal(t, 7, "incomplete", respOK)),
 	})
 }

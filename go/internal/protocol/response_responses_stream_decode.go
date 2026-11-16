@@ -115,9 +115,15 @@
 // output_index travels as SourceIndex on tool blocks only; text blocks
 // cannot carry it under the current BlockOpen contract, so a (theoretical,
 // never observed on official servers which emit added events in output
-// order) out-of-order-index arrival preserves arrival order without
-// reinterpreting it. No hidden ID conventions are invented: ItemIDs stay
-// opaque source handles and SourceIndex stays an explicit int.
+// order) out-of-order-index arrival is refused as unrepresentable order
+// at the offending added frame, before success: no guessed sorting, no
+// silent normalization. Ordered arrival is the positive case; a reordered
+// negative is pinned in the review tests. No hidden ID conventions are
+// invented: ItemIDs stay opaque source handles and SourceIndex stays an
+// explicit int. The terminal additionally validates raw output array
+// positions against source output_index (position p must hold the item
+// added with output_index p), not just arrival order over canonical
+// items.
 //
 // Bounds (inherited, none new): per-call args MaxArgsChars, retained args
 // aggregate MaxStreamArgsChars, distinct blocks MaxStreamBlocks, tool
@@ -127,7 +133,6 @@
 package protocol
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"hash"
@@ -160,6 +165,14 @@ type responsesStreamSlot struct {
 	args     strings.Builder
 	argsLen  int
 	argsDone bool
+
+	// pendingIdentityBytes tracks this slot's contribution to the
+	// decoder's pending (pre-BlockOpen) identity budget. Message item
+	// IDs are withheld from the lifecycle until content_part.added
+	// opens the block; bound them here so missing parts cannot bypass
+	// retention. Released once the block opens (identity flows into
+	// the lifecycle) or the empty item closes (nothing retained).
+	pendingIdentityBytes int
 }
 
 // malformedTool reports the typed source-fact classification for one tool
@@ -202,6 +215,13 @@ type ResponsesStreamDecoder struct {
 	tools     int
 	totalArgs int
 	malformed int
+
+	// pendingIdentityBytes bounds source-owned message identities
+	// withheld from the lifecycle before BlockOpen (mirrors the Chat
+	// pending-identity fix 2e51011 without conflating argument
+	// limits: this budget is separate from totalArgs and from the
+	// lifecycle's own post-open identity budget).
+	pendingIdentityBytes int64
 
 	done bool
 }
@@ -376,14 +396,20 @@ func opaqueBoundedStream(s string, lim Limits) bool {
 }
 
 // streamResponseEnvelope validates a streamed (possibly partial) response
-// object with the shared complete-envelope member policy, then enforces
-// id/model stability against the generation identity.
+// object with the shared complete-envelope member policy, then validates
+// the core source shapes eagerly (the echo allowlist alone does NOT
+// validate core: object/model/id/created_at/status/error/incomplete
+// shape and phase state are checked here, not deferred to the complete
+// decoder), then enforces id/model stability against the generation
+// identity.
 func (d *ResponsesStreamDecoder) streamResponseEnvelope(raw json.RawMessage, what string) (map[string]json.RawMessage, *RouterError) {
 	top, rerr := responsesSourceEnvelope(raw)
 	if rerr != nil {
 		return nil, rerr
 	}
-	_ = what
+	if rerr := validateStreamResponseCore(top, what); rerr != nil {
+		return nil, rerr
+	}
 	if rawID, ok := top["id"]; ok && !isNull(rawID) {
 		var id string
 		if err := json.Unmarshal(rawID, &id); err != nil || !opaqueBoundedStream(id, d.lim) {
@@ -409,6 +435,83 @@ func (d *ResponsesStreamDecoder) streamResponseEnvelope(raw json.RawMessage, wha
 		}
 	}
 	return top, nil
+}
+
+// validateStreamResponseCore validates the core source shapes of a
+// streamed (partial) response object for its phase. The shared echo
+// allowlist (responsesSourceEnvelope) only checks request-echo members;
+// core member VALUES are validated here so a malformed core (e.g.
+// object:17) cannot pass the stream on the assumption that the complete
+// decoder will see it later. Terminal-only members (output/usage/
+// incomplete_details) must be absent/null/empty at created/progress:
+// any populated terminal state before the terminal contradicts the
+// source phase. No defaults are invented: missing id/model still fail
+// at response.created via the caller's presence check.
+func validateStreamResponseCore(top map[string]json.RawMessage, what string) *RouterError {
+	phase := "stream"
+	if what == "response.created" || what == "response.in_progress" || what == "response.queued" {
+		phase = "pre-terminal"
+	}
+	if rawObj, ok := top["object"]; ok && !isNull(rawObj) {
+		var o string
+		if err := json.Unmarshal(rawObj, &o); err != nil || o != "response" {
+			return rsBad()
+		}
+	}
+	if rawCreated, ok := top["created_at"]; ok && !isNull(rawCreated) {
+		if rerr := r2cValidateCreatedAt(rawCreated); rerr != nil {
+			return rsBad()
+		}
+	}
+	if rawStatus, ok := top["status"]; ok && !isNull(rawStatus) {
+		var st string
+		if err := json.Unmarshal(rawStatus, &st); err != nil {
+			return rsBad()
+		}
+		switch phase {
+		case "pre-terminal":
+			// Created/progress responses are live generations, never
+			// terminal states. A completed/incomplete/failed status
+			// before the terminal event contradicts the phase.
+			if st != "in_progress" && st != "queued" {
+				return rsBad()
+			}
+		default:
+			switch st {
+			case "in_progress", "queued", "completed", "incomplete", "failed":
+			default:
+				return rsUnrep("response.status")
+			}
+		}
+	}
+	if rawErr, ok := top["error"]; ok && !isNull(rawErr) {
+		var errObj map[string]json.RawMessage
+		if err := json.Unmarshal(rawErr, &errObj); err != nil {
+			return rsBad()
+		}
+		if len(errObj) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream reported an error"}
+		}
+	}
+	if phase == "pre-terminal" {
+		if rawOut, ok := top["output"]; ok && !isNull(rawOut) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rawOut, &arr); err != nil || arr == nil {
+				return rsBad()
+			}
+			if len(arr) != 0 {
+				return rsBad()
+			}
+		}
+		if rawUsage, ok := top["usage"]; ok && !isNull(rawUsage) {
+			return rsBad()
+		}
+		if rawDet, ok := top["incomplete_details"]; ok && !isNull(rawDet) {
+			return rsBad()
+		}
+	}
+	return nil
 }
 
 func (d *ResponsesStreamDecoder) onCreated(body map[string]json.RawMessage) ([]ResponseEvent, *RouterError) {
@@ -498,6 +601,17 @@ func (d *ResponsesStreamDecoder) onItemAdded(body map[string]json.RawMessage) ([
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned conflicting response item identities"}
 	}
+	// Canonical order is arrival order and text blocks carry no
+	// SourceIndex, so a reordered output_index cannot preserve ordered
+	// semantics: refuse it as unrepresentable before success instead of
+	// guessing a sort or silently normalizing. Official servers emit
+	// added events in output order, so ordered arrival is the positive
+	// case (see the ordering report in the file header).
+	for _, prev := range d.order {
+		if outIdx < prev {
+			return nil, rsUnrep("response.output order")
+		}
+	}
 	rawItem, ok := body["item"]
 	if !ok || isNull(rawItem) {
 		return nil, rsBad()
@@ -516,144 +630,4 @@ func (d *ResponsesStreamDecoder) onItemAdded(body map[string]json.RawMessage) ([
 	default:
 		return nil, rsUnrep("response.output_item.added.item.type")
 	}
-}
-
-func (d *ResponsesStreamDecoder) onMessageAdded(outIdx int, rawItem json.RawMessage) *RouterError {
-	item, rerr := responsesStreamObject(rawItem, map[string]bool{
-		"type": true, "id": true, "status": true, "role": true, "content": true,
-	}, "response.output_item.added.item")
-	if rerr != nil {
-		return rerr
-	}
-	var itemID string
-	if rawID, ok := item["id"]; !ok || json.Unmarshal(rawID, &itemID) != nil || !opaqueBoundedStream(itemID, d.lim) {
-		return rsBad()
-	}
-	if d.seenItem[itemID] {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream returned conflicting response item identities"}
-	}
-	if rawSt, ok := item["status"]; !ok || isNull(rawSt) {
-		return rsBad()
-	} else {
-		var st string
-		if err := json.Unmarshal(rawSt, &st); err != nil || st != "in_progress" {
-			return rsBad()
-		}
-	}
-	// Absent role is tolerated (legacy r2cs policy); a present role must
-	// be assistant, matching the complete row.
-	if rawRole, ok := item["role"]; ok && !isNull(rawRole) {
-		var role string
-		if err := json.Unmarshal(rawRole, &role); err != nil || role != "assistant" {
-			return rsBad()
-		}
-	}
-	// Absent content is tolerated (legacy r2cs policy); present content
-	// must be the empty array: parts arrive separately.
-	if rawContent, ok := item["content"]; ok && !isNull(rawContent) {
-		var arr []json.RawMessage
-		if err := json.Unmarshal(rawContent, &arr); err != nil || arr == nil || len(arr) != 0 {
-			return rsBad()
-		}
-	}
-	if len(d.slots)+1 > d.lim.MaxStreamBlocks {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream exceeds the content block bound"}
-	}
-	d.seenItem[itemID] = true
-	d.slots[outIdx] = &responsesStreamSlot{outIdx: outIdx, itemID: itemID, kind: "message", textHash: sha256.New()}
-	d.order = append(d.order, outIdx)
-	return nil
-}
-
-func (d *ResponsesStreamDecoder) onToolAdded(outIdx int, rawItem json.RawMessage) ([]ResponseEvent, *RouterError) {
-	item, rerr := responsesStreamObject(rawItem, map[string]bool{
-		"type": true, "id": true, "call_id": true, "name": true,
-		"arguments": true, "status": true, "namespace": true,
-		"caller": true, "async": true,
-	}, "response.output_item.added.item")
-	if rerr != nil {
-		return nil, rerr
-	}
-	for _, k := range []string{"namespace", "caller"} {
-		if rawV, ok := item[k]; ok && !isNull(rawV) {
-			return nil, rsUnrep("response.output_item.added.item." + k)
-		}
-	}
-	if rawA, ok := item["async"]; ok && !isNull(rawA) {
-		var bAsync bool
-		if err := json.Unmarshal(rawA, &bAsync); err != nil {
-			return nil, rsBad()
-		}
-		if bAsync {
-			return nil, rsUnrep("response.output_item.added.item.async")
-		}
-	}
-	var itemID string
-	if rawID, ok := item["id"]; !ok || json.Unmarshal(rawID, &itemID) != nil || !opaqueBoundedStream(itemID, d.lim) {
-		return nil, rsBad()
-	}
-	if d.seenItem[itemID] {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream returned conflicting response item identities"}
-	}
-	var callID string
-	if rawC, ok := item["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || strings.TrimSpace(callID) == "" {
-		return nil, rsBad()
-	}
-	if len(callID) > d.lim.MaxArgsChars {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-	}
-	if d.seenCall[callID] {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream returned conflicting tool call identities"}
-	}
-	// The name must be present and nonempty to open a block (identity);
-	// its 1..64 grammar is NOT enforced here (recorded for the malformed
-	// classification instead: the complete row proves grammar-invalid
-	// names are source facts, not destination-specific failures).
-	var name string
-	if rawN, ok := item["name"]; !ok || json.Unmarshal(rawN, &name) != nil || strings.TrimSpace(name) == "" {
-		return nil, rsBad()
-	}
-	if len(name) > d.lim.MaxArgsChars {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-	}
-	if rawSt, ok := item["status"]; !ok || isNull(rawSt) {
-		return nil, rsBad()
-	} else {
-		var st string
-		if err := json.Unmarshal(rawSt, &st); err != nil || st != "in_progress" {
-			return nil, rsBad()
-		}
-	}
-	// Arguments at added time are source-absent (absent/null/""); deltas
-	// carry the payload. A non-string or nonempty seed contradicts the
-	// delta contract.
-	if rawArgs, ok := item["arguments"]; ok && !isNull(rawArgs) {
-		var seed string
-		if err := json.Unmarshal(rawArgs, &seed); err != nil || seed != "" {
-			return nil, rsBad()
-		}
-	}
-	if len(d.slots)+1 > d.lim.MaxStreamBlocks {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream exceeds the content block bound"}
-	}
-	if d.tools+1 > d.lim.MaxToolCalls {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
-	}
-	d.seenItem[itemID] = true
-	d.seenCall[callID] = true
-	d.tools++
-	slot := &responsesStreamSlot{outIdx: outIdx, itemID: itemID, kind: "tool",
-		callID: callID, name: name, badName: validateToolName(name) != nil, textHash: sha256.New()}
-	d.slots[outIdx] = slot
-	d.order = append(d.order, outIdx)
-	open, rerr := NewToolBlockOpen(ItemID(itemID), CallID(callID), name, outIdx)
-	if rerr != nil {
-		return nil, rerr
-	}
-	return []ResponseEvent{open}, nil
 }
