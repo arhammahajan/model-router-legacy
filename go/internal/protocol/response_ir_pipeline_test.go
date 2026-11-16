@@ -475,6 +475,7 @@ func (e *writeEncoder) Abort(w io.Writer, flush func()) {
 // Array-source probe: truncation (missing `]`) must not emit a terminal.
 // The decoder only emits Completion when Frame.Closed is true.
 type arrayTerminalDecoder struct {
+	elems   int
 	started bool
 	usage   ResponseUsage
 	closed  bool
@@ -487,15 +488,14 @@ func (d *arrayTerminalDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *Route
 		d.usage = ResponseUsage{Prompt: intPtr(5), Completion: intPtr(2), Total: intPtr(7), Provenance: UsageProvenance{Source: DialectGemini, Scope: UsageTerminal}}
 		evs = append(evs, ResponseStart{ID: "r1", Model: "m", Source: DialectGemini})
 	}
-	if frame.Data == "" && frame.Closed {
-		if !d.closed {
+	if frame.Data != "" {
+		d.elems++
+	}
+	// Object delivery is immediate; only a later bare close can complete.
+	if frame.Closed {
+		if frame.Data != "" || d.elems == 0 {
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
 		}
-		return evs, nil
-	}
-	// Simulate one text block already opened upstream; only emit the
-	// terminal when framing confirms `]`.
-	if frame.Closed {
 		d.closed = true
 		fin, _ := NewFinish(FinishStop, "STOP")
 		complete, _ := NewCompletionEvent(fin)
