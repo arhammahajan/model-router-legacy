@@ -56,8 +56,15 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 	if f, ok, rerr := num("temperature", 0, 2); rerr != nil {
 		return rerr
 	} else if ok {
-		v := f
-		g.Temperature = &v
+		if d.dest == geminiDestAnthropic && f > 1 {
+			// Anthropic temperature spans 0..1. A valid Gemini source
+			// value above 1 has no exact mapping: it is diagnosed as a
+			// loss and dropped, never silently clamped.
+			d.loseDrop("generationConfig.temperature", "temperature above 1 has no Anthropic representation")
+		} else {
+			v := f
+			g.Temperature = &v
+		}
 	}
 	if f, ok, rerr := num("topP", 0, 1); rerr != nil {
 		return rerr
@@ -84,6 +91,12 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 			}
 			seq = append(seq, s)
 		}
+		// The official GenerateContentRequest contract caps stopSequences
+		// at 5 entries. Longer lists are rejected as invalid_request in
+		// every destination and both policy modes, before any loss plan.
+		if len(seq) > 5 {
+			return d.bad("'generationConfig.stopSequences' must contain at most 5 strings")
+		}
 		if d.dest == geminiDestResponses {
 			// Validated above, then dropped: the reviewed Responses
 			// scope has no stop-sequence contract and nothing is
@@ -101,8 +114,19 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 	if i, ok, rerr := intKey("topK", 0); rerr != nil {
 		return rerr
 	} else if ok {
-		_ = i
-		d.loseDrop("generationConfig.topK", "no reviewed bridge mapping")
+		if d.dest == geminiDestAnthropic {
+			// A validated non-negative topK maps exactly onto the
+			// existing IR ExtraTopK/encoder path (Anthropic top_k). Both
+			// contracts accept non-negative integers with the same
+			// "top K candidates" semantics; neither REST reference
+			// publishes a tighter numeric bound, so the value is
+			// forwarded exactly and the upstream enforces its own range.
+			v := int(i)
+			g.ExtraTopK = &v
+		} else {
+			_ = i
+			d.loseDrop("generationConfig.topK", "no reviewed bridge mapping")
+		}
 	}
 	if _, ok, rerr := intKey("seed", -9223372036854775807-1); rerr != nil {
 		return rerr

@@ -77,7 +77,7 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 // decodeGeminiRequest validates the shared Gemini source contract once
 // and applies only the small destination policy (stopSequences handling
 // and loss wording). Source validation, errors, and losses are otherwise
-// identical for both destinations.
+// identical for all destinations.
 func decodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits, dest geminiDestination) (*Generation, []Loss, *RouterError) {
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))

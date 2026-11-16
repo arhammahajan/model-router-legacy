@@ -43,12 +43,14 @@ package protocol
 // geminiDestination selects the small typed destination policy applied on
 // top of the shared Gemini source validation. Chat keeps stopSequences
 // and Chat-worded losses; Responses validates stopSequences and then
-// drops them, with Responses-worded losses.
+// drops them, with Responses-worded losses; Anthropic keeps stopSequences
+// (Anthropic stop_sequences is native) with Anthropic-worded losses.
 type geminiDestination int
 
 const (
 	geminiDestChat geminiDestination = iota
 	geminiDestResponses
+	geminiDestAnthropic
 )
 
 // DecodeGeminiForResponses decodes raw JSON Gemini GenerateContentRequest
@@ -65,19 +67,28 @@ func DecodeGeminiForResponses(raw []byte, publicModel string, stream bool, lim L
 
 // geminiEncoderControlLoss names the destination encoder that carries no
 // equivalent for a source control. The Chat string is preserved exactly;
-// the Responses string is the same claim for the Responses encoder.
+// the Responses and Anthropic strings are the same claim for those
+// encoders.
 func (d *gdecDecoder) geminiEncoderControlLoss(control string) string {
-	if d.dest == geminiDestResponses {
+	switch d.dest {
+	case geminiDestResponses:
 		return "the Responses encoder carries no " + control + " control"
+	case geminiDestAnthropic:
+		return "the Anthropic encoder carries no " + control + " control"
+	default:
+		return "the Go Chat encoder carries no " + control + " control"
 	}
-	return "the Go Chat encoder carries no " + control + " control"
 }
 
 // geminiNoRepresentationLoss names a source semantic with no destination
 // representation. The Chat string is preserved exactly.
 func (d *gdecDecoder) geminiNoRepresentationLoss(noun string) string {
-	if d.dest == geminiDestResponses {
+	switch d.dest {
+	case geminiDestResponses:
 		return noun + " have no Responses representation"
+	case geminiDestAnthropic:
+		return noun + " have no Anthropic representation"
+	default:
+		return noun + " have no Chat representation"
 	}
-	return noun + " have no Chat representation"
 }
