@@ -307,11 +307,18 @@ func TestReverseStreamingIdentityAndTrailing(t *testing.T) {
 	if strings.Contains(out, "message_stop") {
 		t.Fatalf("invalid name must not succeed:\n%s", out)
 	}
-	// overlong id/name buffers are refused
+	// Call IDs are opaque provider handles (bounded by MaxArgsChars, may
+	// contain spaces/colons): a 65-char ID passes source decode and the
+	// Anthropic target (the old stream translator wrongly applied the
+	// 1..64 tool-name grammar to IDs). Tool names keep the grammar.
 	long := strings.Repeat("a", 65)
 	tooLong := chatChunk(`{"tool_calls":[{"index":0,"id":"`+long+`","function":{"name":"a","arguments":"{}"}}]}`, "", "") + term()
-	if _, rerr := runChatStream(t, tooLong, DefaultLimits()); rerr == nil {
-		t.Fatalf("overlong id must fail")
+	outLong, rerr := runChatStream(t, tooLong, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("opaque 65-char call ID must succeed, got %v", rerr)
+	}
+	if !strings.Contains(outLong, `"`+long+`"`) || !strings.Contains(outLong, "message_stop") {
+		t.Fatalf("opaque ID must be preserved:\n%s", outLong)
 	}
 	tooLongN := chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"`+long+`","arguments":"{}"}}]}`, "", "") + term()
 	if _, rerr := runChatStream(t, tooLongN, DefaultLimits()); rerr == nil {
