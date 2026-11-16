@@ -16,6 +16,28 @@ presence and provenance; it need not retain each dialect's wire layout.
 Cross-target outcomes may legitimately differ with target representability.
 Reduced pair-owned validation/state is architectural evidence, but mechanically
 lowering helper/guard counts is not a correctness criterion by itself.
+
+## Foundation review: proposal `1f6f73a` rejected
+
+This proposal is not integrated and has no runtime callers. Review found:
+
+- `TranslateStream` always retains all text through `ResponseAssembler`,
+  imposing a new 1 MB text-block cap even on incremental destinations.
+- `CheckRepresentable` refuses scalar reasoning accounting for every target,
+  including the existing Chat→Gemini mapping. A temporary executable review
+  test reproduced this refusal.
+- `WithCache(8, 8)` accepts prompt total 10. A second executable test proved
+  the combined cache subset is not validated.
+- SSE framing discards named events, preventing source event/type coherence
+  checks, and treats Chat `[DONE]` as a universal terminal.
+- The pipeline has no decoder terminal signal for prompt return without EOF,
+  and its post-commit error handling differs between parser and encoder errors.
+
+A new worktree revision is assigned. It must separate bounded lifecycle
+validation from destination-owned reconstruction, preserve source framing,
+support source-owned terminal recognition, and test existing accounting mappings.
+The first runtime migration must remove replaced pair-owned semantics; a
+strict-object/ID-helper cleanup alone does not address the architectural gap.
 No router.toml / credentials / env / logs / Python Gemini touched.
 Skills applied: `code-review-and-quality`, `api-and-interface-design`, `codebase-design`.
 Design source read: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md` (esp. sections 5, 6, 8, 11).
