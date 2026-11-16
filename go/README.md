@@ -685,8 +685,9 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The accepted suite passes 210 external cases (173 protocol/transport cases,
-15 static-registry cases, and 22 affinity cases; runner is the source of the count), 78 runner
+The accepted suite passes 222 external cases (173 protocol/transport cases,
+15 static-registry cases, 22 affinity cases, and 12 independent response-IR
+migration contracts; runner is the source of the count), 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage

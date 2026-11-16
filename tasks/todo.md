@@ -8,6 +8,11 @@ Architecture correction (priority before further feature expansion):
   already use `Generation`; response/event paths do not yet meet design §§6/8.
   Keep pairwise conformance tests, migrate callers, and delete replaced logic.
   Typed foundation and an independent semantic-contract audit are delegated.
+- [x] Independent Chat-source complete-response migration baseline: all
+  three target encoders covered for zero/audio/reasoning accounting and long
+  opaque IDs. Root fixed the Responses JSON call-ID/name validation mixup.
+  Full external suite 222/222, runner units 78/78, six-package race suite pass.
+  These cases do not establish runtime IR cutover; that migration remains open.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
