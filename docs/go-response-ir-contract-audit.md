@@ -47,6 +47,14 @@ Chat responses to one source decoder plus three target encoders, deleting
 replaced pair-owned JSON semantics. Separate worktrees review streaming error
 classification/framing ownership and add independent cross-target contracts.
 No runtime response path is declared migrated by the additive foundation alone.
+
+Independent Chat-source migration contracts: `7e09ab8` adds 11 baseline cases
+covering identical zero/audio/reasoning usage across three targets and long
+opaque identities. Root added the missing Responses long-ID case after proving
+its complete-response decoder incorrectly used function-name validation for
+call IDs. Fix `8c9e2b8` uses bounded `validateCallID` for that JSON boundary;
+tool-name validation and oversized-ID refusal remain intact. Existing pair-owned
+stream identity checks still belong to the pending stream migration review.
 No router.toml / credentials / env / logs / Python Gemini touched.
 Skills applied: `code-review-and-quality`, `api-and-interface-design`, `codebase-design`.
 Design source read: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md` (esp. sections 5, 6, 8, 11).
