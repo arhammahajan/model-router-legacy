@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -209,6 +210,9 @@ func (d *gdecDecoder) responseFormat(obj map[string]json.RawMessage) *RouterErro
 		if _, rerr := gdecConvertSchema(schemaRaw, "generationConfig.responseSchema", 0, d.lim); rerr != nil {
 			return rerr
 		}
+		if gdecSchemaHasOrdering(schemaRaw) {
+			d.loseDrop("generationConfig.responseSchema.propertyOrdering", "property ordering has no equivalent on this destination")
+		}
 	}
 	if hasJSON {
 		if _, rerr := gdecCompactObject("'generationConfig.responseJsonSchema'", jsonRaw, d.lim); rerr != nil {
@@ -296,11 +300,61 @@ var gdecSchemaInts = map[string]bool{
 	"maxProperties": true, "minLength": true, "maxLength": true,
 }
 
+// gdecSchemaHasOrdering reports whether raw schema text contains a
+// non-null propertyOrdering member at any depth, for loss diagnostics.
+func gdecSchemaHasOrdering(raw json.RawMessage) bool {
+	var node map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &node); err != nil || node == nil {
+		return false
+	}
+	for k, v := range node {
+		camel := k
+		if len(k) > 0 && k[0] >= 'a' && k[0] <= 'z' {
+			// Already camelCase keys; still normalize snake.
+		}
+		_ = camel
+		if k == "propertyOrdering" || gdecSnake(k) == "propertyOrdering" {
+			if !isNull(v) {
+				return true
+			}
+		}
+		if k == "properties" && !isNull(v) {
+			var props map[string]json.RawMessage
+			if err := json.Unmarshal(v, &props); err == nil {
+				for _, pv := range props {
+					if gdecSchemaHasOrdering(pv) {
+						return true
+					}
+				}
+			}
+		}
+		if k == "items" && !isNull(v) {
+			if gdecSchemaHasOrdering(v) {
+				return true
+			}
+		}
+		if k == "anyOf" && !isNull(v) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err == nil {
+				for _, e := range arr {
+					if gdecSchemaHasOrdering(e) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // gdecConvertSchema validates one Gemini Schema value against the
 // documented REST shape and returns its compact form. Type names are
 // lowercased per the documented Type enum (STRING -> string, ...);
 // nullable widens the type; integer-valued bounds accept numeric strings.
-// Anything outside the documented shape is a 400, never a guessed schema.
+// propertyOrdering is validated and diagnosed as a loss when meaning cannot
+// be preserved. Nullable/type/anyOf combinations that cannot be preserved
+// honestly are refused. Anything outside the documented shape is a 400,
+// never a guessed schema.
 func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits) (json.RawMessage, *RouterError) {
 	bad := &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("'%s' must be a valid function schema", where)}
 	if depth > 32 {
@@ -320,13 +374,27 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: rerr.Msg}
 	}
 	result := map[string]any{}
+	intVals := map[string]int64{}
 	for k, v := range obj {
 		if isNull(v) {
 			continue
 		}
 		switch k {
 		case "propertyOrdering":
-			continue
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil {
+				return nil, bad
+			}
+			for i, e := range arr {
+				var s string
+				if err := json.Unmarshal(e, &s); err != nil || s == "" {
+					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.propertyOrdering[%d]' must be a non-empty string", where, i)}
+				}
+			}
+			// Validated; the display-order meaning has no Chat
+			// JSON-schema representation, so the caller records a loss.
+			// Dropped here, never emitted downstream.
 		case "type":
 			var t string
 			if err := json.Unmarshal(v, &t); err != nil {
@@ -352,6 +420,43 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 			default:
 				return nil, bad
 			}
+		case "format", "title", "description", "pattern":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+			result[k] = s
+		case "enum":
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil || len(arr) == 0 {
+				return nil, bad
+			}
+			out := make([]any, 0, len(arr))
+			for _, e := range arr {
+				var val any
+				d2 := json.NewDecoder(bytes.NewReader(e))
+				d2.UseNumber()
+				if err := d2.Decode(&val); err != nil {
+					return nil, bad
+				}
+				out = append(out, val)
+			}
+			result["enum"] = out
+		case "required":
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil {
+				return nil, bad
+			}
+			out := make([]any, 0, len(arr))
+			for i, e := range arr {
+				var s string
+				if err := json.Unmarshal(e, &s); err != nil || s == "" {
+					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.required[%d]' must be a non-empty string", where, i)}
+				}
+				out = append(out, s)
+			}
+			result["required"] = out
 		case "properties":
 			var props map[string]json.RawMessage
 			if err := json.Unmarshal(v, &props); err != nil || props == nil {
@@ -379,7 +484,7 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 			result["items"] = json.RawMessage(c)
 		case "anyOf":
 			var arr []json.RawMessage
-			if err := json.Unmarshal(v, &arr); err != nil {
+			if err := json.Unmarshal(v, &arr); err != nil || len(arr) == 0 {
 				return nil, bad
 			}
 			out := make([]any, 0, len(arr))
@@ -391,6 +496,31 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 				out = append(out, json.RawMessage(c))
 			}
 			result["anyOf"] = out
+		case "minimum", "maximum":
+			var n json.Number
+			if err := json.Unmarshal(v, &n); err != nil {
+				return nil, bad
+			}
+			f, err := n.Float64()
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, bad
+			}
+			// Preserve the literal without float64 round-trip.
+			var val any
+			d2 := json.NewDecoder(bytes.NewReader(v))
+			d2.UseNumber()
+			if err := d2.Decode(&val); err != nil {
+				return nil, bad
+			}
+			result[k] = val
+		case "example", "default":
+			var val any
+			d2 := json.NewDecoder(bytes.NewReader(v))
+			d2.UseNumber()
+			if err := d2.Decode(&val); err != nil {
+				return nil, bad
+			}
+			result[k] = val
 		default:
 			if gdecSchemaInts[k] {
 				var s string
@@ -405,10 +535,11 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 					}
 					var n json.Number = json.Number(s)
 					i, err := n.Int64()
-					if err != nil {
+					if err != nil || i < 0 {
 						return nil, bad
 					}
 					result[k] = i
+					intVals[k] = i
 					continue
 				}
 				var f json.Number
@@ -416,34 +547,60 @@ func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits)
 					return nil, bad
 				}
 				i, err := f.Int64()
-				if err != nil {
+				if err != nil || i < 0 {
 					return nil, bad
 				}
 				result[k] = i
+				intVals[k] = i
 				continue
 			}
 			if k == "nullable" {
 				continue
 			}
-			var val any
-			d2 := json.NewDecoder(bytes.NewReader(v))
-			d2.UseNumber()
-			if err := d2.Decode(&val); err != nil {
-				return nil, bad
-			}
-			result[k] = val
+			return nil, bad
 		}
 	}
+	if min, ok := intVals["minItems"]; ok {
+		if max, ok := intVals["maxItems"]; ok && max < min {
+			return nil, bad
+		}
+	}
+	if min, ok := intVals["minProperties"]; ok {
+		if max, ok := intVals["maxProperties"]; ok && max < min {
+			return nil, bad
+		}
+	}
+	if min, ok := intVals["minLength"]; ok {
+		if max, ok := intVals["maxLength"]; ok && max < min {
+			return nil, bad
+		}
+	}
+	hasOrdering := false
+	if _, ok := obj["propertyOrdering"]; ok && !isNull(obj["propertyOrdering"]) {
+		hasOrdering = true
+	}
+	_ = hasOrdering
 	if v, ok := obj["nullable"]; ok && !isNull(v) {
 		var b bool
 		if err := json.Unmarshal(v, &b); err != nil {
 			return nil, bad
 		}
 		if b {
-			if t, ok := result["type"].(string); ok {
+			_, hasType := result["type"]
+			_, hasAnyOf := result["anyOf"]
+			switch {
+			case hasType && hasAnyOf:
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' sets nullable with both type and anyOf with no honest mapping", where)}
+			case hasType:
+				t := result["type"].(string)
 				result["type"] = []string{t, "null"}
-			} else if arr, ok := result["anyOf"].([]any); ok {
+			case hasAnyOf:
+				arr := result["anyOf"].([]any)
 				result["anyOf"] = append(arr, map[string]any{"type": "null"})
+			default:
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.nullable' has no type constraint to widen", where)}
 			}
 		}
 	}

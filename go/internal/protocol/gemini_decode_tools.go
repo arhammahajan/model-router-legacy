@@ -35,15 +35,19 @@ func (d *gdecDecoder) functionCall(path string, raw json.RawMessage) (*ToolCall,
 	if err := validateToolName(name); err != nil {
 		return nil, d.bad(fmt.Sprintf("'%s.functionCall.name' %s", path, err.Error()))
 	}
-	var original string
+	var id string
 	if v, ok := obj["id"]; ok && !isNull(v) {
+		var original string
 		if err := json.Unmarshal(v, &original); err != nil {
 			return nil, d.bad(fmt.Sprintf("'%s.functionCall.id' must be a string", path))
 		}
-	}
-	id := d.gdecCompatID(original)
-	if original != "" && id != original {
-		d.lose(path+".functionCall.id", "call identity is approximated to the bridge contract", true)
+		preserved, rerr := d.gdecPreserveID(original, path+".functionCall.id")
+		if rerr != nil {
+			return nil, rerr
+		}
+		id = preserved
+	} else {
+		id = d.gdecMintID()
 	}
 	args := json.RawMessage("{}")
 	if v, ok := obj["args"]; ok && !isNull(v) {
@@ -79,6 +83,15 @@ func (d *gdecDecoder) functionResponse(path string, raw json.RawMessage) (*ToolR
 		if err := json.Unmarshal(v, &arr); err != nil {
 			return nil, d.bad(fmt.Sprintf("'%s.functionResponse.parts' must be an array", path))
 		}
+		for i, e := range arr {
+			var em map[string]json.RawMessage
+			if err := json.Unmarshal(e, &em); err != nil || em == nil {
+				return nil, d.bad(fmt.Sprintf("'%s.functionResponse.parts[%d]' must be an object", path, i))
+			}
+			if _, rerr := gdecObject(em, gdecPartKeys(), fmt.Sprintf("%s.functionResponse.parts[%d]", path, i)); rerr != nil {
+				return nil, rerr
+			}
+		}
 		if len(arr) > 0 {
 			d.lose(path+".functionResponse.parts", "multimodal function results have no equivalent", false)
 		}
@@ -110,19 +123,23 @@ func (d *gdecDecoder) functionResponse(path string, raw json.RawMessage) (*ToolR
 		}
 		content = string(compacted)
 	}
-	// Correlate to the pending model call: an explicit id must match, a
-	// missing id matches by name only when unambiguous.
+	// Correlate to the pending model call: an explicit id must match a
+	// pending call and the names must cohere; a missing id matches by name
+	// only when unambiguous.
 	if v, ok := obj["id"]; ok && !isNull(v) {
 		var original string
 		if err := json.Unmarshal(v, &original); err != nil {
 			return nil, d.bad(fmt.Sprintf("'%s.functionResponse.id' must be a string", path))
 		}
-		id := original
-		if original != "" && validateToolName(original) != nil {
-			id = d.gdecCompatID(original)
+		id, rerr := gdecValidateSuppliedID(original, path+".functionResponse.id", d.lim)
+		if rerr != nil {
+			return nil, rerr
 		}
 		for i, p := range d.pending {
 			if p.id == id {
+				if p.name != name {
+					return nil, d.bad(fmt.Sprintf("'%s.functionResponse.id' names a call with a conflicting name", path))
+				}
 				d.pending = append(d.pending[:i], d.pending[i+1:]...)
 				return &ToolResult{CallID: p.id, Content: content}, nil
 			}
@@ -273,6 +290,9 @@ func (d *gdecDecoder) toolDef(path string, decl map[string]json.RawMessage) (*To
 			return nil, rerr
 		}
 		schema = converted
+		if gdecSchemaHasOrdering(obj["parameters"]) {
+			d.lose(path+".parameters.propertyOrdering", "property ordering has no equivalent on this destination", false)
+		}
 	}
 	if v, ok := obj["behavior"]; ok && !isNull(v) {
 		var s string
@@ -283,9 +303,18 @@ func (d *gdecDecoder) toolDef(path string, decl map[string]json.RawMessage) (*To
 	}
 	for _, k := range []string{"response", "responseJsonSchema"} {
 		if v, ok := obj[k]; ok && !isNull(v) {
-			var o map[string]json.RawMessage
-			if err := json.Unmarshal(v, &o); err != nil || o == nil {
-				return nil, d.bad(fmt.Sprintf("'%s.%s' must be an object", path, k))
+			if k == "response" {
+				if _, rerr := gdecConvertSchema(v, path+"."+k, 0, d.lim); rerr != nil {
+					return nil, rerr
+				}
+				if gdecSchemaHasOrdering(v) {
+					d.lose(path+"."+k+".propertyOrdering", "property ordering has no equivalent on this destination", false)
+				}
+			} else {
+				var o map[string]json.RawMessage
+				if err := json.Unmarshal(v, &o); err != nil || o == nil {
+					return nil, d.bad(fmt.Sprintf("'%s.%s' must be an object", path, k))
+				}
 			}
 			d.lose(path+"."+k, "function response schemas have no equivalent", false)
 		}

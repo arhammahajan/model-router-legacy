@@ -189,8 +189,9 @@ func TestGeminiDecodeMissingIDsNameCorrelation(t *testing.T) {
 		{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},
 		{"role":"user","parts":[{"functionResponse":{"name":"f","response":{},"id":"nope"}}]}],
 		"tools":[{"functionDeclarations":[{"name":"f"}]}]}`, false)
-	// Invalid supplied ids map consistently to one scoped compat identity,
-	// diagnosed as an approximation (strict refuses, lossy carries on).
+	// Opaque supplied ids are preserved exactly with no loss: the Chat
+	// function-call id is Required[str] with no function-name grammar, and
+	// the Gemini FunctionCall id is an optional string.
 	g2, losses, rerr := DecodeGeminiRequest([]byte(`{"contents":[
 		{"role":"model","parts":[{"functionCall":{"name":"f","args":{},"id":"has:colon"}}]},
 		{"role":"user","parts":[{"functionResponse":{"name":"f","response":{},"id":"has:colon"}}]}],
@@ -198,11 +199,11 @@ func TestGeminiDecodeMissingIDsNameCorrelation(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("decode: %v", rerr.Msg)
 	}
-	if len(losses) != 1 || losses[0].Field != "contents[0].parts[0].functionCall.id" {
-		t.Fatalf("compat approximation not diagnosed: %v", losses)
+	if len(losses) != 0 {
+		t.Fatalf("opaque id must be preserved without loss, got %v", losses)
 	}
-	if g2.Messages[0].ToolCalls[0].ID != g2.Messages[1].Results[0].CallID {
-		t.Fatalf("compat mapping inconsistent: %+v", g2.Messages)
+	if g2.Messages[0].ToolCalls[0].ID != "has:colon" || g2.Messages[1].Results[0].CallID != "has:colon" {
+		t.Fatalf("opaque id not preserved: %+v", g2.Messages)
 	}
 }
 

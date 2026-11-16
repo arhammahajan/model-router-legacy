@@ -120,6 +120,9 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 	}
 
 	d := &gdecDecoder{lim: lim, loseDrop: loseDrop, lose: lose}
+	if rawContents, ok := obj["contents"]; ok && !isNull(rawContents) {
+		d.reservedIDs = gdecCollectSuppliedIDs(rawContents)
+	}
 	if rawSys, ok := obj["systemInstruction"]; ok && !isNull(rawSys) {
 		text, rerr := d.systemText(rawSys)
 		if rerr != nil {
@@ -173,10 +176,20 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 			if item == nil {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'safetySettings' must contain objects"}
 			}
-			if _, rerr := gdecObject(item, map[string]bool{
+			safety, rerr := gdecObject(item, map[string]bool{
 				"category": true, "threshold": true, "method": true,
-			}, fmt.Sprintf("safetySettings[%d]", i)); rerr != nil {
+			}, fmt.Sprintf("safetySettings[%d]", i))
+			if rerr != nil {
 				return nil, nil, rerr
+			}
+			for _, k := range []string{"category", "threshold", "method"} {
+				if v, ok := safety[k]; ok && !isNull(v) {
+					var s string
+					if err := json.Unmarshal(v, &s); err != nil || s == "" {
+						return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+							Msg: fmt.Sprintf("'safetySettings[%d].%s' must be a non-empty string", i, k)}
+					}
+				}
 			}
 		}
 		loseDrop("safetySettings", "safety thresholds are Gemini-specific; the destination applies its own moderation")
@@ -185,6 +198,16 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(rawLabels, &m); err != nil || m == nil {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'labels' must be an object"}
+		}
+		for k, v := range m {
+			if isNull(v) {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'labels.%s' must be a string", k)}
+			}
 		}
 		loseDrop("labels", "request labels are Gemini billing metadata with no equivalent")
 	}
@@ -245,16 +268,17 @@ func DecodeGeminiRequest(raw []byte, publicModel string, stream bool, lim Limits
 	return g, boundLosses(losses), nil
 }
 
-// gdecDecoder carries the per-request decode state: the id-compatibility
-// map, the pending model calls awaiting functionResponses, and the loss
-// channels.
+// gdecDecoder carries the per-request decode state: the reserved supplied
+// ids (so minted compat ids never collide), the used id set, the pending
+// model calls awaiting functionResponses, and the loss channels.
 type gdecDecoder struct {
-	lim      Limits
-	lose     func(string, string, bool)
-	loseDrop func(string, string)
-	nextID   int
-	compat   map[string]string
-	pending  []gdecPending
+	lim         Limits
+	lose        func(string, string, bool)
+	loseDrop    func(string, string)
+	nextID      int
+	reservedIDs map[string]bool
+	usedIDs     map[string]bool
+	pending     []gdecPending
 }
 
 type gdecPending struct {
@@ -306,33 +330,6 @@ func (d *gdecDecoder) bad(msg string) *RouterError {
 	return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 }
 
-// gdecCompatID returns the stable identity for one model call: supplied
-// ids that satisfy the cross-dialect contract are preserved; any other
-// non-empty supplied id maps consistently to a router-local gdec-N, and a
-// missing id mints a fresh gdec-N scoped to this request.
-func (d *gdecDecoder) gdecCompatID(original string) string {
-	if original != "" {
-		if validateToolName(original) == nil {
-			return original
-		}
-		if d.compat == nil {
-			d.compat = map[string]string{}
-		}
-		if v, ok := d.compat[original]; ok {
-			return v
-		}
-	}
-	d.nextID++
-	id := fmt.Sprintf("gdec-%d", d.nextID)
-	if original != "" {
-		if d.compat == nil {
-			d.compat = map[string]string{}
-		}
-		d.compat[original] = id
-	}
-	return id
-}
-
 func (d *gdecDecoder) systemText(raw json.RawMessage) (string, *RouterError) {
 	var content map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &content); err != nil || content == nil {
@@ -357,6 +354,9 @@ func (d *gdecDecoder) systemText(raw json.RawMessage) (string, *RouterError) {
 		}
 		part, rerr := gdecObject(p, gdecPartKeys(), fmt.Sprintf("systemInstruction.parts[%d]", i))
 		if rerr != nil {
+			return "", rerr
+		}
+		if rerr := gdecValidatePartShapes(fmt.Sprintf("systemInstruction.parts[%d]", i), part); rerr != nil {
 			return "", rerr
 		}
 		if thoughtOnly(part) {
@@ -480,6 +480,9 @@ func (d *gdecDecoder) modelTurn(ci int, parts []map[string]json.RawMessage) (*Me
 		if rerr != nil {
 			return nil, rerr
 		}
+		if rerr := gdecValidatePartShapes(path, part); rerr != nil {
+			return nil, rerr
+		}
 		if v, ok := part["thought"]; ok && !isNull(v) {
 			var b bool
 			if err := json.Unmarshal(v, &b); err != nil {
@@ -558,6 +561,9 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 		path := fmt.Sprintf("contents[%d].parts[%d]", ci, pi)
 		part, rerr := gdecObject(p, gdecPartKeys(), path)
 		if rerr != nil {
+			return nil, rerr
+		}
+		if rerr := gdecValidatePartShapes(path, part); rerr != nil {
 			return nil, rerr
 		}
 		if v, ok := part["thought"]; ok && !isNull(v) {
