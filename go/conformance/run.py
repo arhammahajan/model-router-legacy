@@ -39,7 +39,7 @@ Optional structured SSE expectations (expect.sse), all keys optional:
                            # arg reassembly, and required terminal usage
                            # with stop_reason (anthropic)
   "joined_tool_args": {"0": "<args>"}
-                           # chat only: fragments at each tool index must join
+                           # chat/anthropic: fragments at each tool index must join
                            # to exactly this string (chunking-independent)
   }
 
@@ -386,7 +386,8 @@ def _check_anthropic_usage(obj, what: str, where: str, pos: int,
             f"at {pos}")
 
 
-def check_anthropic_integrity(frames: list[dict], where: str) -> list[str]:
+def check_anthropic_integrity(frames: list[dict], where: str,
+                              joined_tool_args: dict | None = None) -> list[str]:
     """Block lifecycle/identity and terminal usage across an Anthropic stream.
 
     Success streams open once with message_start and close once with
@@ -720,6 +721,15 @@ def check_anthropic_integrity(frames: list[dict], where: str) -> list[str]:
         if not isinstance(parsed, dict):
             failures.append(
                 f"{where}: tool_call args not a JSON object at index {idx}")
+    for index, expected in (joined_tool_args or {}).items():
+        try:
+            idx = int(index)
+        except (ValueError, TypeError):
+            failures.append(f"{where}: invalid expected tool argument index")
+            continue
+        assembled = arg_seed.get(idx, "") + "".join(arg_frags.get(idx, []))
+        if started.get(idx) != "tool_use" or (assembled or "{}") != expected:
+            failures.append(f"{where}: joined tool arguments differ at index {idx}")
     return failures
 
 
@@ -758,7 +768,7 @@ def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
     elif integrity == "chat":
         failures += check_chat_integrity(frames, where, spec.get("joined_tool_args"))
     elif integrity == "anthropic":
-        failures += check_anthropic_integrity(frames, where)
+        failures += check_anthropic_integrity(frames, where, spec.get("joined_tool_args"))
     elif integrity is not None:
         failures.append(f"{where}: unknown sse.integrity {integrity!r}")
     return failures

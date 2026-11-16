@@ -495,6 +495,15 @@ class AnthropicIntegrityTest(unittest.TestCase):
         joined = "".join(frags)
         self.assertEqual(json.loads(joined)["n"], 9007199254740993)
 
+    def test_expected_tool_arguments_ignore_chunk_boundaries(self):
+        frames = runner.parse_sse(anthropic_tool_stream(
+            ('{"n":90071992547', '40993}')))
+        spec = {"integrity": "anthropic",
+                "joined_tool_args": {"0": '{"n":9007199254740993}'}}
+        self.assertEqual(runner.check_sse_frames(frames, spec, "client"), [])
+        spec["joined_tool_args"]["0"] = '{"n":9007199254740992}'
+        self.assertTrue(runner.check_sse_frames(frames, spec, "client"))
+
     def test_unmapped_stop_reason_rejected(self):
         body = anthropic_text_stream().replace('"stop_reason": "end_turn"',
                                                '"stop_reason": "pause_turn"', 1)
