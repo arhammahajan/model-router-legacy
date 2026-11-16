@@ -345,10 +345,6 @@ _ANTHROPIC_STOPS = {"end_turn", "max_tokens", "stop_sequence", "tool_use"}
 _ANTHROPIC_COUNTERS = ("input_tokens", "output_tokens",
                        "cache_creation_input_tokens", "cache_read_input_tokens")
 
-_ANTHROPIC_NULLABLE_USAGE = {"cache_creation", "output_tokens_details",
-                             "server_tool_use", "service_tier", "speed",
-                             "inference_geo"}
-
 _ANTHROPIC_MESSAGE_KEYS = {"id", "type", "role", "model", "content",
                            "stop_reason", "stop_sequence", "usage"}
 
@@ -375,7 +371,7 @@ def _check_anthropic_usage(obj, what: str, where: str, pos: int,
                 failures.append(
                     f"{where}: {what} usage.{key} must be a non-negative int "
                     f"at {pos}")
-        elif key in _ANTHROPIC_NULLABLE_USAGE or val is None:
+        elif val is None:
             continue  # documented nulls, or forward-compatible absence
         else:
             failures.append(

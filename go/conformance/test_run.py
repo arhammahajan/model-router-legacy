@@ -373,6 +373,17 @@ class AnthropicIntegrityTest(unittest.TestCase):
         failures = runner.check_anthropic_integrity(frames, "client")
         self.assertTrue(any("message_delta" in f for f in failures))
 
+    def test_nonnull_unmapped_usage_rejected(self):
+        for key, value in (("server_tool_use", {"web_search_requests": 1}),
+                           ("service_tier", "priority"),
+                           ("output_tokens_details", {"reasoning_tokens": 1})):
+            with self.subTest(field=key):
+                frames = runner.parse_sse(anthropic_text_stream())
+                payload = json.loads(frames[0]["data"])
+                payload["message"]["usage"][key] = value
+                frames[0]["data"] = json.dumps(payload)
+                self.assertTrue(runner.check_anthropic_integrity(frames, "client"))
+
     def test_terminal_delta_without_usage_rejected(self):
         body = anthropic_text_stream().replace(
             '"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}',
