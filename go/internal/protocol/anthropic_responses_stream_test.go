@@ -134,6 +134,9 @@ func parseR2AEvents(t *testing.T, out string) []r2aDownEvent {
 		if err := json.Unmarshal([]byte(dataStr), &data); err != nil {
 			t.Fatal(err)
 		}
+		if data["type"] != name {
+			t.Fatalf("downstream event %q has no matching payload type", name)
+		}
 		evs = append(evs, r2aDownEvent{name, data})
 	}
 	return evs

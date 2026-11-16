@@ -939,6 +939,7 @@ func (t *ResponsesToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, 
 }
 
 func (t *ResponsesToAnthropicSSETranslator) writeEvent(w io.Writer, flush func(), name string, payload map[string]any) *RouterError {
+	payload["type"] = name
 	var buf bytes.Buffer
 	buf.WriteString("event: ")
 	buf.WriteString(name)
