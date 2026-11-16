@@ -84,6 +84,11 @@ func (s *Server) serveGeminiToChat(w http.ResponseWriter, r *http.Request, p *co
 			s.writeIngressError(w, config.DialectGemini, *rerr)
 			return rerr.Status
 		}
+		if int64(len(translated)) > s.cfg.Server.MaxBodyBytes {
+			s.writeIngressError(w, config.DialectGemini, protocol.RouterError{Status: 502,
+				Code: protocol.CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"})
+			return 502
+		}
 		forwardRetryHints(w, res.Header)
 		w.Header().Set("Content-Type", "application/json")
 		if lossHeader != "" {
