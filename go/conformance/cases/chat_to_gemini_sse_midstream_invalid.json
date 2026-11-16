@@ -1,6 +1,6 @@
 {
   "name": "chat_to_gemini_sse_midstream_invalid",
-  "_comment": "Post-commit truncation: upstream Gemini SSE sends one valid text chunk (already forwarded downstream) then an invalid frame. The router must fail the stream with 502 and no success marker: no terminal finish, no [DONE].",
+  "_comment": "Post-commit truncation: upstream Gemini SSE sends one valid text chunk (already forwarded downstream) then an invalid frame. The router holds HTTP 200 and aborts silently with no success marker and no error frame: no terminal finish, no [DONE].",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
   "upstream": {
     "status": 200,
@@ -24,13 +24,14 @@
     }
   },
   "expect": {
-    "status": 502,
+    "status": 200,
     "client_text_contains": [
-      "error"
+      "\"content\":\"par\""
     ],
     "client_text_absent": [
       "\"finish_reason\":\"stop\"",
       "\"finish_reason\":\"tool_calls\"",
+      "\"error\"",
       "[DONE]",
       "Traceback"
     ],

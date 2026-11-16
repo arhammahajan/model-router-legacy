@@ -93,7 +93,7 @@
         "usageMetadata.cachedContentTokenCount": 2,
         "usageMetadata.thoughtsTokenCount": 1,
         "responseId": "chatcmpl-up",
-        "modelVersion": "gpt-4o-mini"
+        "modelVersion": "gem-chat"
       }
     }
   }

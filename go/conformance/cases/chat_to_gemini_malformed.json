@@ -27,7 +27,7 @@
     },
     "client_body": {
       "paths": {
-        "error.code": "invalid_request"
+        "error.code": "invalid_generation_parameter"
       }
     }
   }

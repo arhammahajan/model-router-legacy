@@ -1,6 +1,6 @@
 {
   "name": "gemini_to_chat_sse_truncated",
-  "_comment": "Truncation without terminal: upstream Chat SSE ends after a partial text delta with no finish_reason, no usage, and no [DONE]. The router must fail with 502 and emit no Gemini terminal (no finishReason) and no [DONE].",
+  "_comment": "Post-commit truncation toward Gemini SSE: upstream Chat SSE ends after a partial text delta (already forwarded) with no finish_reason, no usage, and no [DONE]. The router holds HTTP 200 and emits one native sanitized error frame, with no Gemini terminal (no finishReason) and no [DONE].",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"gem-chat\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
   "upstream": {
     "status": 200,
@@ -29,8 +29,9 @@
     }
   },
   "expect": {
-    "status": 502,
+    "status": 200,
     "client_text_contains": [
+      "\"text\":\"par\"",
       "error"
     ],
     "client_text_absent": [

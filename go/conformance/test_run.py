@@ -12,6 +12,7 @@ Run: python3 -m unittest test_run -v   (from go/conformance/)
 from __future__ import annotations
 
 import json
+import os
 import unittest
 
 import run as runner
@@ -877,6 +878,54 @@ class GeminiArrayTest(unittest.TestCase):
     def test_empty_array_rejected(self):
         failures = runner.check_gemini_array_body("[]", "client")
         self.assertTrue(any("empty" in f for f in failures))
+
+
+class FixtureValidityTest(unittest.TestCase):
+    """Every scripted upstream SSE `data:` payload must be valid JSON.
+
+    A typo in a scripted frame (e.g. a stray quote inside a fragmented
+    tool-argument frame) fails the translation closed instead of exercising
+    the intended path, so the fixtures are parsed here. Frames that
+    deliberately script invalid bytes are allowlisted per (case, frame
+    index), and the allowlist entries are asserted invalid so the list
+    cannot go stale.
+    """
+    CASES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases")
+    DELIBERATELY_INVALID = {
+        # Invalid frame after one valid chunk: post-commit abort path.
+        ("chat_to_gemini_sse_midstream_invalid", 1),
+    }
+
+    def test_scripted_sse_data_parses(self):
+        names = sorted(f for f in os.listdir(self.CASES_DIR) if f.endswith(".json"))
+        self.assertTrue(names, "no case files found")
+        checked = 0
+        for name in names:
+            with open(os.path.join(self.CASES_DIR, name)) as fh:
+                case = json.load(fh)
+            frames = (case.get("upstream") or {}).get("sse_frames") or []
+            for i, fr in enumerate(frames):
+                for line in str(fr).splitlines():
+                    s = line.strip()
+                    if not s.startswith("data:"):
+                        continue
+                    payload = s[len("data:"):].strip()
+                    if payload in ("", "[DONE]"):
+                        continue
+                    key = (case.get("name", name), i)
+                    if key in self.DELIBERATELY_INVALID:
+                        with self.assertRaises(
+                                ValueError,
+                                msg=f"{name} frame {i} must stay deliberately invalid"):
+                            json.loads(payload)
+                    else:
+                        try:
+                            json.loads(payload)
+                        except ValueError as e:
+                            self.fail(f"{name} frame {i} is not valid JSON: "
+                                      f"{payload[:120]!r} ({e})")
+                        checked += 1
+        self.assertGreater(checked, 0, "no scripted SSE payloads checked")
 
 
 if __name__ == "__main__":
