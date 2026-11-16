@@ -615,3 +615,22 @@ created-model metadata remains absent until reported; complete wire validation
 still requires the authoritative model. Responses and Gemini source runtime
 stream migrations remain outstanding. This is two migrated streaming source
 rows, not architectural completion.
+
+## Gemini source codec staged
+
+The final source codec is integrated but has no runtime translator callers yet:
+NewGeminiStreamDecoder(lim, sse) uses the explicit source-framing mode. SSE
+finishes on its authoritative finish chunk; array mode delivers content
+immediately but holds completion until the separate closing-bracket frame.
+Close performs no reads. Both modes require terminal-owned accounting.
+
+ResponseStart and BlockOpen now carry explicit identity origins. The lifecycle
+and target encoders consume late ProviderIdentityEvent and ResponseModelEvent
+without additional wire frames, preserve provider-supplied compat-prefix IDs,
+and track router-minted calls without inferring origins from string prefixes.
+Unknown provider model metadata stays absent until reported. The Gemini target
+omits router-owned response IDs rather than presenting them as provider IDs.
+
+The six-package race suite and vet pass with the staged source and shared
+metadata plumbing. Independent source review and the final runtime wrapper
+migration remain separate gates; the held Responses cutover is also outstanding.

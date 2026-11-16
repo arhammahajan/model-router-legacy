@@ -68,7 +68,8 @@ Architecture correction (priority before further feature expansion):
   all four target encoders update metadata without another wire frame. Absent
   created-model metadata remains truthful; complete-wire validation stays strict.
 - [x] Record the Gemini source-stream metadata/framing contract; implementation
-  remains pending, including explicit provider-versus-router identity origins.
+  staged with explicit provider-versus-router identity origins and typed late
+  provider identity reporting. No Gemini runtime source callers migrated yet.
 - [x] Flush the validated shared Chat encoder start immediately; the main race
   suite and the held Anthropic cutover's upstream-close/flush regression pass.
 - [x] Anthropic-source runtime streams use shared framing, source decoder,
@@ -81,8 +82,8 @@ Architecture correction (priority before further feature expansion):
 - [ ] Responses-source runtime cutover is implemented but held for nine protocol
   test failures. Review must distinguish malformed fixture lifecycles from real
   compatibility regressions, including tool-argument whitespace comparison;
-  conformance passing alone does not accept the cutover. Gemini source
-  implementation is delegated separately; runtime cutover follows its review.
+  conformance passing alone does not accept the cutover. Gemini source review
+  and runtime wrapper migration are delegated separately.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
