@@ -48,7 +48,7 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   `serveAnthropicToResponses`, reusing the shared downstream committers,
   echo and error helpers with no duplicated committer types)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
-- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count, 92 cases — 90 pass, 2 codec-owned pending correction 830ea361; see `go/conformance/run.py --list`)
+- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count, all 92 cases pass; see `go/conformance/run.py --list`)
 - [x] Raw listener admission integrated (f3fc9a9): HTTP/1 socket scope,
   distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
   synchronous minimal 503 with 500ms bounded write documented as limitation
@@ -82,13 +82,15 @@ Four native paths and six cross-dialect directions are implemented.
 Six Gemini cross-dialect directions, operational parity, expanded tools and cutover
 remain unfinished; see plan.md. Python remains the production option.
 
-- [x] Anthropic↔Responses integration verified: 90 of 92 Go conformance cases,
-  28 runner unit tests, fresh race tests, build, vet and formatting pass.
-  17 of 19 new `anthropic_to_responses_*` / `responses_to_anthropic_*` cases
-  pass; the 2 failures (`anthropic_to_responses_tools`,
-  `anthropic_to_responses_sse_tools`) are codec-owned pending correction
-  830ea361 (omitted Anthropic tool strict must map exact `false`; current
-  codec incorrectly diagnoses a loss, server enforces the plan as given).
+- [x] Anthropic↔Responses integration verified: all 92 Go conformance cases,
+  53 runner unit tests, fresh race tests, build, vet and formatting pass.
+  All 19 new `anthropic_to_responses_*` / `responses_to_anthropic_*` cases
+  pass. Omitted Anthropic tool strict maps exactly to explicit `false`.
+  Shared source decoders apply typed destination policies. Stream review
+  covers generation-wide tool identities, payload/event type agreement,
+  terminal identities and usage, malformed completion refusal and cache
+  overflow. Fixtures include complete upstream message envelopes; exact
+  arguments are checked after fragment reassembly.
   Focused server tests cover wire JSON/SSE text/tools/cache/large-integer and
   exact tool-result content, strict refusal with 0 requests, lossy header,
   malformed/state refusal, credential and header isolation, typed pre-commit

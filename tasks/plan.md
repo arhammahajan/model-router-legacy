@@ -82,7 +82,11 @@ translation pairs**
 need one decoder/encoder/loss-plan each plus stream event codecs. Each item
 below ships with wire/runtime tests and new `go/conformance/cases/*.json`
 cases; the acceptance block above must stay green (runner is source of count).
-No live calls.
+No live calls. Current integrated acceptance: 92/92 Go external cases,
+53 runner unit tests, full fresh Go race suite, build, vet and formatting
+checks pass. Anthropic and Responses source validation is shared with typed
+destination policies; reviewed stream lifecycles and exact argument
+reassembly guard both newly routed directions.
 
 10. **Responses→Chat** — done in this worktree (server `responses_to_chat`
     disposition in `go/internal/server/responses_to_chat.go`: decode via

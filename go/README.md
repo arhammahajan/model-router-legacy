@@ -198,14 +198,13 @@ only (the client cannot select lossy):
   refused because Anthropic strict guarantees are not reviewed. Anthropic
   requires `max_tokens`; an absent Responses cap is sent as `max_tokens: 4096`
   (documented, not a loss record). Stateful references
-  (`previous_response_id`, `conversation`, `prompt`, `background`) are refused
+  (`previous_response_id`, `conversation`, `prompt`, `background:true`) are refused
   with HTTP 400 `unsupported_responses_state` before upstream I/O.
 - Anthropic → Responses: `top_k` and `stop_sequences` have no reviewed
   Responses mapping (well-formed values are diagnosed losses, never
-  forwarded); explicit tool `strict` true/false is carried exactly, while an
-  omitted tool strict is currently diagnosed as a loss under strict policy
-  (pending protocol correction: omitted Anthropic strict must map exact
-  `false`; the server enforces the plan as given).
+  forwarded); explicit tool `strict` true/false is carried exactly. Omitted
+  or null Anthropic tool strict maps exactly to explicit Responses
+  `strict:false`, preserving the source non-strict default without a loss.
 
 Response translation fails closed with HTTP 502 in both strict and lossy
 modes for unrepresentable upstream features (thinking blocks, server tools,
@@ -216,8 +215,8 @@ never a silent drop and never a success marker.
 Streaming commitment mirrors the Chat bridges with dialect-native failure
 events. Toward Responses (Anthropic upstream): deltas flush downstream
 immediately and the terminal reconstruction is bounded by the existing caps
-(one SSE frame 8 MiB, one tool-argument field 1 MiB, 8 MiB total accumulated
-arguments, 1024 tool calls); pre-commit invalid/truncated streams are
+(one SSE frame 8 MiB, one tool-argument field 1 MiB, 8 MiB combined retained
+text and arguments, 1024 content blocks/tool calls); pre-commit invalid/truncated streams are
 ordinary HTTP 502 (typed deadline expiry 504), post-commit keeps HTTP 200
 with one `response.failed` carrying the validated tools/tool_choice echo, and
 no fabricated `completed` or duplicate error frame. Toward Anthropic
@@ -228,8 +227,8 @@ final totals, never sum the placeholder. Only a framed `event:` line counts
 as an event: model text containing `event: error` inside a data payload is
 payload, never framing. Downstream write/flush failure closes the upstream
 body immediately and releases the generation slot; the write deadline resets
-on every exit path. No goroutines, no whole-generation buffering, no
-dry-run encode.
+on every exit path. Deltas are delivered immediately; retained terminal
+reconstruction stays within the bounds above. No goroutines or dry-run encode.
 
 ## Transport and security posture
 
@@ -370,27 +369,26 @@ disables. Requests needing these get explicit
 ## Verification
 
 ```bash
-go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
+go build -o /tmp/model-router-go ./cmd/model-router
+go vet ./... && gofmt -l internal cmd                    # must be empty
 go test -count=1 ./...                                    # unit + fake-upstream
 go test -race -count=1 ./...                              # concurrency checks
-python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count (92 cases)
-python3 ../go/conformance/test_run.py                     # runner unit checks (28 tests)
+python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 92 cases
+python3 conformance/test_run.py                          # 53 runner tests
 ```
 
-Current verification: 90 of 92 Go conformance cases, 28 runner unit tests,
-fresh Go race tests, build, vet and formatting checks pass. The 2 remaining
-cases (`anthropic_to_responses_tools`, `anthropic_to_responses_sse_tools`)
-are codec-owned, not server defects: both fail strict policy on the
-`tools[0].strict` loss because the protocol decoder diagnoses an omitted
-Anthropic tool strict as a loss, while pending protocol correction 830ea361
-requires it to map exact `false`. The server enforces the plan as given; the
-cases are preserved as-is for the codec worker, not weakened. Reviewed coverage
+Current verification: all 92 Go conformance cases, 53 runner unit tests,
+fresh Go race tests, build, vet and formatting checks pass. All 19 new
+Anthropic↔Responses cases pass after codec review and fixture corrections.
+Tool argument assertions reassemble fragments before exact comparison, so
+chunk boundaries do not hide numeric precision errors. Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
-arrays and reasoning-token accounting are supported; translated stateful
-requests retain `unsupported_responses_state`. Tool-result content is checked
-for exact preservation across all six translation destinations.
+arrays are supported; scalar reasoning-token accounting is supported for
+Responses→Chat, while Responses→Anthropic refuses nonzero reasoning usage.
+Translated stateful requests retain `unsupported_responses_state`.
+Tool-result content is checked for exact preservation across the reviewed bridges.
 
 Recorded Python baseline divergences (Go is correct per the design, see
 “Intentional behavior changes” 6–7): `chat_to_responses_text` — Python
