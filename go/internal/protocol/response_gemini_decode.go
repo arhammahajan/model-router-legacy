@@ -342,7 +342,7 @@ func geminiDecodeFinish(finish string, hasCalls bool) (Finish, *RouterError) {
 		return Finish{Kind: FinishContentFilter, Raw: finish}, nil
 	default:
 		return Finish{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream stop reason %q has no representation", finish)}
+			Msg: "Upstream stop reason has no representation"}
 	}
 }
 

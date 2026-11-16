@@ -616,3 +616,11 @@ func TestGeminiIRDivergenceProofs(t *testing.T) {
 		t.Fatalf("filter kind/raw wrong: %+v", resp.Finish)
 	}
 }
+
+func TestGeminiIRUnknownStopValueFree(t *testing.T) {
+	value := "private-upstream-stop-value"
+	err := geminiIRExpect502(t, geminiIRRaw(geminiIRTextCandidate("hi", value), geminiIRUsage(1, 1), ""))
+	if strings.Contains(err.Msg, value) {
+		t.Fatal("unknown stop value leaked into diagnostic")
+	}
+}
