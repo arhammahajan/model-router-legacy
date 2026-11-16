@@ -27,12 +27,15 @@ Optional structured SSE expectations (expect.sse), all keys optional:
     "sequence_numbers": true,  # every JSON frame carries
                            # sequence_number == its 0-based position
                            # (Responses contract)
-    "integrity": "responses" | "chat"
+    "integrity": "responses" | "chat" | "anthropic"
                            # relationship checks: item/delta/done/completed
                            # identity consistency and terminal output that
                            # repeats (not duplicates) earlier deltas (responses);
                            # stable chunk IDs, stable tool-call indexes/IDs and
-                           # a non-null terminal finish reason (chat)
+                           # a non-null terminal finish reason (chat);
+                           # message_start/stop framing, block lifecycle and
+                           # terminal usage without matching model content as
+                           # event framing (anthropic)
   "joined_tool_args": {"0": "<args>"}
                            # chat only: fragments at each tool index must join
                            # to exactly this string (chunking-independent)
@@ -324,6 +327,137 @@ def check_chat_integrity(frames: list[dict], where: str,
     return failures
 
 
+def check_anthropic_integrity(frames: list[dict], where: str) -> list[str]:
+    """Block lifecycle/identity and terminal usage across an Anthropic stream.
+
+    Success streams open with message_start and close with message_stop.
+    Each content_block_start opens one int index carrying a text or tool_use
+    block; deltas and stops must reference a started, unstopped index; a
+    stop closes its index exactly once. message_delta carries the terminal
+    stop_reason plus output usage; message_start carries input usage (the
+    Responses-upstream bridge may emit input_tokens 0 as an explicit
+    placeholder because Responses usage arrives late, corrected in the
+    terminal delta). Model text that mentions "event:" inside a JSON string
+    is never framing: only line-start event:/data: tokens parsed by
+    parse_sse count here.
+    """
+    failures: list[str] = []
+    if not frames:
+        return [f"{where}: empty Anthropic stream"]
+    tokens = [sse_token(f) for f in frames]
+    if "[DONE]" in tokens:
+        failures.append(f"{where}: Anthropic stream must not contain data: [DONE]")
+    payloads, errors = _json_frames(frames)
+    failures += [f"{where}: {e}" for e in errors]
+    if not payloads:
+        return failures + [f"{where}: empty Anthropic stream"]
+    events = [f["event"] for f in frames]
+    known = {"message_start", "content_block_start", "content_block_delta",
+             "content_block_stop", "message_delta", "message_stop", "ping", "error"}
+    for ev in events:
+        if ev not in known:
+            failures.append(f"{where}: unknown Anthropic event {ev!r}")
+    if events[0] != "message_start":
+        failures.append(
+            f"{where}: first event {events[0]!r}, want 'message_start'")
+    if events[-1] != "message_stop":
+        failures.append(
+            f"{where}: last event {events[-1]!r}, want 'message_stop'")
+    started: dict[int, str] = {}  # index -> block type
+    stopped: set[int] = set()
+    tool_ids: dict[int, str] = {}
+    tool_names: dict[int, str] = {}
+    seen_delta = False
+    for pos, (frame, p) in enumerate(zip(frames, payloads)):
+        if not isinstance(p, dict):
+            failures.append(f"{where}: frame {pos} not a JSON object")
+            continue
+        kind = p.get("type")
+        if kind == "message_start":
+            msg = p.get("message") or {}
+            usage = msg.get("usage") or {}
+            if type(usage.get("input_tokens")) is not int:
+                failures.append(
+                    f"{where}: message_start usage.input_tokens must be int at {pos}")
+            elif usage["input_tokens"] < 0:
+                failures.append(
+                    f"{where}: message_start usage.input_tokens negative at {pos}")
+            if not isinstance(msg.get("id"), str) or not msg["id"]:
+                failures.append(f"{where}: message_start without message id at {pos}")
+        elif kind == "content_block_start":
+            idx = p.get("index")
+            block = p.get("content_block") or {}
+            if type(idx) is not int:
+                failures.append(f"{where}: content_block_start without int index at {pos}")
+                continue
+            if idx in started:
+                failures.append(f"{where}: duplicate content_block_start index {idx}")
+                continue
+            btype = block.get("type")
+            if btype not in ("text", "tool_use"):
+                failures.append(
+                    f"{where}: content_block_start index {idx} type {btype!r} at {pos}")
+                continue
+            started[idx] = btype
+            if btype == "tool_use":
+                if isinstance(block.get("id"), str) and block["id"]:
+                    tool_ids[idx] = block["id"]
+                if isinstance(block.get("name"), str) and block["name"]:
+                    tool_names[idx] = block["name"]
+        elif kind == "content_block_delta":
+            idx = p.get("index")
+            if type(idx) is not int or idx not in started:
+                failures.append(
+                    f"{where}: delta for unknown block index {idx!r} at {pos}")
+                continue
+            if idx in stopped:
+                failures.append(f"{where}: delta after stop for index {idx} at {pos}")
+                continue
+            seen_delta = True
+            delta = p.get("delta") or {}
+            dtype = delta.get("type")
+            if dtype == "text_delta":
+                if not isinstance(delta.get("text"), str):
+                    failures.append(f"{where}: text_delta without text at {pos}")
+            elif dtype == "input_json_delta":
+                if not isinstance(delta.get("partial_json"), str):
+                    failures.append(f"{where}: input_json_delta without partial_json at {pos}")
+            else:
+                failures.append(f"{where}: unknown delta type {dtype!r} at {pos}")
+        elif kind == "content_block_stop":
+            idx = p.get("index")
+            if type(idx) is not int or idx not in started:
+                failures.append(
+                    f"{where}: stop for unknown block index {idx!r} at {pos}")
+            elif idx in stopped:
+                failures.append(f"{where}: duplicate stop for index {idx}")
+            else:
+                stopped.add(idx)
+        elif kind == "message_delta":
+            out = (p.get("usage") or {}).get("output_tokens")
+            if type(out) is not int or out < 0:
+                failures.append(
+                    f"{where}: message_delta usage.output_tokens must be non-negative int at {pos}")
+            if (p.get("delta") or {}).get("stop_reason") is None:
+                failures.append(f"{where}: message_delta without stop_reason at {pos}")
+        elif kind == "message_stop":
+            pass
+        elif kind == "ping":
+            pass
+        elif kind == "error":
+            failures.append(f"{where}: success stream must not contain error at {pos}")
+        else:
+            failures.append(f"{where}: unexpected payload type {kind!r} at {pos}")
+    if not started:
+        failures.append(f"{where}: no content blocks started")
+    if set(started) != stopped:
+        failures.append(
+            f"{where}: blocks started {sorted(started)!r} != stopped {sorted(stopped)!r}")
+    if not seen_delta:
+        failures.append(f"{where}: stream has no content deltas")
+    return failures
+
+
 def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
     """Evaluate an expect.sse block against parsed frames."""
     failures: list[str] = []
@@ -358,6 +492,8 @@ def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
         failures += check_responses_integrity(frames, where)
     elif integrity == "chat":
         failures += check_chat_integrity(frames, where, spec.get("joined_tool_args"))
+    elif integrity == "anthropic":
+        failures += check_anthropic_integrity(frames, where)
     elif integrity is not None:
         failures.append(f"{where}: unknown sse.integrity {integrity!r}")
     return failures

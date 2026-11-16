@@ -80,6 +80,32 @@ def chat_tool_stream(args='{"n":9007199254740993}', chunk_id="chatcmpl-7"):
     return "".join(frame(None, c) for c in chunks) + "data: [DONE]\n\n"
 
 
+def anthropic_text_stream(text="hello"):
+    start = {"type": "message_start",
+             "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                         "model": "m", "content": [], "stop_reason": None,
+                         "usage": {"input_tokens": 0}}}
+    blocks = [
+        ("content_block_start",
+         {"type": "content_block_start", "index": 0,
+          "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta",
+         {"type": "content_block_delta", "index": 0,
+          "delta": {"type": "text_delta", "text": text}}),
+        ("content_block_stop",
+         {"type": "content_block_stop", "index": 0}),
+    ]
+    tail = [
+        ("message_delta",
+         {"type": "message_delta",
+          "delta": {"stop_reason": "end_turn"},
+          "usage": {"output_tokens": 3}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    events = [("message_start", start)] + blocks + tail
+    return "".join(frame(name, payload) for name, payload in events)
+
+
 class ParseTest(unittest.TestCase):
     def test_event_token_inside_json_text_is_not_framing(self):
         body = ('data: {"type":"output_text","text":"say event: error loudly"}\n\n'
@@ -246,6 +272,36 @@ class SpecTest(unittest.TestCase):
         frames = runner.parse_sse(chat_tool_stream())
         failures = runner.check_sse_frames(frames, {"integrity": "bogus"}, "client")
         self.assertTrue(any("unknown sse.integrity" in f for f in failures))
+
+
+class AnthropicIntegrityTest(unittest.TestCase):
+    def test_canonical_stream_passes(self):
+        frames = runner.parse_sse(anthropic_text_stream())
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
+
+    def test_delta_for_unknown_index_rejected(self):
+        body = anthropic_text_stream().replace(
+            '"type": "content_block_delta", "index": 0',
+            '"type": "content_block_delta", "index": 7', 1)
+        frames = runner.parse_sse(body)
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("unknown block index" in f for f in failures))
+
+    def test_missing_stop_rejected(self):
+        frames = runner.parse_sse(anthropic_text_stream())
+        truncated = [f for f in frames if f["event"] != "message_stop"]
+        failures = runner.check_anthropic_integrity(truncated, "client")
+        self.assertTrue(any("message_stop" in f for f in failures))
+
+    def test_done_token_rejected(self):
+        frames = runner.parse_sse(anthropic_text_stream() + "data: [DONE]\n\n")
+        failures = runner.check_anthropic_integrity(frames, "client")
+        self.assertTrue(any("[DONE]" in f for f in failures))
+
+    def test_event_token_inside_json_text_is_not_framing(self):
+        body = anthropic_text_stream("say event: message_stop loudly")
+        frames = runner.parse_sse(body)
+        self.assertEqual(runner.check_anthropic_integrity(frames, "client"), [])
 
 
 if __name__ == "__main__":
