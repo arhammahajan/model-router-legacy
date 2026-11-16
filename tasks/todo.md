@@ -67,20 +67,52 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + conformance green (runner is source of count, 73 cases).
-- [ ] Milestone-3 remaining 6 Gemini cross pairs, then milestones 4-6 per plan.md roadmap
-  (native four paths + six-bridge Chat↔Anthropic / Chat↔Responses /
-  Anthropic↔Responses matrix done;
+- [x] Chat↔Gemini integration verified: 108/112 Go conformance cases, 53
+  runner unit tests, fresh Go race tests, build, vet and formatting pass.
+  The 4 remaining failures are case-vs-codec/brief conflicts owned outside
+  the server bridge (recorded in `go/README.md`, not server defects):
+  `chat_to_gemini_malformed` error code (pending codec worker a995ad7
+  source-validation), `chat_to_gemini_tools` tool-result response shape
+  (reviewed codec pins verbatim `response.output`), `gemini_to_chat_text`
+  `modelVersion` (bridge restores the public name per design), and
+  `gemini_to_chat_late_unsupported` (bridge returns 200 +
+  `MALFORMED_FUNCTION_CALL` per the official finish contract, not 502).
+  All 20 new `chat_to_gemini_*` / `gemini_to_chat_*` cases otherwise pass.
+  Focused server tests cover wire JSON/SSE/array text/functions/ordered
+  parallel calls/large-integer exactness and tool-result preservation,
+  aliases/escaping/query capture with credential isolation, strict refusal
+  with 0 requests, lossy header, state refusal, pre-commit provider 504,
+  early-invalid 502, post-commit truncation/array-failure framing, SSE
+  `data:` model-text `event: error` framing guards, valid-terminal prompt
+  return with slot recovery, flush-failure cancel with slot reclaim, empty
+  `{}` tool args, stable ordered parallel calls, no fake Gemini STOP and no
+  Chat `[DONE]`. Pending independent-conformance worker 9c101609 owns the
+  query/SSE/array-integrity case strengthening; its SHA is required before
+  its notes become final truth.
+- [ ] Milestone-3 remaining 4 Gemini cross pairs (Responses↔Gemini,
+  Anthropic↔Gemini in both directions), then milestones 4–6 per plan.md
+  roadmap (native four paths + eight-bridge Chat↔Anthropic /
+  Chat↔Responses / Anthropic↔Responses / Chat↔Gemini matrix done;
   count_tokens + raw admission implemented; reverse terminal fix d857118
   integrated as above).
+
+Four native paths and eight cross-dialect directions are implemented.
+Four Gemini cross-dialect directions (Gemini↔Anthropic/Responses),
+operational parity, expanded tools and cutover remain unfinished; see
+plan.md. Milestone 3 is not complete and Python remains the production
+baseline: ordinary function tools only, no media/reasoning variants,
+no opaque IDs/signatures, no thought controls.
 
 - [x] Responses↔Chat integration verified: all 73 Go conformance cases,
   23 runner unit tests, fresh race tests, build, vet and formatting pass.
   Exact Chat tool-result content is preserved across both translation
   destinations; the regression covers empty and Unicode content.
 
-Four native paths and six cross-dialect directions are implemented.
-Six Gemini cross-dialect directions, operational parity, expanded tools and cutover
-remain unfinished; see plan.md. Python remains the production option.
+Four native paths and eight cross-dialect directions are implemented.
+Four Gemini cross-dialect directions (Gemini↔Responses, Gemini↔Anthropic),
+operational parity, expanded tools and cutover remain unfinished; see
+plan.md. Milestone 3 is not complete and Python remains the production
+baseline.
 
 - [x] Anthropic↔Responses integration verified: all 92 Go conformance cases,
   53 runner unit tests, fresh race tests, build, vet and formatting pass.

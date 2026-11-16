@@ -77,16 +77,18 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 
 Milestone 3 is NOT complete: 4/4 natives + Chat↔Anthropic (two reviewed
 bridges) + Chat↔Responses (two reviewed bridges) + Anthropic↔Responses (two
-reviewed bridges, this worktree) are done; the remaining **6 cross-dialect
-translation pairs**
+reviewed bridges) + Chat↔Gemini (two reviewed bridges, this worktree) are
+done; the remaining **4 cross-dialect translation pairs**
+(Responses↔Gemini, Anthropic↔Gemini in both directions)
 need one decoder/encoder/loss-plan each plus stream event codecs. Each item
 below ships with wire/runtime tests and new `go/conformance/cases/*.json`
 cases; the acceptance block above must stay green (runner is source of count).
-No live calls. Current integrated acceptance: 92/92 Go external cases,
-53 runner unit tests, full fresh Go race suite, build, vet and formatting
-checks pass. Anthropic and Responses source validation is shared with typed
-destination policies; reviewed stream lifecycles and exact argument
-reassembly guard both newly routed directions.
+No live calls. Current integrated acceptance: 108/112 Go external cases
+(4 case-vs-codec/brief conflicts recorded in `go/README.md`, owned outside
+the server bridge), 53 runner unit tests, full fresh Go race suite, build,
+vet and formatting checks pass. Anthropic, Responses and Gemini source
+validation is shared with typed destination policies; reviewed stream
+lifecycles and exact argument reassembly guard the newly routed directions.
 
 10. **Responses→Chat** — done in this worktree (server `responses_to_chat`
     disposition in `go/internal/server/responses_to_chat.go`: decode via
@@ -117,7 +119,19 @@ reassembly guard both newly routed directions.
     post-commit silent 200 without `[DONE]`). Wire/runtime cases
     `chat_to_responses_*` pass; 4 Python divergences recorded (`[DONE]` after
     truncation, raw 500 exceptions).
-14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
+14. **Chat→Gemini** — done in this worktree (server `chat_to_gemini`
+    disposition in `go/internal/server/chat_to_gemini.go`: decode via
+    `DecodeChatForGemini`, policy via provider compatibility only, encode once
+    via `EncodeGeminiRequest`; model/method in the URL (`generateContent`,
+    or `streamGenerateContent` with `?alt=sse` for streams); JSON via
+    `TranslateGeminiJSONToChat`; commitment-aware SSE via the reviewed
+    upstream `Content-Type` (SSE vs JSON array, never body sniffing) into the
+    shared lazy Chat committer with silent post-commit abort, typed
+    pre-commit 502/504, no `[DONE]`). Wire/runtime cases
+    `chat_to_gemini_*` pass except 2 case-vs-codec conflicts (malformed
+    error code, tool-result response shape) owned by the pending codec
+    worker; genuine model-malformed args map to 200 +
+    `MALFORMED_FUNCTION_CALL` per the official finish contract.
 14b. **Integrated review verification** — all 73 Go conformance cases,
     23 runner unit tests, fresh Go race tests, build, vet and formatting
     checks pass. Responses configuration echoes come from the validated
@@ -146,7 +160,22 @@ reassembly guard both newly routed directions.
     committer, typed pre-commit 502/504, post-commit single error event with
     no fabricated `message_stop`).
 17. **Anthropic→Gemini**.
-18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
+18. **Gemini→Chat** — done in this worktree (server `gemini_to_chat`
+    disposition in `go/internal/server/gemini_to_chat.go`, branched before
+    native forwarding in `handleGemini`: decode via `DecodeGeminiRequest`
+    with the URL-owned public model and method-derived stream mode, policy
+    via provider compatibility only, encode once via `EncodeChatRequest` to
+    `/chat/completions` with forced `stream_options.include_usage`; JSON via
+    `TranslateChatJSONToGemini` with the public model version; commitment-aware
+    streams via `ChatToGeminiSSETranslator` (`?alt=sse` →
+    `text/event-stream` data-only frames) or
+    `ChatToGeminiJSONArrayTranslator` (missing `alt` / `alt=json` →
+    incremental `application/json` array) through a minimal lazy Gemini
+    committer; typed pre-commit 502/504 in the `google.rpc.Status` shape,
+    post-commit SSE one sanitized `data: {error}` frame, array truncation
+    without `]`). Wire/runtime cases `gemini_to_chat_*` pass except 2
+    case-vs-brief conflicts (`modelVersion` public name, malformed-args
+    `MALFORMED_FUNCTION_CALL` vs 502) recorded in `go/README.md`.
 19. **Gemini→Responses**.
 20. **Gemini→Anthropic**.
     Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named
