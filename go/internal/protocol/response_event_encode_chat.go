@@ -1,0 +1,506 @@
+// Shared Chat target stream encoder: semantic ResponseEvent -> Chat SSE.
+//
+// ChatEventEncoder consumes only lifecycle-validated semantic events
+// source-neutrally: it never parses source JSON, never calls a pair
+// translator, never builds a Chat JSON intermediate, and never maps
+// semantic IR. It owns only downstream state (commitment, minted
+// completion identity, dense tool indices, framing) plus minimal
+// identity/index state. Text and argument bytes are never retained;
+// argument fragments forward immediately.
+//
+// Wire preserved (union of the three replaced Chat downstream
+// translators, canonicalized to the documented form):
+//   - Minted stable router completion ID (newChatID stream) and
+//     created_at per generation (time.Now, matching the shared
+//     complete-target policy which mints per response); public model on
+//     every chunk.
+//   - Role delta first ({"role":"assistant","content":""}), grounded in
+//     anthropic_to_chat.go ensureStarted, gemini_to_chat_stream.go
+//     ensureStarted, chat_responses_stream.go r2csEnsureStarted. Commitment
+//     happens on the first BlockOpen (like Anthropic/Responses targets);
+//     an empty generation still commits at the terminal (like G2C/R2C
+//     terminal ensureStarted).
+//   - Text fragments forward immediately as {"content":...}; refusal
+//     fragments as {"refusal":...} (Responses->Chat precedent; Chat source
+//     never emits refusal deltas, other sources may).
+//   - Tool fragments forward immediately under dense Chat indices
+//     (0,1,... in BlockOpen arrival order) with opaque call IDs verbatim.
+//     First non-empty fragment for an index carries id/type/name plus the
+//     fragment; later fragments carry index plus arguments only (Anthropic
+//     precedent). A tool that never emits (no fragments or only empty)
+//     emits one identity chunk with exact "{}" at close (Anthropic
+//     block-stop precedent), so downstream always sees valid JSON.
+//     Empty "" argument fragments emit nothing (Responses precedent),
+//     avoiding noise while preserving identity.
+//   - SourceIndex is typed provenance only: Chat indices are dense arrival
+//     order, never reparsed ItemIDs ("c5" stays opaque) and never sorted
+//     by source index. Unsupported interleavings are refused at the
+//     terminal, never silently reordered.
+//   - Terminal: finish chunk (delta {}, finish_reason via shared
+//     chatResponseFinish) then, when includeUsage is true, one separate
+//     empty-choices usage chunk ({"choices":[],"usage":{...}} via shared
+//     chatResponseUsage) matching the documented stream_options
+//     include_usage form and the Gemini->Chat dedicated-terminal test.
+//     Difference note: Responses->Chat and Anthropic->Chat embed usage in
+//     the finish chunk instead of a separate chunk; this encoder prefers
+//     the documented separate chunk (see TestGeminiToChatUsageHasDedicated
+//     TerminalChunk). When includeUsage is false no usage appears on the
+//     wire, but the terminal UsageEvent is still required for success.
+//     Then exactly "data: [DONE]" once, only on valid CompletionEvent
+//     with authoritative usage.
+//   - Usage: prompt/completion/total verbatim; cached detail read;
+//     reasoning detail scalar. Gate via shared CheckRepresentable (which
+//     includes CheckUsageRepresentable): Anthropic inclusive prompt
+//     (creation+read) is a source-decoder fact rendered verbatim; Chat
+//     cached detail read; Responses reasoning scalar maps; Responses
+//     cache_write (as CacheCreation, non-Anthropic source) refuses;
+//     unknown/nonzero unmapped buckets (Thoughts, ToolUsePrompt,
+//     TextTokens for Anthropic/Gemini) refuse, never fabricated zeros.
+//     InitialUsage is validated for representability when present but
+//     never substituted for the terminal total.
+//   - MalformedToolEvent refuses immediately (no fabricated native stop);
+//     order gate (text-after-tool, refusal+tools) refuses at the terminal
+//     per the complete Chat destination policy, instead of silent reorder.
+//   - Failure ownership: Abort latches failure and emits nothing. The
+//     Chat-downstream runtime adapters abort silently after commit, never
+//     emitting nonstandard error chunks or [DONE]; no server change.
+//     Pre-commit semantic errors emit zero bytes. Downstream write
+//     failures are sticky EncodeError WriteFailed=true: no secondary
+//     writes, no further reads, no Abort after writer failure.
+//   - Every encoded SSE frame (including deltas and [DONE]) is bounded by
+//     lim.MaxFrameBytes on its full encoded bytes. No whole-text or
+//     generation retention, no extra text cap; only identity/index state.
+//   - One instance per generation; translators create a fresh encoder per
+//     Translate call.
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"time"
+)
+
+// ChatEventEncoder encodes validated semantic stream events as Chat
+// Completions SSE. Use one per generation with NewSSEFrameReader, a
+// source StreamDecoder, and TranslateStream.
+type ChatEventEncoder struct {
+	publicModel  string
+	includeUsage bool
+	lim          Limits
+
+	id      string
+	created int64
+
+	committed   bool
+	writeFailed bool
+	aborted     bool
+
+	hasStart bool
+	source   Dialect
+	respID   ResponseID
+	model    string
+
+	nextChatIdx int
+	order       []ItemID
+	blocks      map[ItemID]*chatEventBlock
+
+	malformed int
+	usage     *ResponseUsage
+	done      bool
+}
+
+// chatEventBlock is the encoder's per-block identity record. No content
+// bytes are stored here.
+type chatEventBlock struct {
+	kind    BlockKind
+	callID  CallID
+	name    string
+	chatIdx int
+	emitted bool
+	closed  bool
+}
+
+// NewChatEventEncoder creates the Chat target stream encoder for one
+// generation. Public model stamps every chunk; lim bounds every encoded
+// frame prewrite; includeUsage selects the documented separate
+// empty-choices usage chunk.
+func NewChatEventEncoder(publicModel string, includeUsage bool, lim Limits) *ChatEventEncoder {
+	return &ChatEventEncoder{
+		publicModel:  publicModel,
+		includeUsage: includeUsage,
+		lim:          lim,
+		id:           newChatID(true),
+		created:      time.Now().Unix(),
+		blocks:       map[ItemID]*chatEventBlock{},
+	}
+}
+
+// Committed reports whether any downstream frame was written.
+func (e *ChatEventEncoder) Committed() bool { return e.committed }
+
+// Abort latches failure and emits nothing: the Chat-downstream adapters
+// own the silent-abort contract, so an Abort-side write would duplicate
+// or invent a nonstandard error chunk. No-op before commitment, after a
+// writer failure, or when called twice.
+func (e *ChatEventEncoder) Abort(w io.Writer, flush func()) {
+	if !e.committed || e.aborted || e.writeFailed {
+		return
+	}
+	e.aborted = true
+}
+
+func chatEncodeSemantic(msg string) *EncodeError {
+	return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: msg}, WriteFailed: false}
+}
+
+func chatEncodeWriteFailed() *EncodeError {
+	return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}, WriteFailed: true}
+}
+
+// Encode renders one lifecycle-validated event in order. FailureEvent is
+// never passed here by the pipeline (it finalizes through Abort only);
+// a defensive refusal is returned if it arrives.
+func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
+	if e.writeFailed || e.aborted {
+		return chatEncodeWriteFailed()
+	}
+	switch v := ev.(type) {
+	case ResponseStart:
+		return e.encodeStart(v)
+	case BlockOpen:
+		return e.encodeBlockOpen(w, flush, v)
+	case TextFragment:
+		return e.encodeText(w, flush, v)
+	case ArgsFragment:
+		return e.encodeArgs(w, flush, v)
+	case BlockClose:
+		return e.encodeBlockClose(w, flush, v)
+	case MalformedToolEvent:
+		e.malformed++
+		return chatEncodeSemantic(`Upstream response feature "response.choices[0].message.tool_calls" has no Chat representation`)
+	case UsageEvent:
+		return e.encodeUsage(v)
+	case CompletionEvent:
+		return e.encodeCompletion(w, flush, v)
+	case FailureEvent:
+		return chatEncodeSemantic("Upstream stream reported an error")
+	default:
+		return chatEncodeSemantic("Upstream sent an unknown response event")
+	}
+}
+
+func (e *ChatEventEncoder) encodeStart(v ResponseStart) *EncodeError {
+	if e.hasStart {
+		return chatEncodeSemantic("Upstream sent a duplicate response start")
+	}
+	if v.Source == "" || string(v.ID) == "" {
+		return chatEncodeSemantic("Upstream returned an invalid response")
+	}
+	if v.Source != DialectGemini && v.Model == "" {
+		return chatEncodeSemantic("Upstream returned an invalid response")
+	}
+	e.source = v.Source
+	e.respID = v.ID
+	e.model = v.Model
+	e.hasStart = true
+	if v.InitialUsage != nil {
+		// Metadata-only representability gate for the start snapshot.
+		// Initial totals are never substituted for terminal accounting;
+		// only unmapped nonzero buckets refuse here.
+		if rerr := CheckUsageRepresentable(*v.InitialUsage, v.Source, DialectChat); rerr != nil {
+			return &EncodeError{Err: rerr, WriteFailed: false}
+		}
+	}
+	return nil
+}
+
+func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpen) *EncodeError {
+	if !e.hasStart {
+		return chatEncodeSemantic("Upstream sent content before the response start")
+	}
+	if _, dup := e.blocks[v.Item]; dup {
+		return chatEncodeSemantic("Upstream opened a duplicate response block")
+	}
+	if len(e.blocks) >= e.lim.MaxStreamBlocks {
+		return chatEncodeSemantic("Upstream stream exceeds the content block bound")
+	}
+	switch v.Kind {
+	case BlockText, BlockRefusal:
+		if v.Call != "" || v.Name != "" {
+			return chatEncodeSemantic("Upstream text block carries a tool identity")
+		}
+		if v.SourceIndex != nil {
+			return chatEncodeSemantic("Upstream text block carries a tool identity")
+		}
+		e.blocks[v.Item] = &chatEventBlock{kind: v.Kind}
+		e.order = append(e.order, v.Item)
+	case BlockTool:
+		if v.Call == "" || v.Name == "" {
+			return chatEncodeSemantic("Upstream tool call is missing its identity")
+		}
+		// Count tool calls against the target bound at open time.
+		tools := 0
+		for _, b := range e.blocks {
+			if b.kind == BlockTool {
+				tools++
+			}
+		}
+		if tools+1 > e.lim.MaxToolCalls {
+			return chatEncodeSemantic("Upstream tool call count exceeds the size bound")
+		}
+		// Chat destination passes tool names through (proven:
+		// Chat->Gemini passes "has space", Gemini->Chat preserves);
+		// the 1..64 grammar is enforced only for Anthropic/Responses
+		// destinations, so no name-grammar refusal here.
+		e.blocks[v.Item] = &chatEventBlock{kind: BlockTool, callID: v.Call, name: v.Name, chatIdx: e.nextChatIdx}
+		e.nextChatIdx++
+		e.order = append(e.order, v.Item)
+	default:
+		return chatEncodeSemantic("Upstream response block has no representation")
+	}
+	return e.ensureStarted(w, flush)
+}
+
+func (e *ChatEventEncoder) encodeText(w io.Writer, flush func(), v TextFragment) *EncodeError {
+	blk, ok := e.blocks[v.Item]
+	if !ok || blk.closed || (blk.kind != BlockText && blk.kind != BlockRefusal) {
+		return chatEncodeSemantic("Upstream sent a delta for a closed or unopened block")
+	}
+	delta := map[string]any{"content": v.Text}
+	if blk.kind == BlockRefusal {
+		delta = map[string]any{"refusal": v.Text}
+	}
+	return e.writeDelta(w, flush, delta)
+}
+
+func (e *ChatEventEncoder) encodeArgs(w io.Writer, flush func(), v ArgsFragment) *EncodeError {
+	blk, ok := e.blocks[v.Item]
+	if !ok || blk.closed || blk.kind != BlockTool {
+		return chatEncodeSemantic("Upstream sent a delta for a closed or unopened block")
+	}
+	if v.Fragment == "" {
+		return nil
+	}
+	if !blk.emitted {
+		blk.emitted = true
+		return e.writeDelta(w, flush, map[string]any{
+			"tool_calls": []any{map[string]any{
+				"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
+				"function": map[string]any{"name": blk.name, "arguments": v.Fragment},
+			}},
+		})
+	}
+	return e.writeDelta(w, flush, map[string]any{
+		"tool_calls": []any{map[string]any{
+			"index": blk.chatIdx,
+			"function": map[string]any{
+				"arguments": v.Fragment,
+			},
+		}},
+	})
+}
+
+func (e *ChatEventEncoder) encodeBlockClose(w io.Writer, flush func(), v BlockClose) *EncodeError {
+	if !e.hasStart {
+		return chatEncodeSemantic("Upstream sent content before the response start")
+	}
+	blk, ok := e.blocks[v.Item]
+	if !ok || blk.closed {
+		return chatEncodeSemantic("Upstream closed a block that was not open")
+	}
+	blk.closed = true
+	if blk.kind == BlockTool && !blk.emitted {
+		// Empty-argument tool: emit identity once with the canonical
+		// empty object so downstream accumulates valid JSON.
+		blk.emitted = true
+		return e.writeDelta(w, flush, map[string]any{
+			"tool_calls": []any{map[string]any{
+				"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
+				"function": map[string]any{"name": blk.name, "arguments": "{}"},
+			}},
+		})
+	}
+	return nil
+}
+
+func (e *ChatEventEncoder) encodeUsage(v UsageEvent) *EncodeError {
+	if !v.Terminal() {
+		return nil
+	}
+	if e.usage != nil {
+		return chatEncodeSemantic("Upstream stream sent duplicate usage")
+	}
+	u := v.Usage
+	e.usage = &u
+	return nil
+}
+
+// encodeCompletion validates the truthful event summary against the
+// shared destination contract, then emits the finish chunk, the optional
+// separate usage chunk, and [DONE]. The summary reuses CheckRepresentable
+// plus the shared finish/usage mapping; unretained text/argument bytes
+// are never inspected by the Chat gate, so text/refusal items carry empty
+// placeholders and tool items carry EmptyArgs while identities, kinds,
+// usage, finish, order, and malformed counts are exact.
+func (e *ChatEventEncoder) encodeCompletion(w io.Writer, flush func(), v CompletionEvent) *EncodeError {
+	if !e.hasStart {
+		return chatEncodeSemantic("Upstream sent content before the response start")
+	}
+	if e.done {
+		return chatEncodeSemantic("Upstream sent events after completion")
+	}
+	if e.usage == nil {
+		return chatEncodeSemantic("Upstream stream ended without authoritative usage")
+	}
+	finish := v.Finish
+	if rerr := finish.validate(); rerr != nil {
+		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	items := make([]ResponseItem, 0, len(e.order))
+	for _, item := range e.order {
+		blk := e.blocks[item]
+		switch blk.kind {
+		case BlockText:
+			items = append(items, TextItem{ID: item})
+		case BlockRefusal:
+			items = append(items, RefusalItem{ID: item})
+		case BlockTool:
+			items = append(items, ToolCallItem{ID: item, CallID: blk.callID, Name: blk.name, Arguments: EmptyArgs()})
+		default:
+			return chatEncodeSemantic("Upstream returned an invalid response")
+		}
+	}
+	summary := Response{
+		ID:             e.respID,
+		Model:          e.model,
+		Source:         e.source,
+		Items:          items,
+		Usage:          *e.usage,
+		Finish:         finish,
+		MalformedTools: e.malformed,
+	}
+	if rerr := CheckRepresentable(summary, DialectChat); rerr != nil {
+		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	mapped, rerr := chatResponseFinish(summary)
+	if rerr != nil {
+		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	usageMap := chatResponseUsage(summary)
+	if rerr := e.ensureStarted(w, flush); rerr != nil {
+		return rerr
+	}
+	if rerr := e.writeFinish(w, flush, mapped); rerr != nil {
+		return rerr
+	}
+	if e.includeUsage {
+		if rerr := e.writeUsageChunk(w, flush, usageMap); rerr != nil {
+			return rerr
+		}
+	}
+	if rerr := e.writeDONE(w, flush); rerr != nil {
+		return rerr
+	}
+	e.done = true
+	return nil
+}
+
+func (e *ChatEventEncoder) baseChunk() map[string]any {
+	payload := map[string]any{
+		"id": e.id, "object": "chat.completion.chunk", "created": e.created,
+		"model": e.publicModel,
+		"choices": []any{map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": nil,
+		}},
+	}
+	if e.includeUsage {
+		payload["usage"] = nil
+	}
+	return payload
+}
+
+func (e *ChatEventEncoder) ensureStarted(w io.Writer, flush func()) *EncodeError {
+	// Role chunk presence is the commitment signal. BlockOpen commits
+	// (Anthropic/Responses precedent); the terminal also ensures for
+	// empty generations (G2C/R2C precedent).
+	payload := e.baseChunk()
+	choices := payload["choices"].([]any)
+	choice := choices[0].(map[string]any)
+	choice["delta"] = map[string]any{"role": "assistant", "content": ""}
+	// ensureStarted is idempotent via committed: the role chunk emits
+	// exactly once, on the first call.
+	if e.committed {
+		return nil
+	}
+	return e.writeFrame(w, flush, payload)
+}
+
+func (e *ChatEventEncoder) writeDelta(w io.Writer, flush func(), delta map[string]any) *EncodeError {
+	if rerr := e.ensureStarted(w, flush); rerr != nil {
+		return rerr
+	}
+	payload := e.baseChunk()
+	choices := payload["choices"].([]any)
+	choice := choices[0].(map[string]any)
+	choice["delta"] = delta
+	return e.writeFrame(w, flush, payload)
+}
+
+func (e *ChatEventEncoder) writeFinish(w io.Writer, flush func(), finish string) *EncodeError {
+	payload := e.baseChunk()
+	choices := payload["choices"].([]any)
+	choice := choices[0].(map[string]any)
+	choice["delta"] = map[string]any{}
+	choice["finish_reason"] = finish
+	return e.writeFrame(w, flush, payload)
+}
+
+func (e *ChatEventEncoder) writeUsageChunk(w io.Writer, flush func(), usage map[string]any) *EncodeError {
+	payload := map[string]any{
+		"id": e.id, "object": "chat.completion.chunk", "created": e.created,
+		"model": e.publicModel, "choices": []any{}, "usage": usage,
+	}
+	return e.writeFrame(w, flush, payload)
+}
+
+func (e *ChatEventEncoder) writeDONE(w io.Writer, flush func()) *EncodeError {
+	const done = "data: [DONE]\n\n"
+	if len(done) > e.lim.MaxFrameBytes {
+		return chatEncodeSemantic("Downstream response exceeds the size bound")
+	}
+	if _, err := w.Write([]byte(done)); err != nil {
+		e.writeFailed = true
+		return chatEncodeWriteFailed()
+	}
+	if flush != nil {
+		flush()
+	}
+	return nil
+}
+
+// writeFrame marshals one downstream chunk and writes it with its SSE
+// framing prefix, bounded prewrite. Full encoded frames never exceed
+// MaxFrameBytes; oversize frames fail before any write.
+func (e *ChatEventEncoder) writeFrame(w io.Writer, flush func(), payload map[string]any) *EncodeError {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return &EncodeError{Err: &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}, WriteFailed: false}
+	}
+	var buf bytes.Buffer
+	buf.WriteString("data: ")
+	buf.Write(data)
+	buf.WriteString("\n\n")
+	if buf.Len() > e.lim.MaxFrameBytes {
+		return chatEncodeSemantic("Downstream response exceeds the size bound")
+	}
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		e.writeFailed = true
+		return chatEncodeWriteFailed()
+	}
+	e.committed = true
+	if flush != nil {
+		flush()
+	}
+	return nil
+}
