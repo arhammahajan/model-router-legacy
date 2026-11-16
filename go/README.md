@@ -644,7 +644,7 @@ tools; search replacement and the harness-native tool matrix; full CLI
 parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
 and usable readiness rule shared with the offline CLI are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
-same resolver. Independent external M4.1 contracts are being prepared.
+same resolver. Fifteen independent external M4.1 contracts pass.
 Diagnostics stays deferred to preserve the Python schema, with no refresh
 workers, discovery, or affinity in this build. CLI readiness still uses
 the current exit codes 0/1 rather than Python's full 0/3/4 contract.
@@ -667,7 +667,8 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The accepted twelve-bridge baseline passes all 173 external cases (runner is the source of the count), 78 runner
+The accepted suite passes 188 external cases (173 protocol/transport cases
+plus 15 static-registry cases; runner is the source of the count), 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage

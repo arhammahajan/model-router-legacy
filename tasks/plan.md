@@ -201,7 +201,8 @@ Acceptance: discovery/catalog/affinity conformance + `go test -race` + readiness
 M4.1 static snapshot, disabled-reserved routes, model-list auth, and usable readiness
 shared with the offline CLI are integrated. Immutable snapshots own copied inputs
 and return copied route data; disabled names and aliases cannot dynamically fall
-through. Independent external M4.1 contracts remain in progress. Diagnostics stays
+through. All 15 independent external M4.1 contracts pass (188 total external
+cases, 78 runner unit tests, full six-package race suite). Diagnostics stays
 deferred to preserve the Python schema, with no refresh workers, discovery, or affinity here.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
