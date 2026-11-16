@@ -92,6 +92,7 @@ func run(args []string) int {
 // After the bound it force-closes remaining connections and idle upstream
 // pools. It returns the process exit code.
 func serve(ln net.Listener, srv *server.Server, timeout time.Duration, stop <-chan os.Signal) int {
+	ln = srv.LimitListener(ln)
 	httpSrv := srv.HTTPServer(ln.Addr().String())
 	serveErr := make(chan error, 1)
 	go func() {
