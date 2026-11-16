@@ -99,7 +99,7 @@ func TestResponseIRLifecycleOrder(t *testing.T) {
 	if res.Blocks[0].TextBytes != int64(len("I cannot")) {
 		t.Fatalf("text bytes not counted: %+v", res.Blocks[0])
 	}
-	if res.Blocks[0].TextHash == 0 {
+	if res.Blocks[0].TextHash == ([32]byte{}) {
 		t.Error("text hash not folded")
 	}
 }
@@ -291,5 +291,134 @@ func TestResponseIRTerminalBufferBounds(t *testing.T) {
 	}
 	if _, rerr := b5.ArgsResult("i1"); rerr == nil {
 		t.Error("non-object args accepted at block end")
+	}
+}
+
+// --- Source provenance: start must agree with configured source -----------------------
+
+func TestResponseIRLifecycleSourceProvenance(t *testing.T) {
+	l := NewResponseLifecycle(testRespLimits(), DialectChat)
+	if rerr := l.Observe(ResponseStart{ID: "r1", Model: "m", Source: DialectGemini}); rerr == nil {
+		t.Error("provenance mismatch accepted")
+	}
+	if l.Completed() {
+		t.Error("provenance mismatch marked completed")
+	}
+	l2 := NewResponseLifecycle(testRespLimits(), DialectChat)
+	observeAll(t, l2, ResponseStart{ID: "r1", Model: "m", Source: DialectChat})
+	if rerr := l2.Observe(ResponseStart{ID: "r2", Model: "m", Source: DialectChat}); rerr == nil {
+		t.Error("duplicate start accepted")
+	}
+}
+
+// --- FailureEvent: validated terminal, never nil success ------------------------------
+
+func TestResponseIRLifecycleFailureValidation(t *testing.T) {
+	// Empty Code/Field never becomes a terminal.
+	l := NewResponseLifecycle(testRespLimits(), DialectChat)
+	observeAll(t, l, ResponseStart{ID: "r1", Model: "m", Source: DialectChat})
+	if rerr := l.Observe(FailureEvent{}); rerr == nil {
+		t.Error("empty FailureEvent accepted as terminal")
+	}
+	if l.Completed() || l.Failed() {
+		t.Error("empty FailureEvent marked completed/failed")
+	}
+	// Pre-start FailureEvent rejected.
+	l2 := NewResponseLifecycle(testRespLimits(), DialectChat)
+	if rerr := l2.Observe(FailureEvent{Code: CodeUpstreamBad, Field: "response.output"}); rerr == nil {
+		t.Error("pre-start FailureEvent accepted")
+	}
+	if l2.Completed() {
+		t.Error("pre-start FailureEvent marked completed")
+	}
+	// Valid FailureEvent completes as failure, never success.
+	l3 := NewResponseLifecycle(testRespLimits(), DialectChat)
+	observeAll(t, l3, ResponseStart{ID: "r1", Model: "m", Source: DialectChat})
+	observeAll(t, l3, FailureEvent{Code: CodeUpstreamBad, Field: "response.output"})
+	if !l3.Completed() || !l3.Failed() {
+		t.Fatal("valid FailureEvent did not mark failed completion")
+	}
+	if l3.Failure() == nil {
+		t.Fatal("Failure() nil after validated failure")
+	}
+	if _, rerr := l3.Result(); rerr == nil {
+		t.Error("failed stream assembled a success")
+	}
+	// Sparse/string IDs, empty deltas, cumulative usage still preserved.
+	l4 := NewResponseLifecycle(testRespLimits(), DialectChat)
+	observeAll(t, l4, ResponseStart{ID: "r1", Model: "m", Source: DialectChat})
+	observeAll(t, l4, BlockOpen{Item: "z-9", Kind: BlockText}, TextFragment{Item: "z-9", Text: ""})
+	observeAll(t, l4, BlockClose{Item: "z-9"})
+	cum := mustTerminalUsage(t, 5, 2)
+	cum.Provenance.Scope = UsageCumulative
+	observeAll(t, l4, UsageEvent{Usage: cum}, UsageEvent{Usage: cum})
+	observeAll(t, l4, UsageEvent{Usage: mustTerminalUsage(t, 5, 2)},
+		CompletionEvent{Finish: mustFinish(t, FinishStop)})
+	if _, rerr := l4.Result(); rerr != nil {
+		t.Fatalf("sparse IDs/empty deltas/cumulative updates: %v", rerr)
+	}
+}
+
+// --- SHA256 integrity: distinct content, distinct hashes -------------------------------
+
+func TestResponseIRLifecycleSHA256(t *testing.T) {
+	finish := func() CompletionEvent {
+		c, _ := NewCompletionEvent(mustFinish(t, FinishStop))
+		return c
+	}
+	build := func(text string) [32]byte {
+		l := NewResponseLifecycle(testRespLimits(), DialectChat)
+		observeAll(t, l, ResponseStart{ID: "r1", Model: "m", Source: DialectChat},
+			BlockOpen{Item: "t0", Kind: BlockText}, TextFragment{Item: "t0", Text: text},
+			BlockClose{Item: "t0"}, UsageEvent{Usage: mustTerminalUsage(t, 5, 2)}, finish())
+		res, rerr := l.Result()
+		if rerr != nil {
+			t.Fatalf("Result: %v", rerr)
+		}
+		return res.Blocks[0].TextHash
+	}
+	if build("hello") == ([32]byte{}) {
+		t.Error("SHA256 not folded")
+	}
+	if build("hello") == build("world") {
+		t.Error("distinct text shares integrity hash")
+	}
+}
+
+// --- TerminalBuffer independent bounds: overflow-safe, id/kind/count -------------------
+
+func TestResponseIRTerminalBufferIndependentBounds(t *testing.T) {
+	lim := testRespLimits()
+	// Invalid item syntax rejected independently.
+	b := NewTerminalBuffer(lim)
+	if rerr := b.ObserveText("", "hi"); rerr == nil {
+		t.Error("empty item accepted by TerminalBuffer")
+	}
+	// Kind coherence: same item cannot be both text and tool.
+	b2 := NewTerminalBuffer(lim)
+	observeBufferText(t, b2, "i1", "hi")
+	if rerr := b2.ObserveArgs("i1", `{"a":1}`); rerr == nil {
+		t.Error("text/tool kind confusion accepted")
+	}
+	// Distinct-block bound enforced independently.
+	b3 := NewTerminalBuffer(Limits{MaxArgsChars: 64, MaxStreamArgsChars: 1 << 20, MaxToolCalls: 100, MaxStreamBlocks: 1, MaxFrameBytes: 1024})
+	observeBufferText(t, b3, "t0", "hi")
+	if rerr := b3.ObserveText("t1", "hi"); rerr == nil {
+		t.Error("TerminalBuffer ignored MaxStreamBlocks")
+	}
+	// Tool-call bound enforced independently.
+	b4 := NewTerminalBuffer(Limits{MaxArgsChars: 64, MaxStreamArgsChars: 1 << 20, MaxToolCalls: 1, MaxStreamBlocks: 100, MaxFrameBytes: 1024})
+	if rerr := b4.ObserveArgs("c1", `{"a":1}`); rerr != nil {
+		t.Fatalf("args1: %v", rerr)
+	}
+	if rerr := b4.ObserveArgs("c2", `{"a":1}`); rerr == nil {
+		t.Error("TerminalBuffer ignored MaxToolCalls")
+	}
+}
+
+func observeBufferText(t *testing.T, b *TerminalBuffer, item ItemID, text string) {
+	t.Helper()
+	if rerr := b.ObserveText(item, text); rerr != nil {
+		t.Fatalf("ObserveText: %v", rerr)
 	}
 }

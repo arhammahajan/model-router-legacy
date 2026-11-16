@@ -1,11 +1,11 @@
 // Streaming pipeline tests: source-terminal discipline, single error
 // finalization, backpressure, no reads past terminal.
 //
-// Every error path (frame read, decode, lifecycle, Close) shares one
-// fail() with at-most-once Abort; encode (write) failures return with
-// no Abort and no further reads. Fake decoders/encoders count calls to
-// prove the pipeline never reads past a valid terminal and never
-// duplicates errors.
+// Every non-write error path (frame read, decode, lifecycle, Close,
+// encoder semantic) shares one fail() with at-most-once Abort; encoder
+// downstream write failures return with no Abort and no further reads.
+// Fake decoders/encoders count calls to prove the pipeline never reads
+// past a valid terminal and never duplicates errors.
 package protocol
 
 import (
@@ -39,6 +39,9 @@ func (f *fakeStreamDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *RouterEr
 		if _, ok := ev.(CompletionEvent); ok {
 			f.terminalSeen = true
 		}
+		if _, ok := ev.(FailureEvent); ok {
+			f.terminalSeen = true
+		}
 	}
 	return evs, nil
 }
@@ -61,13 +64,24 @@ type bufferEncoder struct {
 	// failOn, if > 0, fails the Encode call with that 1-based event
 	// count to simulate a downstream write failure.
 	failOn int
+	// semanticFailOn, if > 0, fails with a semantic (representability)
+	// error at that 1-based event count: Abort if committed.
+	semanticFailOn int
+	semanticErr    *RouterError
 }
 
-func (f *bufferEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *RouterError {
+func (f *bufferEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
 	f.events = append(f.events, ev)
 	f.committed = true
 	if f.failOn > 0 && len(f.events) == f.failOn {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}, WriteFailed: true}
+	}
+	if f.semanticFailOn > 0 && len(f.events) == f.semanticFailOn {
+		rerr := f.semanticErr
+		if rerr == nil {
+			rerr = &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response feature \"refusal\" has no downstream representation"}
+		}
+		return &EncodeError{Err: rerr, WriteFailed: false}
 	}
 	return nil
 }
@@ -75,6 +89,10 @@ func (f *bufferEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *Rou
 func (f *bufferEncoder) Committed() bool { return f.committed }
 func (f *bufferEncoder) Abort(w io.Writer, flush func()) {
 	f.aborts++
+}
+
+func sseSource(raw string, lim Limits) FrameSource {
+	return NewSSEFrameReader(strings.NewReader(raw), lim)
 }
 
 func TestResponseIRTranslateStreamPipeline(t *testing.T) {
@@ -91,7 +109,7 @@ func TestResponseIRTranslateStreamPipeline(t *testing.T) {
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
 	raw := "data: f1\n\ndata: f2\n\ndata: f3\n\n"
-	rerr := TranslateStream(strings.NewReader(raw), dec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource(raw, lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr != nil {
 		t.Fatalf("TranslateStream: %v", rerr)
 	}
@@ -114,15 +132,15 @@ func TestResponseIRTranslateStreamStopsAtTerminal(t *testing.T) {
 	usage := UsageEvent{Usage: mustTerminalUsage(t, 5, 2)}
 	// The decoder reports completion on the FIRST frame. The pipeline
 	// must not read again: a completion followed by additional reads
-	// would hang (root blocker 4). Trailing bytes belong to the next
-	// generation and stay unread.
+	// would hang. Trailing bytes are the same HTTP body's unread
+	// remainder (body closed, never another generation) and stay unread.
 	dec := &fakeStreamDecoder{frames: [][]ResponseEvent{
 		{start, bs, TextFragment{Item: "t0", Text: "hi"}, BlockClose{Item: "t0"}, usage, complete},
 	}}
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
-	raw := "data: only-frame-needed\n\ntrailing-bytes-belong-to-next-generation"
-	rerr := TranslateStream(strings.NewReader(raw), dec, enc, &out, nil, lim, DialectChat)
+	raw := "data: only-frame-needed\n\ntrailing-bytes-are-same-body-remainder"
+	rerr := TranslateStream(sseSource(raw, lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr != nil {
 		t.Fatalf("TranslateStream: %v", rerr)
 	}
@@ -140,7 +158,7 @@ func TestResponseIRTranslateStreamDecodeError(t *testing.T) {
 	badDec := &failDecoder{}
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
-	rerr := TranslateStream(strings.NewReader("data: f1\n\ndata: f2\n\n"), badDec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\ndata: f2\n\n", lim), badDec, enc, &out, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("decode error swallowed")
 	}
@@ -158,7 +176,7 @@ func TestResponseIRTranslateStreamTruncation(t *testing.T) {
 	}}
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
-	rerr := TranslateStream(strings.NewReader("data: f1\n\n"), dec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("truncation swallowed")
 	}
@@ -171,7 +189,7 @@ func TestResponseIRTranslateStreamTruncation(t *testing.T) {
 	dec3 := &fakeStreamDecoder{}
 	enc3 := &bufferEncoder{}
 	var out3 bytes.Buffer
-	rerr = TranslateStream(strings.NewReader(""), dec3, enc3, &out3, nil, lim, DialectChat)
+	rerr = TranslateStream(sseSource("", lim), dec3, enc3, &out3, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("empty-stream truncation swallowed")
 	}
@@ -196,9 +214,12 @@ func TestResponseIRTranslateStreamWriteFailure(t *testing.T) {
 	}}
 	enc := &bufferEncoder{failOn: 2}
 	var out bytes.Buffer
-	rerr := TranslateStream(strings.NewReader("data: f1\n\ndata: f2\n\ndata: f3\n\n"), dec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\ndata: f2\n\ndata: f3\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("write failure swallowed")
+	}
+	if rerr.Msg != "Downstream write failed" {
+		t.Fatalf("original write error not preserved: %v", rerr)
 	}
 	if enc.aborts != 0 {
 		t.Fatalf("Abort after write failure: aborts=%d (secondary write)", enc.aborts)
@@ -209,6 +230,143 @@ func TestResponseIRTranslateStreamWriteFailure(t *testing.T) {
 		t.Fatalf("reads continued past write failure: DecodeFrame calls=%d", dec.calls)
 	}
 }
+
+func TestResponseIRTranslateStreamLateSemanticAbortsOnce(t *testing.T) {
+	lim := testRespLimits()
+	// Late representability failure AFTER commit (for example a Refusal
+	// the target cannot render incrementally): exactly one native Abort,
+	// original error preserved, no further reads. This is the
+	// distinction from a downstream write failure (no Abort).
+	complete, _ := NewCompletionEvent(mustFinish(t, FinishStop))
+	start := ResponseStart{ID: "r1", Model: "m", Source: DialectChat}
+	bs, _ := NewBlockOpen("t0", BlockText, "", "")
+	usage := UsageEvent{Usage: mustTerminalUsage(t, 5, 2)}
+	_ = complete
+	_ = usage
+	dec := &fakeStreamDecoder{frames: [][]ResponseEvent{
+		{start, bs},
+		{TextFragment{Item: "t0", Text: "hello"}, BlockClose{Item: "t0"}},
+		{UsageEvent{Usage: mustTerminalUsage(t, 5, 2)}},
+	}}
+	want := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response feature \"refusal\" has no downstream representation"}
+	enc := &bufferEncoder{semanticFailOn: 3, semanticErr: want}
+	var out bytes.Buffer
+	rerr := TranslateStream(sseSource("data: f1\n\ndata: f2\n\ndata: f3\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
+	if rerr == nil {
+		t.Fatal("late semantic failure swallowed")
+	}
+	if rerr != want {
+		t.Fatalf("original semantic error not preserved: got %v want %v", rerr, want)
+	}
+	if enc.aborts != 1 {
+		t.Fatalf("late semantic failure: aborts=%d, want exactly 1", enc.aborts)
+	}
+	if dec.calls != 2 {
+		t.Fatalf("reads continued past semantic failure: DecodeFrame calls=%d, want 2", dec.calls)
+	}
+}
+
+func TestResponseIRTranslateStreamPrecommitSemanticNoAbort(t *testing.T) {
+	lim := testRespLimits()
+	// Semantic failure before any downstream commit: no Abort
+	// (pre-commit maps to an HTTP error), original error preserved.
+	dec := &fakeStreamDecoder{frames: [][]ResponseEvent{
+		{ResponseStart{ID: "r1", Model: "m", Source: DialectChat}},
+	}}
+	want := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response feature \"x\" has no downstream representation"}
+	enc := &bufferEncoder{semanticFailOn: 1, semanticErr: want}
+	// Ensure the encoder reports not-committed before the failing Encode.
+	enc.committed = false
+	preEnc := &precommitSemanticEncoder{err: want}
+	var out bytes.Buffer
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, preEnc, &out, nil, lim, DialectChat)
+	if rerr == nil {
+		t.Fatal("precommit semantic failure swallowed")
+	}
+	if rerr != want {
+		t.Fatalf("original error not preserved: got %v", rerr)
+	}
+	if preEnc.aborts != 0 {
+		t.Fatalf("precommit semantic failure aborted: aborts=%d", preEnc.aborts)
+	}
+}
+
+type precommitSemanticEncoder struct {
+	err    *RouterError
+	aborts int
+}
+
+func (e *precommitSemanticEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
+	return &EncodeError{Err: e.err, WriteFailed: false}
+}
+func (e *precommitSemanticEncoder) Committed() bool                 { return false }
+func (e *precommitSemanticEncoder) Abort(w io.Writer, flush func()) { e.aborts++ }
+
+func TestResponseIRTranslateStreamFailureEventPrecommit(t *testing.T) {
+	lim := testRespLimits()
+	// A validated FailureEvent before downstream commit must return its
+	// failure error (never nil success) with no Abort.
+	dec := &failureContractDecoder{events: []ResponseEvent{
+		ResponseStart{ID: "r1", Model: "m", Source: DialectChat},
+		FailureEvent{Code: CodeUpstreamBad, Field: "response.output"},
+	}}
+	enc := &neverCommitEncoder{}
+	var out bytes.Buffer
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
+	if rerr == nil {
+		t.Fatal("precommit FailureEvent returned nil success")
+	}
+	if enc.aborts != 0 {
+		t.Fatalf("precommit FailureEvent aborted: aborts=%d", enc.aborts)
+	}
+}
+
+type neverCommitEncoder struct {
+	events []ResponseEvent
+	aborts int
+}
+
+func (e *neverCommitEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
+	e.events = append(e.events, ev)
+	return nil
+}
+func (e *neverCommitEncoder) Committed() bool                 { return false }
+func (e *neverCommitEncoder) Abort(w io.Writer, flush func()) { e.aborts++ }
+
+func TestResponseIRTranslateStreamFailureEventPostcommit(t *testing.T) {
+	lim := testRespLimits()
+	// FailureEvent after commit: exactly one Abort, failure error
+	// preserved.
+	start := ResponseStart{ID: "r1", Model: "m", Source: DialectChat}
+	bs, _ := NewBlockOpen("t0", BlockText, "", "")
+	dec := &failureContractDecoder{events: []ResponseEvent{
+		start, bs, TextFragment{Item: "t0", Text: "hi"},
+		FailureEvent{Code: CodeUpstreamBad, Field: "response.output"},
+	}}
+	enc := &bufferEncoder{}
+	var out bytes.Buffer
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
+	if rerr == nil {
+		t.Fatal("postcommit FailureEvent swallowed")
+	}
+	if enc.aborts != 1 {
+		t.Fatalf("postcommit FailureEvent: aborts=%d, want 1", enc.aborts)
+	}
+}
+
+type failureContractDecoder struct {
+	events []ResponseEvent
+	used   bool
+}
+
+func (f *failureContractDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *RouterError) {
+	if f.used {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "unexpected frame"}
+	}
+	f.used = true
+	return f.events, nil
+}
+func (f *failureContractDecoder) Close() ([]ResponseEvent, *RouterError) { return nil, nil }
 
 func TestResponseIRTranslateStreamCloseError(t *testing.T) {
 	lim := testRespLimits()
@@ -223,7 +381,7 @@ func TestResponseIRTranslateStreamCloseError(t *testing.T) {
 	}
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
-	rerr := TranslateStream(strings.NewReader("data: f1\n\n"), dec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("Close error swallowed")
 	}
@@ -243,7 +401,7 @@ func TestResponseIRTranslateStreamOrderViolation(t *testing.T) {
 	}}
 	enc := &bufferEncoder{}
 	var out bytes.Buffer
-	rerr := TranslateStream(strings.NewReader("data: f1\n\ndata: f2\n\n"), dec, enc, &out, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\ndata: f2\n\n", lim), dec, enc, &out, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("order violation swallowed")
 	}
@@ -281,7 +439,7 @@ func TestResponseIRTranslateStreamWriteFailureNoExtraWrite(t *testing.T) {
 	dec := &fakeStreamDecoder{frames: [][]ResponseEvent{{start}}}
 	we := &writeEncoder{}
 	w := &errWriter{}
-	rerr := TranslateStream(strings.NewReader("data: f1\n\n"), dec, we, w, nil, lim, DialectChat)
+	rerr := TranslateStream(sseSource("data: f1\n\n", lim), dec, we, w, nil, lim, DialectChat)
 	if rerr == nil {
 		t.Fatal("write failure swallowed")
 	}
@@ -301,9 +459,9 @@ type writeEncoder struct {
 	aborts    int
 }
 
-func (e *writeEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *RouterError {
+func (e *writeEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
 	if _, err := w.Write([]byte("chunk")); err != nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}, WriteFailed: true}
 	}
 	e.committed = true
 	return nil
@@ -312,4 +470,106 @@ func (e *writeEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *Rout
 func (e *writeEncoder) Committed() bool { return e.committed }
 func (e *writeEncoder) Abort(w io.Writer, flush func()) {
 	e.aborts++
+}
+
+// Array-source probe: truncation (missing `]`) must not emit a terminal.
+// The decoder only emits Completion when Frame.Closed is true.
+type arrayTerminalDecoder struct {
+	started bool
+	usage   ResponseUsage
+	closed  bool
+}
+
+func (d *arrayTerminalDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *RouterError) {
+	var evs []ResponseEvent
+	if !d.started {
+		d.started = true
+		d.usage = ResponseUsage{Prompt: intPtr(5), Completion: intPtr(2), Total: intPtr(7), Provenance: UsageProvenance{Source: DialectGemini, Scope: UsageTerminal}}
+		evs = append(evs, ResponseStart{ID: "r1", Model: "m", Source: DialectGemini})
+	}
+	if frame.Data == "" && frame.Closed {
+		if !d.closed {
+			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+		}
+		return evs, nil
+	}
+	// Simulate one text block already opened upstream; only emit the
+	// terminal when framing confirms `]`.
+	if frame.Closed {
+		d.closed = true
+		fin, _ := NewFinish(FinishStop, "STOP")
+		complete, _ := NewCompletionEvent(fin)
+		evs = append(evs, UsageEvent{Usage: d.usage}, complete)
+	}
+	return evs, nil
+}
+
+func (d *arrayTerminalDecoder) Close() ([]ResponseEvent, *RouterError) {
+	if !d.closed {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+	}
+	return nil, nil
+}
+
+type recordEncoder struct {
+	events    []ResponseEvent
+	committed bool
+	aborts    int
+}
+
+func (e *recordEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *EncodeError {
+	e.events = append(e.events, ev)
+	e.committed = true
+	return nil
+}
+func (e *recordEncoder) Committed() bool                 { return e.committed }
+func (e *recordEncoder) Abort(w io.Writer, flush func()) { e.aborts++ }
+
+func hasCompletion(evs []ResponseEvent) bool {
+	for _, ev := range evs {
+		if _, ok := ev.(CompletionEvent); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func TestResponseIRTranslateStreamArrayTruncationNoTerminal(t *testing.T) {
+	lim := testRespLimits()
+	// Array missing `]`: framing truncates before any terminal is
+	// encoded downstream.
+	raw := `[{"a":1},`
+	frames := NewJSONArrayFrameReader(strings.NewReader(raw), lim)
+	dec := &arrayTerminalDecoder{}
+	enc := &recordEncoder{}
+	var out bytes.Buffer
+	rerr := TranslateStream(frames, dec, enc, &out, nil, lim, DialectGemini)
+	if rerr == nil {
+		t.Fatal("array truncation swallowed")
+	}
+	if hasCompletion(enc.events) {
+		t.Fatalf("truncated array emitted downstream terminal: %+v", enc.events)
+	}
+	if enc.aborts != 1 {
+		t.Fatalf("truncation after commit: aborts=%d, want 1", enc.aborts)
+	}
+}
+
+func TestResponseIRTranslateStreamArraySuccessNeedsClose(t *testing.T) {
+	lim := testRespLimits()
+	raw := `[{"a":1}]`
+	frames := NewJSONArrayFrameReader(strings.NewReader(raw), lim)
+	dec := &arrayTerminalDecoder{}
+	enc := &recordEncoder{}
+	var out bytes.Buffer
+	rerr := TranslateStream(frames, dec, enc, &out, nil, lim, DialectGemini)
+	if rerr != nil {
+		t.Fatalf("array success: %v", rerr)
+	}
+	if !hasCompletion(enc.events) {
+		t.Fatalf("array success emitted no terminal: %+v", enc.events)
+	}
+	if enc.aborts != 0 {
+		t.Fatalf("success path aborted: %d", enc.aborts)
+	}
 }

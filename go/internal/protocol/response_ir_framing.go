@@ -32,11 +32,12 @@
 //     terminal is reported here so the pipeline fails instead of
 //     emitting a synthetic success.
 //
-// JSON-array streaming (Gemini) stays source-owned for now: array
-// element boundaries require JSON-balanced reads coupled to Gemini
-// candidate semantics, and the existing Gemini translators already own
-// that framing. A shared array reader arrives with the Gemini source
-// migration unit, not here.
+// JSON-array streaming (Gemini) shares the bounded incremental reader
+// below (JSONArrayFrameReader): array element boundaries require
+// JSON-balanced reads coupled to the `]` terminal, and the existing
+// Gemini translators already own that framing pattern. The shared
+// reader arrives here as framing only; no existing codec stream is cut
+// over to it in this revision.
 package protocol
 
 import (
@@ -50,18 +51,39 @@ import (
 // "no event field" so source decoders can enforce their own
 // event-required vs data-only contracts. Neither field is interpreted
 // here.
+//
+// Closed is framing-terminal metadata for JSON-array sources only (SSE
+// always leaves it false): true means the array closing bracket `]`
+// was consumed immediately after this frame's element (or this frame
+// IS the bare closing bracket with empty Data). Source decoders for
+// array framing must only emit CompletionEvent when Closed is true, so
+// a missing `]` (truncation) can never emit a downstream terminal.
 type Frame struct {
 	Event    string
 	HasEvent bool
 	Data     string
+	Closed   bool
+}
+
+// FrameSource is the minimal source-owned framing seam: one framed unit
+// at a time under lim.MaxFrameBytes, no goroutines, no payload meaning.
+// SSE and incremental JSON-array both satisfy it; the pipeline owns no
+// framing beyond calling Next until the lifecycle observes the source
+// terminal. Framing terminals are source-owned: SSE returns
+// truncation on clean EOF (never success), while array framing returns
+// Closed=true only after consuming `]` (EOF before `]` is truncation,
+// `[elem,]` trailing comma is invalid JSON).
+type FrameSource interface {
+	Next() (Frame, *RouterError)
 }
 
 // SSEFrameReader pulls one typed framing frame at a time from r under
 // lim.MaxFrameBytes, with no goroutines. For SSE it returns one frame
 // per blank-line-terminated event block (coalescing multi-line data
 // fields with "\n", skipping comments and keepalives); the caller must
-// not expect EOF after a semantic terminal, and bytes after it belong
-// to the next generation. Downstream write failure stops upstream
+// not expect EOF after a semantic terminal. Trailing bytes after the
+// terminal are the same HTTP body's unread remainder (body closed,
+// never another generation). Downstream write failure stops upstream
 // reads immediately: callers check the write result before calling
 // Next again.
 type SSEFrameReader struct {
@@ -160,4 +182,171 @@ func (f *SSEFrameReader) Next() (Frame, *RouterError) {
 		}
 	}
 	return Frame{Event: event, HasEvent: hasEvent, Data: strings.Join(dataLines, "\n")}, nil
+}
+
+// --- Incremental JSON-array framing (Gemini streamGenerateContent) --------
+
+// JSONArrayFrameReader splits an incrementally streamed JSON array
+// (`[` object (`,` object)* `]`) into one Frame per element without
+// retaining the whole generation: each Next returns after the element's
+// terminator (`,` or `]`), so the first delta emits before the upstream
+// body is consumed. No goroutines; each element bounded by
+// lim.MaxFrameBytes inclusive.
+//
+// Contract (source-owned termination):
+//   - Opening `[` is validated on the first Next; missing/invalid `[`
+//     is an invalid-response error, EOF before `[` is truncation.
+//   - Each element must be a `{...}` object; strings/escapes are tracked
+//     so braces inside strings never affect depth.
+//   - `,` returns Frame{Data: elem}; `]` returns Frame{Data: elem,
+//     Closed: true}. A bare `]` with no prior element returns
+//     Frame{Closed: true} (the decoder treats it as truncation unless
+//     its finish state is already satisfied, mirroring empty-array
+//     handling).
+//   - After a `,`-terminated element the next frame must be an element:
+//     a bare `]` there is a trailing comma (invalid JSON).
+//   - EOF anywhere before the closing `]` is truncation (never success).
+//   - SSE decoders ignore Closed; array decoders must only emit
+//     CompletionEvent when Closed is true, so array truncation cannot
+//     emit a downstream terminal.
+type JSONArrayFrameReader struct {
+	br             *bufio.Reader
+	lim            Limits
+	opened         bool
+	allowBareClose bool
+	done           bool
+}
+
+// NewJSONArrayFrameReader creates the array framing reader for one stream.
+func NewJSONArrayFrameReader(r io.Reader, lim Limits) *JSONArrayFrameReader {
+	return &JSONArrayFrameReader{br: bufio.NewReaderSize(r, 64*1024), lim: lim, allowBareClose: true}
+}
+
+func arrayTruncated() *RouterError {
+	return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+}
+
+func arrayInvalid() *RouterError {
+	return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+}
+
+// Next returns the next array element frame. See the type contract for
+// terminator handling and error classification.
+func (f *JSONArrayFrameReader) Next() (Frame, *RouterError) {
+	if f.done {
+		return Frame{}, arrayTruncated()
+	}
+	if !f.opened {
+		if rerr := expectArrayByte(f.br, '['); rerr != nil {
+			return Frame{}, rerr
+		}
+		f.opened = true
+	}
+	for {
+		b, err := readArrayByte(f.br)
+		if err != nil {
+			return Frame{}, arrayTruncated()
+		}
+		if b == ' ' || b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b == ']' {
+			if !f.allowBareClose {
+				return Frame{}, arrayInvalid()
+			}
+			f.done = true
+			return Frame{Closed: true}, nil
+		}
+		if b != '{' {
+			return Frame{}, arrayInvalid()
+		}
+		elem, rerr := readArrayObject(f.br, f.lim, b)
+		if rerr != nil {
+			return Frame{}, rerr
+		}
+		for {
+			nb, err := readArrayByte(f.br)
+			if err != nil {
+				return Frame{}, arrayTruncated()
+			}
+			if nb == ' ' || nb == '\n' || nb == '\r' || nb == '\t' {
+				continue
+			}
+			if nb == ',' {
+				f.allowBareClose = false
+				return Frame{Data: string(elem)}, nil
+			}
+			if nb == ']' {
+				f.done = true
+				return Frame{Data: string(elem), Closed: true}, nil
+			}
+			return Frame{}, arrayInvalid()
+		}
+	}
+}
+
+func readArrayByte(br *bufio.Reader) (byte, error) {
+	return br.ReadByte()
+}
+
+func expectArrayByte(br *bufio.Reader, want byte) *RouterError {
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return arrayTruncated()
+		}
+		if b == ' ' || b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b != want {
+			return arrayInvalid()
+		}
+		return nil
+	}
+}
+
+// readArrayObject accumulates one brace-balanced JSON object starting with
+// the already-consumed opening byte, bounded to lim.MaxFrameBytes
+// inclusive. Strings and escapes are tracked so braces inside strings
+// never affect depth.
+func readArrayObject(br *bufio.Reader, lim Limits, open byte) ([]byte, *RouterError) {
+	buf := make([]byte, 0, 4096)
+	buf = append(buf, open)
+	depth := 1
+	inString := false
+	escaped := false
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, arrayTruncated()
+		}
+		buf = append(buf, b)
+		if len(buf) > lim.MaxFrameBytes {
+			return nil, frameBoundExceeded()
+		}
+		if inString {
+			if escaped {
+				escaped = false
+			} else if b == '\\' {
+				escaped = true
+			} else if b == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return buf, nil
+			}
+			if depth < 0 {
+				return nil, arrayInvalid()
+			}
+		}
+	}
 }

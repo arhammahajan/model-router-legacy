@@ -27,8 +27,8 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"hash"
-	"hash/fnv"
 )
 
 // lifeBlock is lifecycle state for one open block: kind, identity,
@@ -39,9 +39,9 @@ type lifeBlock struct {
 	name      string
 	closed    bool
 	textBytes int64
-	textHash  hash.Hash64
+	textHash  hash.Hash
 	argsBytes int64
-	argsHash  hash.Hash64
+	argsHash  hash.Hash
 }
 
 // ResponseLifecycle validates one generation's semantic event order.
@@ -64,6 +64,9 @@ type ResponseLifecycle struct {
 	sawTerminalUsage bool
 	usage            ResponseUsage
 	finish           *Finish
+
+	failed  bool
+	failErr *RouterError
 }
 
 // NewResponseLifecycle creates the validator for one generation decoded
@@ -76,6 +79,15 @@ func NewResponseLifecycle(lim Limits, source Dialect) *ResponseLifecycle {
 // observed. The pipeline stops reading upstream as soon as this is
 // true: completion followed by additional reads would hang.
 func (l *ResponseLifecycle) Completed() bool { return l.completed }
+
+// Failed reports whether a validated FailureEvent terminated the stream.
+// A failed stream never produces a success summary and the pipeline must
+// return the failure error (never nil), with Abort if already committed.
+func (l *ResponseLifecycle) Failed() bool { return l.failed }
+
+// Failure returns the terminal failure error after a validated
+// FailureEvent, or nil if the stream did not fail.
+func (l *ResponseLifecycle) Failure() *RouterError { return l.failErr }
 
 // Observe validates one semantic event in stream order.
 func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
@@ -98,8 +110,7 @@ func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
 	case CompletionEvent:
 		return l.observeCompletion(e)
 	case FailureEvent:
-		l.completed = true
-		return nil
+		return l.observeFailure(e)
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent an unknown response event"}
 	}
@@ -118,6 +129,12 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	}
 	if !validIdentity(string(e.ID)) || e.Model == "" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	// Source provenance must agree with the configured source: a decoder
+	// emitting events tagged for another dialect indicates a wiring bug,
+	// not a valid generation. Empty source never matches.
+	if e.Source == "" || e.Source != l.source {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}
 	}
 	l.sawStart = true
 	l.respID, l.model = e.ID, e.Model
@@ -160,7 +177,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
 	}
-	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, textHash: fnv.New64a(), argsHash: fnv.New64a()}
+	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, textHash: sha256.New(), argsHash: sha256.New()}
 	l.order = append(l.order, e.Item)
 	return nil
 }
@@ -303,19 +320,44 @@ func (l *ResponseLifecycle) observeCompletion(e CompletionEvent) *RouterError {
 	return nil
 }
 
+// observeFailure validates a post-commit semantic failure. Pre-commit
+// failures never become events (the source decoder returns a
+// *RouterError for an HTTP error instead), so a FailureEvent requires a
+// started stream and non-empty value-free Code/Field. An empty or
+// pre-start FailureEvent is rejected and never marks completion, and a
+// validated failure records its error for the pipeline to return (never
+// nil success).
+func (l *ResponseLifecycle) observeFailure(e FailureEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if e.Code == "" || e.Field == "" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent an invalid response failure"}
+	}
+	l.completed = true
+	l.failed = true
+	l.failErr = &RouterError{Status: 502, Code: e.Code, Msg: "Upstream stream failed at " + e.Field}
+	return nil
+}
+
 // BlockSummary is the validated structural record of one content block:
 // identity, kind, closure, byte counts, and integrity hashes. It carries
 // no content bytes: encoders that need terminal reconstruction keep
 // their own bounded buffers (TerminalBuffer).
+//
+// Hashes are SHA256 over the exact fragment bytes (existing Responses
+// terminal integrity uses SHA256 to avoid collisions); they prove content
+// flowed through validation without retention, never equality of meaning
+// alone.
 type BlockSummary struct {
 	Item      ItemID
 	Kind      BlockKind
 	Call      CallID
 	Name      string
 	TextBytes int64
-	TextHash  uint64
+	TextHash  [32]byte
 	ArgsBytes int64
-	ArgsHash  uint64
+	ArgsHash  [32]byte
 }
 
 // LifecycleResult is the validated summary of a complete generation:
@@ -336,6 +378,9 @@ type LifecycleResult struct {
 // produces a success summary.
 func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 	fail := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+	if l.failed {
+		return LifecycleResult{}, fail
+	}
 	if !l.sawStart {
 		return LifecycleResult{}, fail
 	}
@@ -348,10 +393,13 @@ func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 	blocks := make([]BlockSummary, 0, len(l.order))
 	for _, item := range l.order {
 		b := l.blocks[item]
+		var th, ah [32]byte
+		copy(th[:], b.textHash.Sum(nil))
+		copy(ah[:], b.argsHash.Sum(nil))
 		blocks = append(blocks, BlockSummary{
 			Item: item, Kind: b.kind, Call: b.call, Name: b.name,
-			TextBytes: b.textBytes, TextHash: b.textHash.Sum64(),
-			ArgsBytes: b.argsBytes, ArgsHash: b.argsHash.Sum64(),
+			TextBytes: b.textBytes, TextHash: th,
+			ArgsBytes: b.argsBytes, ArgsHash: ah,
 		})
 	}
 	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish}, nil
@@ -399,8 +447,23 @@ func (b *TerminalBuffer) slotFor(m map[ItemID]*bufferSlot, item ItemID, kind Blo
 // ObserveText retains one text fragment under the shared aggregate
 // bound. No per-block text cap is applied (existing translators never
 // had one); the aggregate bound is the only text retention limit.
+// Overflow-safe: length checks subtract before comparing so a huge
+// fragment cannot wrap past the bound. Independent of the lifecycle:
+// item syntax, distinct-block count, and kind coherence are re-checked
+// here so standalone use cannot smuggle invalid state.
 func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
-	if b.total+len(text) > b.lim.MaxStreamArgsChars {
+	if !validIdentity(string(item)) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
+	}
+	if kind, ok := b.kinds[item]; ok && kind != BlockText && kind != BlockRefusal {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	if _, ok := b.kinds[item]; !ok {
+		if len(b.kinds) >= b.lim.MaxStreamBlocks {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
+		}
+	}
+	if len(text) > b.lim.MaxStreamArgsChars-b.total {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
 	}
 	s := b.slotFor(b.text, item, BlockText)
@@ -410,10 +473,33 @@ func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
 }
 
 // ObserveArgs retains one argument fragment under the per-field and
-// aggregate bounds.
+// aggregate bounds. Both checks are overflow-safe (subtract before
+// compare). Independent of the lifecycle: item/call syntax, per-field
+// and aggregate caps, distinct-block and tool-call counts, and kind
+// coherence are all re-checked here.
 func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
+	if !validIdentity(string(item)) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
+	}
+	if kind, ok := b.kinds[item]; ok && kind != BlockTool {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	if _, ok := b.kinds[item]; !ok {
+		if len(b.kinds) >= b.lim.MaxStreamBlocks {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
+		}
+		tools := 0
+		for _, k := range b.kinds {
+			if k == BlockTool {
+				tools++
+			}
+		}
+		if tools+1 > b.lim.MaxToolCalls {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		}
+	}
 	s := b.slotFor(b.args, item, BlockTool)
-	if len(s.data)+len(frag) > b.lim.MaxArgsChars || b.total+len(frag) > b.lim.MaxStreamArgsChars {
+	if len(frag) > b.lim.MaxArgsChars-len(s.data) || len(frag) > b.lim.MaxStreamArgsChars-b.total {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 	}
 	s.data = append(s.data, frag...)
