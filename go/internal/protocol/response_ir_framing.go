@@ -53,11 +53,12 @@ import (
 // here.
 //
 // Closed is framing-terminal metadata for JSON-array sources only (SSE
-// always leaves it false): true means the array closing bracket `]`
-// was consumed immediately after this frame's element (or this frame
-// IS the bare closing bracket with empty Data). Source decoders for
-// array framing must only emit CompletionEvent when Closed is true, so
-// a missing `]` (truncation) can never emit a downstream terminal.
+// always leaves it false): true means this bare frame IS the array
+// closing bracket `]` (empty Data). Element frames always carry
+// Closed=false; closure is never coalesced onto an element. Source
+// decoders for array framing must only emit CompletionEvent when a bare
+// Closed frame arrives, so a missing `]` (truncation) can never emit a
+// downstream terminal.
 type Frame struct {
 	Event    string
 	HasEvent bool
@@ -188,9 +189,11 @@ func (f *SSEFrameReader) Next() (Frame, *RouterError) {
 
 // JSONArrayFrameReader splits an incrementally streamed JSON array
 // (`[` object (`,` object)* `]`) into one Frame per element without
-// retaining the whole generation: each Next returns after the element's
-// terminator (`,` or `]`), so the first delta emits before the upstream
-// body is consumed. No goroutines; each element bounded by
+// retaining the whole generation: each Next returns as soon as a
+// complete brace-balanced object is accumulated, WITHOUT waiting for
+// its terminator (`,` or `]`). The terminator is consumed at the start
+// of the following Next call, so the first delta emits before the
+// upstream separator arrives. No goroutines; each element bounded by
 // lim.MaxFrameBytes inclusive.
 //
 // Contract (source-owned termination):
@@ -198,23 +201,23 @@ func (f *SSEFrameReader) Next() (Frame, *RouterError) {
 //     is an invalid-response error, EOF before `[` is truncation.
 //   - Each element must be a `{...}` object; strings/escapes are tracked
 //     so braces inside strings never affect depth.
-//   - `,` returns Frame{Data: elem}; `]` returns Frame{Data: elem,
-//     Closed: true}. A bare `]` with no prior element returns
-//     Frame{Closed: true} (the decoder treats it as truncation unless
-//     its finish state is already satisfied, mirroring empty-array
-//     handling).
+//   - Each element returns as Frame{Data: elem} (Closed always false).
+//     The array close arrives as an explicit bare Frame{Data: "",
+//     Closed: true} once `]` is consumed on a later Next call.
 //   - After a `,`-terminated element the next frame must be an element:
 //     a bare `]` there is a trailing comma (invalid JSON).
 //   - EOF anywhere before the closing `]` is truncation (never success).
 //   - SSE decoders ignore Closed; array decoders must only emit
-//     CompletionEvent when Closed is true, so array truncation cannot
-//     emit a downstream terminal.
+//     CompletionEvent when a bare Closed frame arrives (the `]` was
+//     consumed by the FrameSource before success is encoded), so array
+//     truncation cannot emit a downstream terminal.
 type JSONArrayFrameReader struct {
 	br             *bufio.Reader
 	lim            Limits
 	opened         bool
 	allowBareClose bool
 	done           bool
+	pending        bool
 }
 
 // NewJSONArrayFrameReader creates the array framing reader for one stream.
@@ -231,7 +234,10 @@ func arrayInvalid() *RouterError {
 }
 
 // Next returns the next array element frame. See the type contract for
-// terminator handling and error classification.
+// terminator handling and error classification. A complete object is
+// returned immediately without consuming its terminator; the terminator
+// is validated at the start of the following call and array closure
+// arrives as an explicit bare Closed frame.
 func (f *JSONArrayFrameReader) Next() (Frame, *RouterError) {
 	if f.done {
 		return Frame{}, arrayTruncated()
@@ -241,6 +247,28 @@ func (f *JSONArrayFrameReader) Next() (Frame, *RouterError) {
 			return Frame{}, rerr
 		}
 		f.opened = true
+	}
+	if f.pending {
+		for {
+			nb, err := readArrayByte(f.br)
+			if err != nil {
+				return Frame{}, arrayTruncated()
+			}
+			if nb == ' ' || nb == '\n' || nb == '\r' || nb == '\t' {
+				continue
+			}
+			if nb == ',' {
+				f.allowBareClose = false
+				f.pending = false
+				break
+			}
+			if nb == ']' {
+				f.done = true
+				f.pending = false
+				return Frame{Closed: true}, nil
+			}
+			return Frame{}, arrayInvalid()
+		}
 	}
 	for {
 		b, err := readArrayByte(f.br)
@@ -264,24 +292,8 @@ func (f *JSONArrayFrameReader) Next() (Frame, *RouterError) {
 		if rerr != nil {
 			return Frame{}, rerr
 		}
-		for {
-			nb, err := readArrayByte(f.br)
-			if err != nil {
-				return Frame{}, arrayTruncated()
-			}
-			if nb == ' ' || nb == '\n' || nb == '\r' || nb == '\t' {
-				continue
-			}
-			if nb == ',' {
-				f.allowBareClose = false
-				return Frame{Data: string(elem)}, nil
-			}
-			if nb == ']' {
-				f.done = true
-				return Frame{Data: string(elem), Closed: true}, nil
-			}
-			return Frame{}, arrayInvalid()
-		}
+		f.pending = true
+		return Frame{Data: string(elem)}, nil
 	}
 }
 
