@@ -131,6 +131,14 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 		if !ok || isNull(raw) {
 			return nil, nil
 		}
+		// json.Number unmarshaling accepts quoted strings; the contract
+		// requires a JSON number literal, so a leading quote is malformed
+		// in both modes.
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && trimmed[0] == '"' {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s' must be a number", key)}
+		}
 		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
 		if rerr != nil {
 			return nil, rerr
@@ -188,31 +196,17 @@ func DecodeResponsesRequest(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	}
 
 	// instructions: a system/developer message inserted into the context.
-	// A string is exact; an array of message items is concatenated in order.
-	// The bridge carries it as one leading system message.
+	// Per the Responses create reference, the request field is a string
+	// (or null for absent). Array forms appear only on echoed response
+	// objects, never on requests, so a non-string is a 400.
 	if rawInstr, ok := top["instructions"]; ok && !isNull(rawInstr) {
 		var single string
-		if err := json.Unmarshal(rawInstr, &single); err == nil {
-			if single != "" {
-				g.Messages = append(g.Messages, Message{Role: RoleSystem, Texts: []TextContent{{Text: single}}})
-			}
-		} else {
-			var items []json.RawMessage
-			if err := json.Unmarshal(rawInstr, &items); err != nil {
-				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'instructions' must be a string or an array of message items"}
-			}
-			var sb strings.Builder
-			for ii, item := range items {
-				t, rerr := decodeResponsesInstructionItem(ii, item, lose, lim)
-				if rerr != nil {
-					return nil, nil, rerr
-				}
-				sb.WriteString(t)
-			}
-			if sb.Len() > 0 {
-				g.Messages = append([]Message{{Role: RoleSystem, Texts: []TextContent{{Text: sb.String()}}}}, g.Messages...)
-			}
+		if err := json.Unmarshal(rawInstr, &single); err != nil {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'instructions' must be a string"}
+		}
+		if single != "" {
+			g.Messages = append(g.Messages, Message{Role: RoleSystem, Texts: []TextContent{{Text: single}}})
 		}
 	}
 
@@ -460,13 +454,6 @@ func validateResponsesLossField(key string, raw json.RawMessage, lose func(strin
 		}
 		return loss("no reviewed bridge mapping")
 	}
-	mustBool := func() *RouterError {
-		var b bool
-		if err := json.Unmarshal(raw, &b); err != nil {
-			return bad(fmt.Sprintf("'%s' must be bool", key))
-		}
-		return loss("no reviewed bridge mapping")
-	}
 	mustObj := func() (map[string]json.RawMessage, *RouterError) {
 		obj, ok := responsesNullableObject(raw)
 		if !ok {
@@ -476,7 +463,16 @@ func validateResponsesLossField(key string, raw json.RawMessage, lose func(strin
 	}
 	switch key {
 	case "store":
-		return mustBool()
+		var b bool
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return bad(fmt.Sprintf("'%s' must be bool", key))
+		}
+		if b {
+			return loss("stateless bridge cannot preserve stored state; same-protocol route required")
+		}
+		// store:false is an exact no-storage request: omitting downstream
+		// store preserves the Chat default (no storage) with no loss.
+		return nil
 	case "max_tool_calls":
 		if i, rerr := jsonInt(raw, ""); rerr != nil || i < 0 {
 			return bad("'max_tool_calls' must be a non-negative integer")
@@ -569,9 +565,32 @@ func validateResponsesLossField(key string, raw json.RawMessage, lose func(strin
 					(typ != "text" && typ != "json_object" && typ != "json_schema") {
 					return bad("'text.format.type' must be 'text', 'json_object' or 'json_schema'")
 				}
-				for fk := range fobj {
+				for fk, fv := range fobj {
 					switch fk {
-					case "type", "name", "description", "schema", "strict":
+					case "type":
+					case "name", "description":
+						var s string
+						if err := json.Unmarshal(fv, &s); err != nil || s == "" {
+							return bad(fmt.Sprintf("'text.format.%s' must be a non-empty string", fk))
+						}
+					case "schema":
+						var sv any
+						dec := json.NewDecoder(bytes.NewReader(fv))
+						dec.UseNumber()
+						if err := dec.Decode(&sv); err != nil {
+							return bad("'text.format.schema' must be a JSON object")
+						}
+						if _, isObj := sv.(map[string]any); !isObj {
+							return bad("'text.format.schema' must be a JSON object")
+						}
+					case "strict":
+						if isNull(fv) {
+							continue
+						}
+						var b bool
+						if err := json.Unmarshal(fv, &b); err != nil {
+							return bad("'text.format.strict' must be bool")
+						}
 					default:
 						return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "text.format."+fk))
 					}
@@ -710,74 +729,6 @@ func validateResponsesLossField(key string, raw json.RawMessage, lose func(strin
 		lose(key, "no reviewed bridge mapping")
 		return nil
 	}
-}
-
-// decodeResponsesInstructionItem validates one element of an array-form
-// `instructions` value and returns its text. Order across elements is
-// preserved by the caller's concatenation.
-func decodeResponsesInstructionItem(ii int, raw json.RawMessage, lose func(string, string, bool), lim Limits) (string, *RouterError) {
-	prefix := fmt.Sprintf("'instructions[%d]'", ii)
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, nil
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: prefix + " must be a string or a message item object"}
-	}
-	return responsesInstructionText(prefix, obj, lose, lim)
-}
-
-// responsesInstructionText extracts ordered text from an instruction message
-// item. Only text content has a Chat mapping; image parts are diagnosed,
-// file parts have no reviewed mapping and are refused.
-func responsesInstructionText(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (string, *RouterError) {
-	_ = lim
-	for k := range obj {
-		switch k {
-		case "role", "content", "type", "phase", "status":
-		default:
-			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
-		}
-	}
-	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
-		var t string
-		if err := json.Unmarshal(rawT, &t); err != nil || t != "message" {
-			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
-		}
-	}
-	if rawR, ok := obj["role"]; ok && !isNull(rawR) {
-		var role string
-		if err := json.Unmarshal(rawR, &role); err != nil {
-			return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: prefix + ".role' must be a string"}
-		}
-		switch role {
-		case "system", "developer", "user":
-		default:
-			return "", &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf(prefix+".role %q requires a same-protocol route", role)}
-		}
-	}
-	for _, k := range []string{"phase", "status"} {
-		if rawV, ok := obj[k]; ok && !isNull(rawV) {
-			var s string
-			if err := json.Unmarshal(rawV, &s); err != nil || s == "" {
-				return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: prefix + "." + k + "' must be a string"}
-			}
-			lose(prefix+"."+k, "no reviewed bridge mapping", false)
-		}
-	}
-	rawC, ok := obj["content"]
-	if !ok || isNull(rawC) {
-		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: prefix + ".content' is required"}
-	}
-	return responsesOrderedText(prefix, rawC, lose)
 }
 
 // responsesOrderedText extracts ordered text from a string or an array of
@@ -1227,17 +1178,26 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 		}
 		schema = append(json.RawMessage(nil), compact.Bytes()...)
 	}
-	if rawS, ok := item["strict"]; ok && !isNull(rawS) {
+	// Strict retention: Responses omits strict attempts strict normalization
+	// (falling back to nonstrict when the schema cannot be made compatible),
+	// while Chat omits strict stays nonstrict by default. Omitted/null must
+	// therefore be diagnosed as a loss, never silently equated. Explicit
+	// true/false are retained exactly in the IR and encoded as
+	// function.strict on the Chat wire with no loss.
+	// Sources: function-calling strict mode; migrate-to-responses §5.
+	var strictPtr *bool
+	if rawS, ok := item["strict"]; !ok || isNull(rawS) {
+		lose(prefix+".strict", "implicit strict default differs across protocols; no reviewed normalization", false)
+	} else {
 		var b bool
 		if err := json.Unmarshal(rawS, &b); err != nil {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.strict' must be bool", prefix)}
 		}
-		if b {
-			lose(prefix+".strict", "strict schema adherence is not carried over the bridge", false)
-		}
+		v := b
+		strictPtr = &v
 	}
-	return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
+	return &ToolDef{Name: name, Description: desc, Schema: schema, Strict: strictPtr}, nil
 }
 
 // decodeResponsesToolChoice validates the tool_choice control. The string

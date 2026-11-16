@@ -42,7 +42,7 @@ func TestResponsesDecodeArrayInputWithHistory(t *testing.T) {
 		{"type":"function_call","id":"fc_1","call_id":"call_1","name":"calc","arguments":"{\"x\":2}"},
 		{"type":"function_call_output","call_id":"call_1","output":"4"},
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"Thanks"}]}
-		],"tools":[{"type":"function","name":"calc","parameters":{"type":"object"}}]}`)
+		],"tools":[{"type":"function","name":"calc","strict":false,"parameters":{"type":"object"}}]}`)
 	if len(losses) != 0 {
 		t.Fatalf("unexpected losses: %v", losses)
 	}
@@ -84,7 +84,7 @@ func TestResponsesDecodeArrayInputWithHistory(t *testing.T) {
 
 func TestResponsesDecodeForcedChoiceWire(t *testing.T) {
 	g, _ := mustDecodeResponses(t, `{"model":"m","input":"Hi",
-		"tools":[{"type":"function","name":"get_weather","description":"d",
+		"tools":[{"type":"function","name":"get_weather","description":"d","strict":false,
 		"parameters":{"type":"object","properties":{"city":{"type":"string"}}}}],
 		"tool_choice":{"type":"function","name":"get_weather"},
 		"parallel_tool_calls":false}`)
@@ -124,7 +124,7 @@ func TestResponsesDecodeEmptyArgsPreserved(t *testing.T) {
 	g, _ := mustDecodeResponses(t, `{"model":"m","input":[
 		{"type":"function_call","call_id":"call_1","name":"ping"},
 		{"type":"function_call_output","call_id":"call_1","output":"ok"}
-		],"tools":[{"type":"function","name":"ping"}]}`)
+		],"tools":[{"type":"function","name":"ping","strict":false}]}`)
 	if string(g.Messages[0].ToolCalls[0].Arguments) != "{}" {
 		t.Fatalf("empty args vanished: %s", g.Messages[0].ToolCalls[0].Arguments)
 	}
@@ -139,7 +139,7 @@ func TestResponsesDecodeEmptyArgsPreserved(t *testing.T) {
 
 func TestResponsesDecodeLosses(t *testing.T) {
 	g, losses := mustDecodeResponses(t, `{"model":"m","input":"Hi",
-		"store":false,"truncation":"auto","max_tool_calls":2,
+		"store":true,"truncation":"auto","max_tool_calls":2,
 		"input":"Hi","stream_options":{"include_obfuscation":true}}`)
 	_ = g
 	fields := map[string]bool{}
@@ -272,7 +272,7 @@ func TestResponsesDecodeHistoryIdentityMismatch(t *testing.T) {
 
 func TestResponsesDecodeAllowedToolsLossy(t *testing.T) {
 	raw := `{"model":"m","input":"Hi",
-		"tools":[{"type":"function","name":"a"}],
+		"tools":[{"type":"function","name":"a","strict":false}],
 		"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a"}]}}`
 	_, losses, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
 	if rerr != nil {
@@ -303,15 +303,23 @@ func TestResponsesDecodeAllowedToolsLossy(t *testing.T) {
 }
 
 func TestResponsesDecodeInstructionsOrder(t *testing.T) {
+	// Per the Responses create reference, request `instructions` is a
+	// string (or null). Array forms appear only on echoed response
+	// objects and must be rejected on ingress.
 	g, _ := mustDecodeResponses(t, `{"model":"m",
-		"instructions":[{"type":"message","role":"system","content":"First. "},
-		{"type":"message","role":"developer","content":"Second."}],
+		"instructions":"Be helpful.",
 		"input":"Hi"}`)
 	if len(g.Messages) != 2 || g.Messages[0].Role != RoleSystem {
 		t.Fatalf("instructions should lead as system: %+v", g.Messages)
 	}
-	if g.Messages[0].Texts[0].Text != "First. Second." {
-		t.Fatalf("instruction order broken: %q", g.Messages[0].Texts[0].Text)
+	if g.Messages[0].Texts[0].Text != "Be helpful." {
+		t.Fatalf("instruction text broken: %q", g.Messages[0].Texts[0].Text)
+	}
+	_, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m",
+		"instructions":[{"type":"message","role":"system","content":"Hi"}],
+		"input":"Hi"}`), DefaultLimits())
+	if rerr == nil {
+		t.Fatal("array instructions should be rejected on request ingress")
 	}
 }
 
@@ -320,7 +328,7 @@ func TestResponsesDecodeOutputConcatApproximated(t *testing.T) {
 		{"type":"function_call","call_id":"c1","name":"a","arguments":"{}"},
 		{"type":"function_call_output","call_id":"c1","output":[
 			{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}],
-		"tools":[{"type":"function","name":"a"}]}`), DefaultLimits())
+		"tools":[{"type":"function","name":"a","strict":false}]}`), DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("array output should concatenate: %v", rerr)
 	}
@@ -332,5 +340,134 @@ func TestResponsesDecodeOutputConcatApproximated(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing approximated loss: %v", losses)
+	}
+}
+
+func TestResponsesDecodeStrictImplicitIsLoss(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","tools":[{"type":"function","name":"a"}]}`,
+		`{"model":"m","input":"Hi","tools":[{"type":"function","name":"a","strict":null}]}`,
+	} {
+		_, losses, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("decode failed for %s: %v", raw, rerr)
+		}
+		found := false
+		for _, l := range losses {
+			if l.Field == "tools[0].strict" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("implicit strict default must be diagnosed as loss for %s, got %v", raw, losses)
+		}
+		if _, rerr := EnforcePolicy(losses, false); rerr == nil {
+			t.Fatalf("strict policy must refuse implicit strict for %s", raw)
+		}
+	}
+}
+
+func TestResponsesDecodeStrictExplicitRetained(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{`{"model":"m","input":"Hi","tools":[{"type":"function","name":"a","strict":false}]}`, false},
+		{`{"model":"m","input":"Hi","tools":[{"type":"function","name":"a","strict":true}]}`, true},
+	} {
+		g, losses, rerr := DecodeResponsesRequest([]byte(tc.raw), DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("decode failed: %v", rerr)
+		}
+		for _, l := range losses {
+			if l.Field == "tools[0].strict" {
+				t.Fatalf("explicit strict must not be a loss for %s, got %v", tc.raw, losses)
+			}
+		}
+		if g.Tools[0].Strict == nil || *g.Tools[0].Strict != tc.want {
+			t.Fatalf("explicit strict not retained for %s: %+v", tc.raw, g.Tools[0])
+		}
+		out, rerr := EncodeChatRequest(g, "upstream")
+		if rerr != nil {
+			t.Fatalf("encode failed: %v", rerr)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(out, &body); err != nil {
+			t.Fatal(err)
+		}
+		fn := body["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)
+		if fn["strict"] != tc.want {
+			t.Fatalf("Chat wire must carry explicit strict %v, got %v", tc.want, fn)
+		}
+	}
+	_, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","tools":[{"type":"function","name":"a","strict":"yes"}]}`), DefaultLimits())
+	if rerr == nil || rerr.Status != 400 {
+		t.Fatalf("malformed strict must be 400, got %v", rerr)
+	}
+}
+
+func TestResponsesDecodeStoreExact(t *testing.T) {
+	g, losses, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","store":false}`), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("store:false should decode: %v", rerr)
+	}
+	for _, l := range losses {
+		if l.Field == "store" {
+			t.Fatalf("store:false must not be a loss, got %v", losses)
+		}
+	}
+	_ = g
+	if _, rerr := EnforcePolicy(losses, false); rerr != nil {
+		t.Fatalf("strict policy must accept store:false: %v", rerr)
+	}
+	_, losses, rerr = DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","store":true}`), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("store:true should decode to a loss: %v", rerr)
+	}
+	found := false
+	for _, l := range losses {
+		if l.Field == "store" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("store:true must be diagnosed as loss, got %v", losses)
+	}
+	_, _, rerr = DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","store":"yes"}`), DefaultLimits())
+	if rerr == nil || rerr.Status != 400 {
+		t.Fatalf("malformed store must be 400, got %v", rerr)
+	}
+}
+
+func TestResponsesDecodeNumericStringRejected(t *testing.T) {
+	cases := []string{
+		`{"model":"m","input":"Hi","temperature":"0.5"}`,
+		`{"model":"m","input":"Hi","top_p":"0.9"}`,
+		`{"model":"m","input":"Hi","max_output_tokens":"64"}`,
+		`{"model":"m","input":"Hi","top_logprobs":"5"}`,
+		`{"model":"m","input":"Hi","max_tool_calls":"2"}`,
+	}
+	for _, raw := range cases {
+		_, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil || rerr.Status != 400 {
+			t.Fatalf("numeric string must be 400 for %s, got %v", raw, rerr)
+		}
+	}
+}
+
+func TestResponsesDecodeUnknownNestedRejected(t *testing.T) {
+	cases := []string{
+		`{"model":"m","input":"Hi","text":{"format":{"type":"text","bogus":1}}}`,
+		`{"model":"m","input":"Hi","text":{"format":{"type":"text","strict":"yes"}}}`,
+		`{"model":"m","input":"Hi","text":{"format":{"type":"text","name":123}}}`,
+		`{"model":"m","input":"Hi","prompt_cache_options":{"mode":"implicit","bogus":true}}`,
+		`{"model":"m","input":"Hi","context_management":[{"type":"compaction","bogus":1}]}`,
+		`{"model":"m","input":"Hi","moderation":{"model":"m","bogus":{}}}`,
+	}
+	for _, raw := range cases {
+		_, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil || rerr.Status != 400 {
+			t.Fatalf("unknown/malformed nested member must be 400 for %s, got %v", raw, rerr)
+		}
 	}
 }

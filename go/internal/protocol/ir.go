@@ -77,6 +77,10 @@ type ToolDef struct {
 	Name        string
 	Description string
 	Schema      json.RawMessage // JSON Schema object, preserved as bounded raw JSON
+	// Strict carries the explicit Responses `strict` flag when present.
+	// Nil means omitted/null on the wire (implicit default, diagnosed as loss).
+	// Non-nil retains an explicit true/false exactly for Chat encoding.
+	Strict *bool
 }
 
 // ToolChoice selects how the model must use tools.

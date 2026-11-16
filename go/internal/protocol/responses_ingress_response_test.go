@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -197,5 +198,54 @@ func TestChatJSONToResponsesRejects(t *testing.T) {
 		if rerr == nil || rerr.Status != 502 {
 			t.Fatalf("%s should fail closed with 502, got %v", name, rerr)
 		}
+	}
+}
+
+func TestChatUsageCounterRelationships(t *testing.T) {
+	// cache_write_tokens > prompt must fail.
+	raw := `{"id":"c","object":"chat.completion","created":1,"model":"u",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,
+		"prompt_tokens_details":{"cache_write_tokens":5}}}`
+	if _, rerr := TranslateChatJSONToResponses([]byte(raw), "m", DefaultLimits()); rerr == nil {
+		t.Fatal("cache_write_tokens over prompt must fail")
+	}
+	// reasoning_tokens > completion must fail.
+	raw = `{"id":"c","object":"chat.completion","created":1,"model":"u",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,
+		"completion_tokens_details":{"reasoning_tokens":4}}}`
+	if _, rerr := TranslateChatJSONToResponses([]byte(raw), "m", DefaultLimits()); rerr == nil {
+		t.Fatal("reasoning_tokens over completion must fail")
+	}
+	// Exact boundary values pass.
+	raw = `{"id":"c","object":"chat.completion","created":1,"model":"u",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,
+		"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":4},
+		"completion_tokens_details":{"reasoning_tokens":3}}}`
+	body := decodeResponsesJSON(t, raw)
+	usage := body["usage"].(map[string]any)
+	if usage["input_tokens_details"].(map[string]any)["cache_write_tokens"] != float64(4) {
+		t.Fatalf("boundary counters lost: %v", usage)
+	}
+}
+
+func TestChatUsageNoReadPastDone(t *testing.T) {
+	// A stream that ends with duplicate usage after DONE must fail, and a
+	// valid DONE must not be read past: Translate returns promptly with done.
+	var in bytes.Buffer
+	in.WriteString("data: " + respChatChunk(`{"content":"Hi"}`, "") + "\n\n")
+	in.WriteString("data: " + respChatChunk(`{}`, "stop") + "\n\n")
+	in.WriteString("data: " + respChatUsageChunk() + "\n\n")
+	in.WriteString("data: [DONE]\n\n")
+	in.WriteString("data: " + respChatUsageChunk() + "\n\n")
+	var out bytes.Buffer
+	tr := &ChatToResponsesSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	// Extra bytes after the terminal marker belong to the next generation
+	// and are left unread: the first generation succeeds.
+	rerr := tr.Translate(&in, &out, nil)
+	if rerr != nil {
+		t.Fatalf("valid DONE should succeed without reading past: %v", rerr)
 	}
 }

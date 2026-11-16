@@ -480,6 +480,16 @@ func parseChatUsageForResponses(raw json.RawMessage) (map[string]any, *RouterErr
 	if cached < 0 || cached > prompt {
 		return nil, bad
 	}
+	// Exact counter relationships from the Chat usage contract: cached and
+	// written prompt buckets are subsets of the prompt total, reasoning is
+	// a subset of the completion total. responseInt already rejects
+	// negative, fractional, quoted and overflowing literals.
+	if cacheWrite < 0 || cacheWrite > prompt {
+		return nil, bad
+	}
+	if reasoning < 0 || reasoning > completion {
+		return nil, bad
+	}
 	sum := prompt + completion
 	if sum < prompt || sum < completion {
 		return nil, bad
@@ -552,8 +562,9 @@ type ChatToResponsesSSETranslator struct {
 	incomplete   string
 	text         strings.Builder
 	textLen      int
-	textEmitted  bool
 	msgID        string
+	textIdx      int
+	nextIdx      int
 	slots        map[int]*ctrToolCall
 	slotTotal    int
 	totalArgs    int
@@ -588,6 +599,8 @@ func (t *ChatToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush
 	t.respID = newResponsesID("resp")
 	t.createdAt = responsesNowUnix()
 	t.msgID = newResponsesID("msg")
+	t.textIdx = -1
+	t.nextIdx = 0
 	t.slots = map[int]*ctrToolCall{}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var dataLines []string
@@ -667,6 +680,12 @@ func (t *ChatToResponsesSSETranslator) writeResponsesEvent(w io.Writer, flush fu
 	}
 	buf.Write(data)
 	buf.WriteString("\n\n")
+	// The terminal response repeats the full text plus JSON escaping, which
+	// can push a near-limit accumulation over the frame cap. Fail before
+	// emitting a success marker rather than truncating.
+	if buf.Len() > t.Limits.MaxFrameBytes {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream response exceeds the size bound"}
+	}
 	if _, err := w.Write(buf.Bytes()); err != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
 	}
@@ -919,17 +938,26 @@ func (t *ChatToResponsesSSETranslator) handleResponsesChoice(raw json.RawMessage
 }
 
 func (t *ChatToResponsesSSETranslator) emitResponsesText(s string, w io.Writer, flush func()) *RouterError {
-	if t.textLen+len(s) > t.Limits.MaxStreamArgsChars {
+	// Aggregate state (retained text plus all tool args) stays bounded:
+	// the terminal response repeats the full text, so unbounded retention
+	// would be unbounded buffering.
+	if t.textLen+len(s) > t.Limits.MaxStreamArgsChars ||
+		t.textLen+t.totalArgs+len(s) > t.Limits.MaxStreamArgsChars {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream response text exceeds the size bound"}
 	}
-	if !t.textEmitted {
+	if t.textIdx < 0 {
+		if t.nextIdx >= t.Limits.MaxStreamBlocks {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream exceeds the content block bound"}
+		}
 		if rerr := t.ensureResponsesStarted(w, flush); rerr != nil {
 			return rerr
 		}
-		t.textEmitted = true
+		t.textIdx = t.nextIdx
+		t.nextIdx++
 		if rerr := t.writeResponsesEvent(w, flush, "response.output_item.added", map[string]any{
-			"output_index": 0,
+			"output_index": t.textIdx,
 			"item": map[string]any{
 				"type": "message", "id": t.msgID,
 				"status": "in_progress", "role": "assistant", "content": []any{},
@@ -938,7 +966,7 @@ func (t *ChatToResponsesSSETranslator) emitResponsesText(s string, w io.Writer, 
 			return rerr
 		}
 		if rerr := t.writeResponsesEvent(w, flush, "response.content_part.added", map[string]any{
-			"item_id": t.msgID, "output_index": 0, "content_index": 0,
+			"item_id": t.msgID, "output_index": t.textIdx, "content_index": 0,
 			"part": map[string]any{
 				"type": "output_text", "text": "",
 				"annotations": []any{}, "logprobs": []any{},
@@ -950,7 +978,7 @@ func (t *ChatToResponsesSSETranslator) emitResponsesText(s string, w io.Writer, 
 	t.text.WriteString(s)
 	t.textLen += len(s)
 	return t.writeResponsesEvent(w, flush, "response.output_text.delta", map[string]any{
-		"item_id": t.msgID, "output_index": 0, "content_index": 0,
+		"item_id": t.msgID, "output_index": t.textIdx, "content_index": 0,
 		"delta": s, "logprobs": []any{},
 	})
 }
@@ -1056,7 +1084,8 @@ func (t *ChatToResponsesSSETranslator) emitResponsesToolFragment(raw json.RawMes
 	}
 	if fragArgs != "" {
 		if slot.argsLen+len(fragArgs) > t.Limits.MaxArgsChars ||
-			t.totalArgs+len(fragArgs) > t.Limits.MaxStreamArgsChars {
+			t.totalArgs+len(fragArgs) > t.Limits.MaxStreamArgsChars ||
+			t.textLen+t.totalArgs+len(fragArgs) > t.Limits.MaxStreamArgsChars {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 		}
 		slot.args.WriteString(fragArgs)
@@ -1064,11 +1093,7 @@ func (t *ChatToResponsesSSETranslator) emitResponsesToolFragment(raw json.RawMes
 		t.totalArgs += len(fragArgs)
 	}
 	if slot.callID != "" && slot.name != "" && !slot.emitted {
-		blocks := t.slotTotal
-		if t.textEmitted {
-			blocks++
-		}
-		if blocks > t.Limits.MaxStreamBlocks {
+		if t.nextIdx >= t.Limits.MaxStreamBlocks {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream exceeds the content block bound"}
 		}
@@ -1087,7 +1112,8 @@ func (t *ChatToResponsesSSETranslator) emitResponsesToolFragment(raw json.RawMes
 		if rerr := t.ensureResponsesStarted(w, flush); rerr != nil {
 			return rerr
 		}
-		slot.outIdx = t.nextOutputIndex()
+		slot.outIdx = t.nextIdx
+		t.nextIdx++
 		slot.emitted = true
 		if rerr := t.writeResponsesEvent(w, flush, "response.output_item.added", map[string]any{
 			"output_index": slot.outIdx,
@@ -1112,22 +1138,7 @@ func (t *ChatToResponsesSSETranslator) emitResponsesToolFragment(raw json.RawMes
 	return nil
 }
 
-// nextOutputIndex assigns the next Responses output index. The message item
-// always takes index 0 when text is present; tool items follow in emission
-// order.
-func (t *ChatToResponsesSSETranslator) nextOutputIndex() int {
-	n := 0
-	if t.textEmitted {
-		n++
-	}
-	for _, s := range t.slots {
-		if s.emitted {
-			n++
-		}
-	}
-	return n
-}
-
+// handleResponsesFinish validates and closes every open block
 func (t *ChatToResponsesSSETranslator) handleResponsesFinish(finish string, w io.Writer, flush func()) *RouterError {
 	if t.sawFinish {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -1200,8 +1211,8 @@ func (t *ChatToResponsesSSETranslator) handleResponsesDone(w io.Writer, flush fu
 	}
 	output := []any{}
 	var order []int
-	if t.textEmitted {
-		order = append(order, 0)
+	if t.textIdx >= 0 {
+		order = append(order, t.textIdx)
 	}
 	for _, slot := range t.slots {
 		if slot.emitted {
@@ -1213,23 +1224,35 @@ func (t *ChatToResponsesSSETranslator) handleResponsesDone(w io.Writer, flush fu
 			order[j], order[j-1] = order[j-1], order[j]
 		}
 	}
+	// Output indices must be unique across text and tools; a collision
+	// means an allocator bug and must never silently drop a tool.
+	seenIdx := map[int]bool{}
+	for _, idx := range order {
+		if seenIdx[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
+		seenIdx[idx] = true
+	}
 	byIdx := map[int]*ctrToolCall{}
 	for _, slot := range t.slots {
 		if slot.emitted {
+			if _, dup := byIdx[slot.outIdx]; dup {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
 			byIdx[slot.outIdx] = slot
 		}
 	}
 	fullText := t.text.String()
 	for _, idx := range order {
-		if idx == 0 && t.textEmitted {
+		if t.textIdx >= 0 && idx == t.textIdx {
 			if rerr := t.writeResponsesEvent(w, flush, "response.output_text.done", map[string]any{
-				"item_id": t.msgID, "output_index": 0, "content_index": 0,
+				"item_id": t.msgID, "output_index": t.textIdx, "content_index": 0,
 				"text": fullText, "logprobs": []any{},
 			}); rerr != nil {
 				return rerr
 			}
 			if rerr := t.writeResponsesEvent(w, flush, "response.content_part.done", map[string]any{
-				"item_id": t.msgID, "output_index": 0, "content_index": 0,
+				"item_id": t.msgID, "output_index": t.textIdx, "content_index": 0,
 				"part": map[string]any{
 					"type": "output_text", "text": fullText,
 					"annotations": []any{}, "logprobs": []any{},
@@ -1238,7 +1261,7 @@ func (t *ChatToResponsesSSETranslator) handleResponsesDone(w io.Writer, flush fu
 				return rerr
 			}
 			if rerr := t.writeResponsesEvent(w, flush, "response.output_item.done", map[string]any{
-				"output_index": 0,
+				"output_index": t.textIdx,
 				"item": map[string]any{
 					"type": "message", "id": t.msgID,
 					"status": itemStatus, "role": "assistant",

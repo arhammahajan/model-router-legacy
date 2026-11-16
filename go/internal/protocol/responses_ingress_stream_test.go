@@ -317,3 +317,196 @@ func TestResponsesStreamLengthIncomplete(t *testing.T) {
 		t.Fatalf("bad incomplete reason: %v", resp)
 	}
 }
+
+func TestResponsesStreamToolFirstThenText(t *testing.T) {
+	events, rerr := runResponsesStream(t, []string{
+		respChatChunk(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":""}}]}`, ""),
+		respChatChunk(`{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}]}`, ""),
+		respChatChunk(`{"content":"done"}`, ""),
+		respChatChunk(`{}`, "tool_calls"),
+		respChatUsageChunk(),
+		"[DONE]",
+	})
+	if rerr != nil {
+		t.Fatalf("tool-first then text failed: %v", rerr)
+	}
+	// Collect output_index per added item and verify uniqueness.
+	added := map[string]float64{}
+	itemIDs := map[string]bool{}
+	for _, ev := range events {
+		if ev["type"] == "response.output_item.added" {
+			item := ev["item"].(map[string]any)
+			idx := ev["output_index"].(float64)
+			id := item["id"].(string)
+			if _, dup := added[id]; dup {
+				t.Fatalf("duplicate added id %s", id)
+			}
+			added[id] = idx
+			itemIDs[id] = true
+		}
+	}
+	if len(added) != 2 {
+		t.Fatalf("expected 2 added items (tool+text), got %v", added)
+	}
+	// Indices must be unique.
+	seen := map[float64]bool{}
+	for _, idx := range added {
+		if seen[idx] {
+			t.Fatalf("duplicate output_index %v", idx)
+		}
+		seen[idx] = true
+	}
+	// Terminal output must carry both items with stable identities.
+	completed := events[len(events)-1]["response"].(map[string]any)
+	output := completed["output"].([]any)
+	if len(output) != 2 {
+		t.Fatalf("terminal must carry tool+text, got %v", output)
+	}
+	// Deltas must have arrived before completion (no withholding).
+	foundDelta := false
+	for _, ev := range events {
+		if ev["type"] == "response.output_text.delta" || ev["type"] == "response.function_call_arguments.delta" {
+			foundDelta = true
+			break
+		}
+	}
+	if !foundDelta {
+		t.Fatal("first delta must arrive before upstream completion")
+	}
+	// Call identity must survive.
+	foundCall := false
+	for _, item := range output {
+		m := item.(map[string]any)
+		if m["type"] == "function_call" && m["call_id"] == "call_1" {
+			foundCall = true
+		}
+	}
+	if !foundCall {
+		t.Fatalf("tool call identity lost in terminal: %v", output)
+	}
+}
+
+func TestResponsesStreamTextToolText(t *testing.T) {
+	events, rerr := runResponsesStream(t, []string{
+		respChatChunk(`{"content":"hello "}`, ""),
+		respChatChunk(`{"tool_calls":[{"index":0,"id":"call_9","type":"function","function":{"name":"ping","arguments":""}}]}`, ""),
+		respChatChunk(`{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}`, ""),
+		respChatChunk(`{"content":"world"}`, ""),
+		respChatChunk(`{}`, "tool_calls"),
+		respChatUsageChunk(),
+		"[DONE]",
+	})
+	if rerr != nil {
+		t.Fatalf("text->tool->text failed: %v", rerr)
+	}
+	completed := events[len(events)-1]["response"].(map[string]any)
+	output := completed["output"].([]any)
+	if len(output) != 2 {
+		t.Fatalf("expected text+tool terminal, got %v", output)
+	}
+	// Text must reconstruct in order despite interleaving.
+	var text string
+	for _, item := range output {
+		m := item.(map[string]any)
+		if m["type"] == "message" {
+			content := m["content"].([]any)
+			text = content[0].(map[string]any)["text"].(string)
+		}
+	}
+	if text != "hello world" {
+		t.Fatalf("interleaved text misordered: %q", text)
+	}
+}
+
+func TestResponsesStreamParallelToolsEmptyArgs(t *testing.T) {
+	events, rerr := runResponsesStream(t, []string{
+		respChatChunk(`{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"a","arguments":""}}]}`, ""),
+		respChatChunk(`{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"b","arguments":""}}]}`, ""),
+		respChatChunk(`{}`, "tool_calls"),
+		respChatUsageChunk(),
+		"[DONE]",
+	})
+	if rerr != nil {
+		t.Fatalf("parallel empty args failed: %v", rerr)
+	}
+	completed := events[len(events)-1]["response"].(map[string]any)
+	output := completed["output"].([]any)
+	if len(output) != 2 {
+		t.Fatalf("expected 2 parallel calls, got %v", output)
+	}
+	seenCall := map[string]string{}
+	for _, item := range output {
+		m := item.(map[string]any)
+		if m["arguments"] != "{}" {
+			t.Fatalf("empty args must render as {}: %v", m)
+		}
+		seenCall[m["call_id"].(string)] = m["id"].(string)
+	}
+	if len(seenCall) != 2 || seenCall["call_a"] == "" || seenCall["call_b"] == "" {
+		t.Fatalf("call identities inconsistent: %v", seenCall)
+	}
+	// Item IDs stable across added/done/terminal.
+	addedIDs := map[string]float64{}
+	for _, ev := range events {
+		if ev["type"] == "response.output_item.added" {
+			item := ev["item"].(map[string]any)
+			if item["type"] == "function_call" {
+				addedIDs[item["id"].(string)] = ev["output_index"].(float64)
+			}
+		}
+		if ev["type"] == "response.output_item.done" {
+			item := ev["item"].(map[string]any)
+			if item["type"] == "function_call" {
+				idx := ev["output_index"].(float64)
+				if addedIDs[item["id"].(string)] != idx {
+					t.Fatalf("unstable index for %v", item)
+				}
+			}
+		}
+	}
+}
+
+func TestResponsesStreamAggregateBound(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 16
+	var in bytes.Buffer
+	in.WriteString("data: " + respChatChunk(`{"content":"0123456789ABCDEF"}`, "") + "\n\n")
+	in.WriteString("data: " + respChatChunk(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"a","arguments":"{}"}}]}`, "") + "\n\n")
+	var out bytes.Buffer
+	tr := &ChatToResponsesSSETranslator{PublicModel: "m", Limits: lim}
+	// Text fills the aggregate budget; any tool args on top must fail.
+	// First chunk alone fills 16; second text byte exceeds.
+	in.WriteString("data: " + respChatChunk(`{"content":"X"}`, "") + "\n\n")
+	rerr := tr.Translate(&in, &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("aggregate text bound must fail closed, got %v", rerr)
+	}
+}
+
+func TestResponsesStreamFinalFrameBound(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 200
+	lim.MaxFrameBytes = 120
+	// Text small enough for the aggregate bound but JSON escaping plus
+	// envelope exceeds the frame cap on the terminal completed event.
+	text := strings.Repeat("x", 100)
+	var in bytes.Buffer
+	in.WriteString("data: " + respChatChunk(`{"content":`+jsonQuote(text)+`}`, "") + "\n\n")
+	in.WriteString("data: " + respChatChunk(`{}`, "stop") + "\n\n")
+	in.WriteString("data: " + `{"id":"c","object":"chat.completion.chunk","created":1,"model":"u","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}` + "\n\n")
+	in.WriteString("data: [DONE]\n\n")
+	var out bytes.Buffer
+	tr := &ChatToResponsesSSETranslator{PublicModel: "m", Limits: lim}
+	rerr := tr.Translate(&in, &out, nil)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("final frame over cap must fail without completed, got %v", rerr)
+	}
+	if strings.Contains(out.String(), "response.completed") {
+		t.Fatalf("must not emit response.completed when final frame exceeds cap")
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

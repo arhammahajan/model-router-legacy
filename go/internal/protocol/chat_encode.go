@@ -52,6 +52,9 @@ func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterEr
 			if t.Description != "" {
 				entry["description"] = t.Description
 			}
+			if t.Strict != nil {
+				entry["strict"] = *t.Strict
+			}
 			tools = append(tools, map[string]any{"type": "function", "function": entry})
 		}
 		body["tools"] = tools
