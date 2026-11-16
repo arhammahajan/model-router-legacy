@@ -73,6 +73,19 @@ type ResponseLifecycle struct {
 	completed bool
 	respID    ResponseID
 	model     string
+	// idOrigin/modelOrigin mirror the start provenance. Empty start
+	// origins read as provider; router origins are permitted only for
+	// the Gemini source. A late ProviderIdentityEvent flips idOrigin
+	// to provider; a late ResponseModelEvent sets modelOrigin to
+	// provider on first promotion.
+	idOrigin    IdentityOrigin
+	modelOrigin IdentityOrigin
+	// sawIdentity latches the at-most-once ProviderIdentityEvent.
+	sawIdentity bool
+	// mintedCalls tracks router-minted tool call IDs (BlockOpen with
+	// CallOrigin router). Provider-supplied IDs — even colliding with
+	// the compat prefix — never enter this set.
+	mintedCalls map[CallID]struct{}
 
 	blocks map[ItemID]*lifeBlock
 	order  []ItemID
@@ -98,7 +111,7 @@ type ResponseLifecycle struct {
 // NewResponseLifecycle creates the validator for one generation decoded
 // from source.
 func NewResponseLifecycle(lim Limits, source Dialect) *ResponseLifecycle {
-	return &ResponseLifecycle{lim: lim, source: source, blocks: map[ItemID]*lifeBlock{}, calls: map[CallID]bool{}, indices: map[int]bool{}}
+	return &ResponseLifecycle{lim: lim, source: source, blocks: map[ItemID]*lifeBlock{}, calls: map[CallID]bool{}, indices: map[int]bool{}, mintedCalls: map[CallID]struct{}{}}
 }
 
 // Completed reports whether a terminal (completion or failure) has been
@@ -125,6 +138,8 @@ func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
 		return l.observeStart(e)
 	case ResponseModelEvent:
 		return l.observeModel(e)
+	case ProviderIdentityEvent:
+		return l.observeProviderIdentity(e)
 	case BlockOpen:
 		return l.observeBlockOpen(e)
 	case TextFragment:
@@ -209,6 +224,18 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	}
 	l.sawStart = true
 	l.respID, l.model = e.ID, e.Model
+	// Origins default to provider for existing emitters that never
+	// mint. Router origins are permitted only for the Gemini source.
+	l.idOrigin, l.modelOrigin = e.IDOrigin, e.ModelOrigin
+	if l.idOrigin == "" {
+		l.idOrigin = IdentityProvider
+	}
+	if l.modelOrigin == "" {
+		l.modelOrigin = IdentityProvider
+	}
+	if (l.idOrigin == IdentityRouterMinted || l.modelOrigin == IdentityRouterMinted) && e.Source != DialectGemini {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}
+	}
 	return nil
 }
 
@@ -231,11 +258,49 @@ func (l *ResponseLifecycle) observeModel(e ResponseModelEvent) *RouterError {
 	}
 	if l.model == "" {
 		l.model = e.Model
+		l.modelOrigin = IdentityProvider
 		return nil
 	}
 	if l.model != e.Model {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"}
 	}
+	return nil
+}
+
+// observeProviderIdentity records the late provider responseId when a
+// Gemini source that started router-minted later observes it. Rules
+// mirror observeModel: started, at-most-once, pre-terminal only (the
+// Observe gate already rejects post-completion events), nonempty
+// opaque bounded ID with identity-budget accounting, immutable once
+// provider-known (differing values conflict value-free). A value equal
+// to the minted start ID flips origin provider without changing the
+// string and never enters the minted set. A second event always fails.
+func (l *ResponseLifecycle) observeProviderIdentity(e ProviderIdentityEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if l.sawIdentity {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}
+	}
+	if !opaqueBounded(string(e.ID), l.lim) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if l.finish != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
+	}
+	if l.idOrigin == IdentityProvider {
+		// Provider already known: any late identity contradicts.
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting response identities"}
+	}
+	if l.source != DialectGemini {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}
+	}
+	if rerr := l.addIdentBytes(len(string(e.ID))); rerr != nil {
+		return rerr
+	}
+	l.sawIdentity = true
+	l.respID = e.ID
+	l.idOrigin = IdentityProvider
 	return nil
 }
 
@@ -276,6 +341,13 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		if l.calls[e.Call] {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
 		}
+		callOrigin := e.CallOrigin
+		if callOrigin == "" {
+			callOrigin = IdentityProvider
+		}
+		if callOrigin == IdentityRouterMinted && l.source != DialectGemini {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}
+		}
 		if e.SourceIndex != nil {
 			if *e.SourceIndex < 0 {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
@@ -288,6 +360,13 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 		}
 		l.calls[e.Call] = true
+		callOrigin2 := e.CallOrigin
+		if callOrigin2 == "" {
+			callOrigin2 = IdentityProvider
+		}
+		if callOrigin2 == IdentityRouterMinted {
+			l.mintedCalls[e.Call] = struct{}{}
+		}
 		if e.SourceIndex != nil {
 			l.indices[*e.SourceIndex] = true
 		}
@@ -540,6 +619,15 @@ type LifecycleResult struct {
 	// still produce a success summary: the target gate decides
 	// (Gemini suppress-and-remap, Anthropic/Responses refuse).
 	MalformedTools int
+	// IDOrigin/ModelOrigin mirror the start provenance with late
+	// promotions applied. Empty reads as provider for sources that
+	// never mint; Gemini carries explicit router origins.
+	IDOrigin    IdentityOrigin
+	ModelOrigin IdentityOrigin
+	// RouterMintedCalls mirrors Response.RouterMintedCalls: tool call
+	// IDs the router minted (Gemini only). Never contains
+	// provider-supplied IDs.
+	RouterMintedCalls map[CallID]struct{}
 }
 
 // Result assembles the validated summary. It requires the full terminal
@@ -582,7 +670,7 @@ func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 			ArgsBytes: b.argsBytes, ArgsHash: ah,
 		})
 	}
-	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish, MalformedTools: malformed}, nil
+	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish, MalformedTools: malformed, IDOrigin: l.idOrigin, ModelOrigin: l.modelOrigin, RouterMintedCalls: l.mintedCalls}, nil
 }
 
 // --- Target-owned terminal reconstruction (opt-in only) --------------------

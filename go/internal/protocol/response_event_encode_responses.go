@@ -53,6 +53,15 @@ type ResponsesEventEncoder struct {
 	upstreamModel string
 	hasStart      bool
 	done          bool
+	// idOrigin/modelOrigin mirror the upstream start provenance with
+	// late promotions applied. Empty reads as provider. Router
+	// origins are valid only for the Gemini source.
+	idOrigin    IdentityOrigin
+	modelOrigin IdentityOrigin
+	// sawIdentity latches the at-most-once ProviderIdentityEvent.
+	sawIdentity bool
+	// minted tracks router-minted call IDs for the terminal summary.
+	minted map[CallID]struct{}
 
 	usage     *ResponseUsage
 	malformed int
@@ -76,6 +85,7 @@ func NewResponsesEventEncoder(publicModel string, lim Limits) *ResponsesEventEnc
 		lim:         lim,
 		blocks:      map[ItemID]*responsesBlock{},
 		buf:         NewTerminalBuffer(lim),
+		minted:      map[CallID]struct{}{},
 	}
 }
 
@@ -92,6 +102,8 @@ func (e *ResponsesEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEve
 		return e.encodeStart(v)
 	case ResponseModelEvent:
 		return e.encodeModel(v)
+	case ProviderIdentityEvent:
+		return e.encodeIdentity(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -162,6 +174,16 @@ func (e *ResponsesEventEncoder) encodeStart(v ResponseStart) *EncodeError {
 	e.source = v.Source
 	e.upstream = v.ID
 	e.upstreamModel = v.Model
+	e.idOrigin, e.modelOrigin = v.IDOrigin, v.ModelOrigin
+	if e.idOrigin == "" {
+		e.idOrigin = IdentityProvider
+	}
+	if e.modelOrigin == "" {
+		e.modelOrigin = IdentityProvider
+	}
+	if (e.idOrigin == IdentityRouterMinted || e.modelOrigin == IdentityRouterMinted) && v.Source != DialectGemini {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}, WriteFailed: false}
+	}
 	e.hasStart = true
 	e.respID = newResponsesID("resp")
 	e.createdAt = responsesNowUnix()
@@ -184,11 +206,37 @@ func (e *ResponsesEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
 	}
 	if e.upstreamModel == "" {
 		e.upstreamModel = v.Model
+		e.modelOrigin = IdentityProvider
 		return nil
 	}
 	if e.upstreamModel != v.Model {
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"}, WriteFailed: false}
 	}
+	return nil
+}
+
+func (e *ResponsesEventEncoder) encodeIdentity(v ProviderIdentityEvent) *EncodeError {
+	if !e.hasStart {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"}, WriteFailed: false}
+	}
+	if e.done {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"}, WriteFailed: false}
+	}
+	if e.sawIdentity {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}, WriteFailed: false}
+	}
+	if !validOpaqueID(string(v.ID)) || len(string(v.ID)) > e.lim.MaxArgsChars {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+	}
+	if e.source != DialectGemini {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}, WriteFailed: false}
+	}
+	if e.idOrigin == IdentityProvider {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting response identities"}, WriteFailed: false}
+	}
+	e.sawIdentity = true
+	e.upstream = v.ID
+	e.idOrigin = IdentityProvider
 	return nil
 }
 
@@ -209,6 +257,19 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 	case BlockTool:
 		if err := validateToolName(v.Name); err != nil {
 			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+		}
+		if v.Call == "" {
+			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}, WriteFailed: false}
+		}
+		callOrigin := v.CallOrigin
+		if callOrigin == "" {
+			callOrigin = IdentityProvider
+		}
+		if callOrigin == IdentityRouterMinted {
+			if e.source != DialectGemini {
+				return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}, WriteFailed: false}
+			}
+			e.minted[v.Call] = struct{}{}
 		}
 		tools := 0
 		for _, b := range e.blocks {
@@ -519,6 +580,9 @@ func (e *ResponsesEventEncoder) assembleResponse(finish Finish) (Response, *Rout
 		return Response{}, rerr
 	}
 	resp.MalformedTools = e.malformed
+	resp.IDOrigin = e.idOrigin
+	resp.ModelOrigin = e.modelOrigin
+	resp.RouterMintedCalls = e.minted
 	return resp, nil
 }
 

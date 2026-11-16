@@ -101,6 +101,15 @@ type ChatEventEncoder struct {
 	source   Dialect
 	respID   ResponseID
 	model    string
+	// idOrigin/modelOrigin mirror the upstream start provenance with
+	// late promotions applied. Empty reads as provider. Router
+	// origins are valid only for the Gemini source.
+	idOrigin    IdentityOrigin
+	modelOrigin IdentityOrigin
+	// sawIdentity latches the at-most-once ProviderIdentityEvent.
+	sawIdentity bool
+	// minted tracks router-minted call IDs for the terminal summary.
+	minted map[CallID]struct{}
 
 	nextChatIdx int
 	order       []ItemID
@@ -134,6 +143,7 @@ func NewChatEventEncoder(publicModel string, includeUsage bool, lim Limits) *Cha
 		id:           newChatID(true),
 		created:      time.Now().Unix(),
 		blocks:       map[ItemID]*chatEventBlock{},
+		minted:       map[CallID]struct{}{},
 	}
 }
 
@@ -171,6 +181,8 @@ func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *
 		return e.encodeStart(w, flush, v)
 	case ResponseModelEvent:
 		return e.encodeModel(v)
+	case ProviderIdentityEvent:
+		return e.encodeIdentity(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -210,6 +222,16 @@ func (e *ChatEventEncoder) encodeStart(w io.Writer, flush func(), v ResponseStar
 	e.source = v.Source
 	e.respID = v.ID
 	e.model = v.Model
+	e.idOrigin, e.modelOrigin = v.IDOrigin, v.ModelOrigin
+	if e.idOrigin == "" {
+		e.idOrigin = IdentityProvider
+	}
+	if e.modelOrigin == "" {
+		e.modelOrigin = IdentityProvider
+	}
+	if (e.idOrigin == IdentityRouterMinted || e.modelOrigin == IdentityRouterMinted) && v.Source != DialectGemini {
+		return chatEncodeSemantic("Upstream response source does not match the requested source")
+	}
 	e.hasStart = true
 	if v.InitialUsage != nil {
 		// Metadata-only representability gate for the start snapshot.
@@ -240,11 +262,42 @@ func (e *ChatEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
 	}
 	if e.model == "" {
 		e.model = v.Model
+		e.modelOrigin = IdentityProvider
 		return nil
 	}
 	if e.model != v.Model {
 		return chatEncodeSemantic("Upstream stream changed its response identity")
 	}
+	return nil
+}
+
+// encodeIdentity consumes the late provider responseId metadata-only:
+// it updates the upstream ID for the terminal policy summary and
+// writes zero downstream bytes, leaving minted wrapper IDs and the
+// public alias untouched. At-most-once, pre-terminal only, started
+// only; router origins are valid only for the Gemini source.
+func (e *ChatEventEncoder) encodeIdentity(v ProviderIdentityEvent) *EncodeError {
+	if !e.hasStart {
+		return chatEncodeSemantic("Upstream sent content before the response start")
+	}
+	if e.done {
+		return chatEncodeSemantic("Upstream sent events after completion")
+	}
+	if e.sawIdentity {
+		return chatEncodeSemantic("Upstream sent a duplicate response start")
+	}
+	if !validOpaqueID(string(v.ID)) || len(string(v.ID)) > e.lim.MaxArgsChars {
+		return chatEncodeSemantic("Upstream returned an invalid response")
+	}
+	if e.source != DialectGemini {
+		return chatEncodeSemantic("Upstream response source does not match the requested source")
+	}
+	if e.idOrigin == IdentityProvider {
+		return chatEncodeSemantic("Upstream returned conflicting response identities")
+	}
+	e.sawIdentity = true
+	e.respID = v.ID
+	e.idOrigin = IdentityProvider
 	return nil
 }
 
@@ -287,6 +340,16 @@ func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpe
 		// Chat->Gemini passes "has space", Gemini->Chat preserves);
 		// the 1..64 grammar is enforced only for Anthropic/Responses
 		// destinations, so no name-grammar refusal here.
+		callOrigin := v.CallOrigin
+		if callOrigin == "" {
+			callOrigin = IdentityProvider
+		}
+		if callOrigin == IdentityRouterMinted {
+			if e.source != DialectGemini {
+				return chatEncodeSemantic("Upstream response source does not match the requested source")
+			}
+			e.minted[v.Call] = struct{}{}
+		}
 		e.blocks[v.Item] = &chatEventBlock{kind: BlockTool, callID: v.Call, name: v.Name, chatIdx: e.nextChatIdx}
 		e.nextChatIdx++
 		e.order = append(e.order, v.Item)
@@ -406,13 +469,16 @@ func (e *ChatEventEncoder) encodeCompletion(w io.Writer, flush func(), v Complet
 		}
 	}
 	summary := Response{
-		ID:             e.respID,
-		Model:          e.model,
-		Source:         e.source,
-		Items:          items,
-		Usage:          *e.usage,
-		Finish:         finish,
-		MalformedTools: e.malformed,
+		ID:                e.respID,
+		Model:             e.model,
+		Source:            e.source,
+		Items:             items,
+		Usage:             *e.usage,
+		Finish:            finish,
+		MalformedTools:    e.malformed,
+		IDOrigin:          e.idOrigin,
+		ModelOrigin:       e.modelOrigin,
+		RouterMintedCalls: e.minted,
 	}
 	if rerr := CheckRepresentable(summary, DialectChat); rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}

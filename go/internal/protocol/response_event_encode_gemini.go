@@ -78,6 +78,18 @@ type GeminiEventEncoder struct {
 	hasID  bool
 	model  string
 	source Dialect
+	// startID/startOrigin preserve the start values for mid-stream
+	// responseId echo. Only the terminal sees the final values.
+	startID     string
+	startOrigin IdentityOrigin
+	// idOrigin/modelOrigin mirror the upstream start provenance with
+	// late promotions applied. Empty reads as provider.
+	idOrigin    IdentityOrigin
+	modelOrigin IdentityOrigin
+	// sawIdentity latches the at-most-once ProviderIdentityEvent.
+	sawIdentity bool
+	// minted tracks router-minted call IDs for the terminal summary.
+	minted map[CallID]struct{}
 
 	order  []ItemID
 	blocks map[ItemID]*geminiBlock
@@ -117,6 +129,7 @@ func NewGeminiEventEncoder(publicModel string, lim Limits, sse bool) *GeminiEven
 		sse:         sse,
 		blocks:      map[ItemID]*geminiBlock{},
 		buf:         NewTerminalBuffer(lim),
+		minted:      map[CallID]struct{}{},
 	}
 }
 
@@ -149,9 +162,22 @@ func (e *GeminiEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent)
 			return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"})
 		}
 		e.respID, e.hasID, e.model, e.source = string(v.ID), true, v.Model, v.Source
+		e.idOrigin, e.modelOrigin = v.IDOrigin, v.ModelOrigin
+		if e.idOrigin == "" {
+			e.idOrigin = IdentityProvider
+		}
+		if e.modelOrigin == "" {
+			e.modelOrigin = IdentityProvider
+		}
+		if (e.idOrigin == IdentityRouterMinted || e.modelOrigin == IdentityRouterMinted) && v.Source != DialectGemini {
+			return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"})
+		}
+		e.startID, e.startOrigin = string(v.ID), e.idOrigin
 		return nil
 	case ResponseModelEvent:
 		return e.encodeModel(v)
+	case ProviderIdentityEvent:
+		return e.encodeIdentity(v)
 	case BlockOpen:
 		return e.onBlockOpen(v)
 	case TextFragment:
@@ -202,11 +228,40 @@ func (e *GeminiEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
 	}
 	if e.model == "" {
 		e.model = v.Model
+		e.modelOrigin = IdentityProvider
 		return nil
 	}
 	if e.model != v.Model {
 		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its response identity"})
 	}
+	return nil
+}
+
+// encodeIdentity consumes the late provider responseId metadata-only.
+// Mid-stream echo keeps the start value; only the terminal sees the
+// final values. At-most-once, pre-terminal only.
+func (e *GeminiEventEncoder) encodeIdentity(v ProviderIdentityEvent) *EncodeError {
+	if !e.hasID {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content before the response start"})
+	}
+	if e.done {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent events after completion"})
+	}
+	if e.sawIdentity {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"})
+	}
+	if !validOpaqueID(string(v.ID)) || len(string(v.ID)) > e.lim.MaxArgsChars {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"})
+	}
+	if e.source != DialectGemini {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"})
+	}
+	if e.idOrigin == IdentityProvider {
+		return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting response identities"})
+	}
+	e.sawIdentity = true
+	e.respID = string(v.ID)
+	e.idOrigin = IdentityProvider
 	return nil
 }
 
@@ -238,6 +293,16 @@ func (e *GeminiEventEncoder) onBlockOpen(v BlockOpen) *EncodeError {
 	case BlockTool:
 		if v.Call == "" || v.Name == "" {
 			return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"})
+		}
+		callOrigin := v.CallOrigin
+		if callOrigin == "" {
+			callOrigin = IdentityProvider
+		}
+		if callOrigin == IdentityRouterMinted {
+			if e.source != DialectGemini {
+				return geminiEncodeSemantic(&RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"})
+			}
+			e.minted[v.Call] = struct{}{}
 		}
 		blk := &geminiBlock{kind: BlockTool, call: v.Call, name: v.Name}
 		if v.SourceIndex != nil {
@@ -405,7 +470,8 @@ func (e *GeminiEventEncoder) tryRelease(w io.Writer, flush func()) *EncodeError 
 
 // textPayload renders one non-terminal Gemini response object carrying
 // text parts, byte-identical in shape to the terminal minus
-// finishReason and usageMetadata.
+// finishReason and usageMetadata. Mid-stream echo keeps the start
+// responseId; router-origin starts omit it.
 func (e *GeminiEventEncoder) textPayload(text string) map[string]any {
 	candidate := map[string]any{
 		"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": text}}},
@@ -415,14 +481,15 @@ func (e *GeminiEventEncoder) textPayload(text string) map[string]any {
 		"candidates":   []any{candidate},
 		"modelVersion": e.publicModel,
 	}
-	if e.hasID {
-		out["responseId"] = e.respID
+	if e.hasID && e.startOrigin == IdentityProvider && e.startID != "" {
+		out["responseId"] = e.startID
 	}
 	return out
 }
 
 // toolPayload renders one non-terminal Gemini response object carrying a
-// single complete functionCall part.
+// single complete functionCall part. Mid-stream echo keeps the start
+// responseId; router-origin starts omit it.
 func (e *GeminiEventEncoder) toolPayload(call map[string]any) map[string]any {
 	candidate := map[string]any{
 		"content": map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": call}}},
@@ -432,8 +499,8 @@ func (e *GeminiEventEncoder) toolPayload(call map[string]any) map[string]any {
 		"candidates":   []any{candidate},
 		"modelVersion": e.publicModel,
 	}
-	if e.hasID {
-		out["responseId"] = e.respID
+	if e.hasID && e.startOrigin == IdentityProvider && e.startID != "" {
+		out["responseId"] = e.startID
 	}
 	return out
 }
@@ -504,6 +571,9 @@ func (e *GeminiEventEncoder) fullPolicyResponse() (Response, *RouterError) {
 		return Response{}, rerr
 	}
 	resp.MalformedTools = e.malformed
+	resp.IDOrigin = e.idOrigin
+	resp.ModelOrigin = e.modelOrigin
+	resp.RouterMintedCalls = e.minted
 	return resp, nil
 }
 
@@ -577,7 +647,9 @@ func (e *GeminiEventEncoder) terminalWireResponse(full Response) (map[string]any
 		}},
 		"modelVersion": e.publicModel,
 	}
-	if e.hasID {
+	// Terminal sees the final identity; router-origin IDs are never
+	// echoed as provider responseId (EncodeGeminiResponse guard).
+	if e.hasID && e.idOrigin == IdentityProvider && e.respID != "" {
 		out["responseId"] = e.respID
 	}
 	if usage != nil {

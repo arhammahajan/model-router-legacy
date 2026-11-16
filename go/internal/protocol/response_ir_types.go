@@ -365,6 +365,16 @@ type ResponseStart struct {
 	// InitialUsage carries start-time accounting when the source
 	// reports it. Nil means the source reported nothing at start.
 	InitialUsage *ResponseUsage
+	// IDOrigin names who minted ID. Empty reads as provider (every
+	// current emitter never mints, so this documents
+	// construction-site fact, never prefix inference). Gemini sets it
+	// explicitly on every start: provider iff observed on the wire,
+	// router iff minted (geminiCompatResponseID).
+	IDOrigin IdentityOrigin
+	// ModelOrigin names who supplied Model. Empty reads as provider.
+	// Gemini sets it explicitly: provider iff modelVersion observed,
+	// router iff absent (Model == "").
+	ModelOrigin IdentityOrigin
 }
 
 func (ResponseStart) responseEvent() {}
@@ -386,6 +396,21 @@ type ResponseModelEvent struct {
 }
 
 func (ResponseModelEvent) responseEvent() {}
+
+// ProviderIdentityEvent reports the late-arriving provider responseId
+// when a source that truthfully started with a router-minted ID
+// (Gemini absent responseId) later observes it on the wire. Implicit
+// origin provider (the decoder observed it); a value equal to the
+// minted start ID flips origin provider without changing the string,
+// so provider-supplied "gemini-compat-..." strings stay truthful and
+// are never added to the minted set. At-most-once, pre-terminal only,
+// requires started; differing later values conflict, never a second
+// event.
+type ProviderIdentityEvent struct {
+	ID ResponseID
+}
+
+func (ProviderIdentityEvent) responseEvent() {}
 
 // BlockOpen opens one ordered content block identified by its ItemID.
 // Blocks open in arrival order; there is deliberately no dense integer
@@ -417,6 +442,11 @@ type BlockOpen struct {
 	// (Anthropic content index, Responses output_index, Chat tool
 	// index for tools). Chat text never carries one.
 	SourceIndex *int
+	// CallOrigin names who minted Call. Empty reads as provider.
+	// Only the Gemini source decoder ever sets router (minted compat
+	// call id); provider-supplied ids — even colliding with the
+	// compat prefix — stay provider.
+	CallOrigin IdentityOrigin
 }
 
 func (BlockOpen) responseEvent() {}

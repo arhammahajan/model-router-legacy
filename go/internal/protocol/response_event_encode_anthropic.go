@@ -66,6 +66,15 @@ type AnthropicEventEncoder struct {
 	// so a late metadata report fails instead of rewriting history.
 	hasStart bool
 	done     bool
+	// idOrigin/modelOrigin mirror the upstream start provenance with
+	// late promotions applied. Empty reads as provider. Router
+	// origins are valid only for the Gemini source.
+	idOrigin    IdentityOrigin
+	modelOrigin IdentityOrigin
+	// sawIdentity latches the at-most-once ProviderIdentityEvent.
+	sawIdentity bool
+	// minted tracks router-minted call IDs for the terminal summary.
+	minted map[CallID]struct{}
 
 	nextIndex int
 	anthIdx   map[ItemID]int
@@ -89,6 +98,7 @@ func NewAnthropicEventEncoder(publicModel string, lim Limits) *AnthropicEventEnc
 		kinds:       map[ItemID]BlockKind{},
 		toolName:    map[ItemID]string{},
 		toolCall:    map[ItemID]CallID{},
+		minted:      map[CallID]struct{}{},
 	}
 }
 
@@ -137,10 +147,22 @@ func (e *AnthropicEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEve
 		e.respID = v.ID
 		e.model = v.Model
 		e.initial = v.InitialUsage
+		e.idOrigin, e.modelOrigin = v.IDOrigin, v.ModelOrigin
+		if e.idOrigin == "" {
+			e.idOrigin = IdentityProvider
+		}
+		if e.modelOrigin == "" {
+			e.modelOrigin = IdentityProvider
+		}
+		if (e.idOrigin == IdentityRouterMinted || e.modelOrigin == IdentityRouterMinted) && v.Source != DialectGemini {
+			return anthropicEncodeFail("Upstream response source does not match the requested source")
+		}
 		e.hasStart = true
 		return nil
 	case ResponseModelEvent:
 		return e.encodeModel(v)
+	case ProviderIdentityEvent:
+		return e.encodeIdentity(v)
 	case BlockOpen:
 		return e.encodeBlockOpen(w, flush, v)
 	case TextFragment:
@@ -268,6 +290,16 @@ func (e *AnthropicEventEncoder) encodeBlockOpen(w io.Writer, flush func(), open 
 		if err := validateToolName(open.Name); err != nil {
 			return anthropicEncodeFail("Upstream returned an invalid response")
 		}
+		callOrigin := open.CallOrigin
+		if callOrigin == "" {
+			callOrigin = IdentityProvider
+		}
+		if callOrigin == IdentityRouterMinted {
+			if e.source != DialectGemini {
+				return anthropicEncodeFail("Upstream response source does not match the requested source")
+			}
+			e.minted[open.Call] = struct{}{}
+		}
 	default:
 		return anthropicEncodeFail("Upstream response block has no representation")
 	}
@@ -348,11 +380,40 @@ func (e *AnthropicEventEncoder) encodeModel(v ResponseModelEvent) *EncodeError {
 	}
 	if e.model == "" {
 		e.model = v.Model
+		e.modelOrigin = IdentityProvider
 		return nil
 	}
 	if e.model != v.Model {
 		return anthropicEncodeFail("Upstream stream changed its response identity")
 	}
+	return nil
+}
+
+// encodeIdentity consumes the late provider responseId metadata-only.
+// It updates the upstream ID for the terminal policy summary and
+// writes zero downstream bytes. At-most-once, pre-terminal only.
+func (e *AnthropicEventEncoder) encodeIdentity(v ProviderIdentityEvent) *EncodeError {
+	if !e.hasStart {
+		return anthropicEncodeFail("Upstream sent content before the response start")
+	}
+	if e.done {
+		return anthropicEncodeFail("Upstream sent events after completion")
+	}
+	if e.sawIdentity {
+		return anthropicEncodeFail("Upstream sent a duplicate response start")
+	}
+	if !validOpaqueID(string(v.ID)) || len(string(v.ID)) > e.lim.MaxArgsChars {
+		return anthropicEncodeFail("Upstream returned an invalid response")
+	}
+	if e.source != DialectGemini {
+		return anthropicEncodeFail("Upstream response source does not match the requested source")
+	}
+	if e.idOrigin == IdentityProvider {
+		return anthropicEncodeFail("Upstream returned conflicting response identities")
+	}
+	e.sawIdentity = true
+	e.respID = v.ID
+	e.idOrigin = IdentityProvider
 	return nil
 }
 
@@ -391,13 +452,16 @@ func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), comp
 		}
 	}
 	summary := Response{
-		ID:             e.respID,
-		Model:          e.model,
-		Source:         e.source,
-		Items:          items,
-		Usage:          *e.usage,
-		Finish:         complete.Finish,
-		MalformedTools: e.malformed,
+		ID:                e.respID,
+		Model:             e.model,
+		Source:            e.source,
+		Items:             items,
+		Usage:             *e.usage,
+		Finish:            complete.Finish,
+		MalformedTools:    e.malformed,
+		IDOrigin:          e.idOrigin,
+		ModelOrigin:       e.modelOrigin,
+		RouterMintedCalls: e.minted,
 	}
 	if rerr := CheckRepresentable(summary, DialectAnthropic); rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
