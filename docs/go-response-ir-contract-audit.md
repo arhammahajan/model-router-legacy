@@ -38,6 +38,15 @@ validation from destination-owned reconstruction, preserve source framing,
 support source-owned terminal recognition, and test existing accounting mappings.
 The first runtime migration must remove replaced pair-owned semantics; a
 strict-object/ID-helper cleanup alone does not address the architectural gap.
+
+Revision `5a26496` improves retention and framing but remains unintegrated.
+Review found a new global 64-character identity cap and a cache-creation
+representability rule contradicting existing Anthropic→Gemini accounting.
+The first runtime worktree will correct these boundaries and migrate complete
+Chat responses to one source decoder plus three target encoders, deleting
+replaced pair-owned JSON semantics. Separate worktrees review streaming error
+classification/framing ownership and add independent cross-target contracts.
+No runtime response path is declared migrated by the additive foundation alone.
 No router.toml / credentials / env / logs / Python Gemini touched.
 Skills applied: `code-review-and-quality`, `api-and-interface-design`, `codebase-design`.
 Design source read: `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md` (esp. sections 5, 6, 8, 11).
