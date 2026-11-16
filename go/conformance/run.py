@@ -6,12 +6,42 @@ binary), sends one client request per case, and asserts both the upstream
 wire requests and the client-visible output.
 
 Usage:
-  python3 run.py --backend python|go [--go-bin PATH] [--case NAME] [--list]
+  python3 run.py --backend python|go [--go-bin PATH] [--python-bin PATH]
+                 [--case NAME] [--list]
 
 Cases live in cases/*.json. Each case specifies the router TOML (with
 {UPSTREAM} for the fake upstream URL), the scripted upstream behavior, the
 client request, and backend-agnostic expectations. Nondeterministic IDs and
-timestamps are never asserted literally.
+timestamps are never asserted literally; identity *relationships* (call IDs,
+item IDs, chunk IDs, sequence numbers) are asserted structurally instead.
+
+Optional structured SSE expectations (expect.sse), all keys optional:
+
+  {
+    "kind": "responses" | "chat",
+    "events": [...],       # exact ordered frame tokens; Chat data-only
+                           # frames are "data", the terminal is "[DONE]"
+    "absent": [...],       # tokens that must not appear
+    "counts": {...},       # token -> exact count
+    "done": true|false,    # require/forbid a terminal "data: [DONE]"
+    "sequence_numbers": true,  # every JSON frame carries
+                           # sequence_number == its 0-based position
+                           # (Responses contract)
+    "integrity": "responses" | "chat"
+                           # relationship checks: item/delta/done/completed
+                           # identity consistency and terminal output that
+                           # repeats (not duplicates) earlier deltas (responses);
+                           # stable chunk IDs, stable tool-call indexes/IDs and
+                           # a non-null terminal finish reason (chat)
+  "joined_tool_args": {"0": "<args>"}
+                           # chat only: fragments at each tool index must join
+                           # to exactly this string (chunking-independent)
+  }
+
+Framing notes: only a line that *begins* with "event:"/"data:" opens a
+frame, so the same tokens inside a JSON string are never misread as
+framing. The runner captures a bounded client body per case; production
+streaming code must stay incremental and must not buffer unbounded streams.
 """
 from __future__ import annotations
 
@@ -19,6 +49,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -29,6 +60,307 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 CASES = os.path.join(HERE, "cases")
+
+
+def default_python() -> str:
+    """Resolve the Python-router interpreter without hardcoding site paths.
+
+    Precedence: $MODEL_ROUTER_PYTHON, the worktree .venv, then the current
+    interpreter. Callers (humans or parent agents) point at the original
+    repo interpreter, e.g. MODEL_ROUTER_PYTHON=/path/to/dev/model-router/.venv/bin/python.
+    """
+    env = os.environ.get("MODEL_ROUTER_PYTHON")
+    if env:
+        return env
+    import pathlib as _pl
+    venv_py = os.path.join(REPO, ".venv", "bin", "python")
+    if _pl.Path(venv_py).exists():
+        return venv_py
+    return sys.executable
+
+
+def parse_sse(text: str, max_frames: int = 10000) -> list[dict]:
+    """Split a captured SSE body into frames.
+
+    Only a line that *begins* with "event:" or "data:" carries framing;
+    the same tokens inside a JSON payload (e.g. '"text":"event: error"')
+    never open a frame. One leading blank is stripped per SSE convention;
+    comment (":...") and unknown lines are ignored. Multiple "data:" lines
+    in one block join with "\\n".
+    """
+    frames: list[dict] = []
+    for block in re.split(r"\r?\n\r?\n", text):
+        if not block.strip():
+            continue
+        event: str | None = None
+        datas: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                rest = line[6:]
+                event = rest[1:] if rest.startswith(" ") else rest
+            elif line.startswith("data:"):
+                rest = line[5:]
+                datas.append(rest[1:] if rest.startswith(" ") else rest)
+            elif line.startswith(":") or not line.strip():
+                continue
+            else:
+                # Stray line inside a block: never framing, never data.
+                continue
+        if event is None and not datas:
+            continue
+        frames.append({"event": event, "data": "\n".join(datas)})
+        if len(frames) >= max_frames:
+            break
+    return frames
+
+
+def sse_token(frame: dict) -> str:
+    """Comparison token: event name, or "[DONE]"/"data" for data-only frames."""
+    if frame["event"] is not None:
+        return frame["event"]
+    return "[DONE]" if frame["data"] == "[DONE]" else "data"
+
+
+def _json_frames(frames: list[dict]) -> tuple[list[dict], list[str]]:
+    """Decode JSON data frames; returns (payloads, errors)."""
+    payloads: list[dict] = []
+    errors: list[str] = []
+    for frame in frames:
+        if frame["data"] in ("[DONE]", ""):
+            continue
+        try:
+            payloads.append(json.loads(frame["data"]))
+        except ValueError:
+            errors.append(f"non-JSON SSE data frame: {frame['data'][:120]!r}")
+    return payloads, errors
+
+
+def check_responses_integrity(frames: list[dict], where: str) -> list[str]:
+    """Identity/terminal relationships across a Responses event stream."""
+    failures: list[str] = []
+    payloads, errors = _json_frames(frames)
+    failures += [f"{where}: {e}" for e in errors]
+    if not payloads:
+        return failures + [f"{where}: empty Responses stream"]
+    types = [p.get("type") if isinstance(p, dict) else None for p in payloads]
+    if types[0] != "response.created":
+        failures.append(f"{where}: first event {types[0]!r}, want 'response.created'")
+    if types[-1] != "response.completed":
+        failures.append(f"{where}: last event {types[-1]!r}, want 'response.completed'")
+    added: dict[int, str] = {}      # output_index -> item id
+    added_call: dict[str, str] = {}  # item id -> call_id (function calls)
+    added_pos: dict[str, int] = {}
+    deltas: dict[str, list[str]] = {}
+    done_text: dict[str, str] = {}
+    done_pos: dict[str, int] = {}
+    item_done_ids: set[str] = set()
+    for pos, p in enumerate(payloads):
+        if not isinstance(p, dict):
+            failures.append(f"{where}: frame {pos} not a JSON object")
+            continue
+        kind = p.get("type")
+        if kind == "response.output_item.added":
+            item = p.get("item") or {}
+            idx, iid = p.get("output_index"), item.get("id")
+            if type(idx) is not int or not isinstance(iid, str) or not iid:
+                failures.append(f"{where}: added item without index/id at {pos}")
+            elif idx in added:
+                failures.append(f"{where}: duplicate added output_index {idx}")
+            else:
+                added[idx] = iid
+                added_pos[iid] = pos
+                deltas[iid] = []
+                if isinstance(item.get("call_id"), str):
+                    added_call[iid] = item["call_id"]
+        elif kind in ("response.output_text.delta",
+                      "response.function_call_arguments.delta"):
+            iid = p.get("item_id")
+            if iid not in deltas:
+                failures.append(f"{where}: delta for unknown item {iid!r} at {pos}")
+            else:
+                if pos < added_pos[iid]:
+                    failures.append(f"{where}: delta before added for {iid!r}")
+                if p.get("output_index") not in added:
+                    failures.append(f"{where}: delta with unknown output_index at {pos}")
+                frag = p.get("delta")
+                if not isinstance(frag, str):
+                    failures.append(f"{where}: non-string delta at {pos}")
+                else:
+                    deltas[iid].append(frag)
+        elif kind in ("response.output_text.done",
+                      "response.function_call_arguments.done"):
+            iid = p.get("item_id")
+            if iid not in deltas:
+                failures.append(f"{where}: done for unknown item {iid!r} at {pos}")
+            else:
+                if pos < added_pos[iid]:
+                    failures.append(f"{where}: done before added for {iid!r}")
+                key = "text" if kind == "response.output_text.done" else "arguments"
+                done_text[iid] = p.get(key)
+                done_pos[iid] = pos
+                if not deltas[iid]:
+                    pass  # empty tool args / empty text: nothing to reassemble
+                elif done_text[iid] != "".join(deltas[iid]):
+                    failures.append(
+                        f"{where}: done {key} != joined deltas for {iid!r}")
+        elif kind == "response.output_item.done":
+            item = p.get("item") or {}
+            iid = item.get("id")
+            if iid not in deltas:
+                failures.append(f"{where}: item.done for unknown item {iid!r} at {pos}")
+            else:
+                item_done_ids.add(iid)
+                if iid in done_pos and pos < done_pos[iid]:
+                    failures.append(f"{where}: item.done before done for {iid!r}")
+                if item.get("type") == "function_call":
+                    if (item.get("call_id") != added_call.get(iid)
+                            or item.get("arguments") != done_text.get(iid)):
+                        failures.append(
+                            f"{where}: item.done changes identity/args for {iid!r}")
+                elif item.get("type") == "message":
+                    try:
+                        text = item["content"][0].get("text")
+                    except (KeyError, IndexError, TypeError, AttributeError):
+                        text = None
+                    if text != done_text.get(iid):
+                        failures.append(
+                            f"{where}: item.done changes text for {iid!r}")
+    comp = payloads[-1] if isinstance(payloads[-1], dict) else {}
+    if comp.get("type") == "response.completed":
+        resp_ids = set()
+        for p in payloads:
+            if isinstance(p, dict) and p.get("type") in (
+                    "response.created", "response.in_progress", "response.completed"):
+                rid = (p.get("response") or {}).get("id")
+                if isinstance(rid, str) and rid:
+                    resp_ids.add(rid)
+        if len(resp_ids) > 1:
+            failures.append(f"{where}: response id changes across lifecycle: {sorted(resp_ids)!r}")
+        output = (comp.get("response") or {}).get("output") or []
+        ids = [i.get("id") for i in output if isinstance(i, dict)]
+        if set(ids) != set(added.values()):
+            failures.append(
+                f"{where}: completed output ids {ids!r} != added {sorted(added.values())!r}")
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            iid = item.get("id")
+            if item.get("type") == "function_call" and iid in deltas:
+                if (item.get("arguments") != done_text.get(iid)
+                        or item.get("call_id") != added_call.get(iid)):
+                    failures.append(
+                        f"{where}: completed repeats different args/identity for {iid!r}")
+            elif item.get("type") == "message" and iid in deltas:
+                try:
+                    text = item["content"][0].get("text")
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    text = None
+                if text != done_text.get(iid):
+                    failures.append(
+                        f"{where}: completed repeats different text for {iid!r}")
+    return failures
+
+
+def check_chat_integrity(frames: list[dict], where: str,
+                         joined_tool_args: dict | None = None) -> list[str]:
+    """Chunk-ID stability, tool-call identity and terminal reason (Chat)."""
+    failures: list[str] = []
+    if not frames or frames[-1]["data"] != "[DONE]":
+        return failures + [f"{where}: Chat stream missing terminal [DONE]"]
+    chunks, errors = _json_frames(frames)
+    failures += [f"{where}: {e}" for e in errors]
+    if not chunks:
+        return failures + [f"{where}: empty Chat stream"]
+    ids = {c.get("id") for c in chunks if isinstance(c, dict)}
+    if len(ids) != 1 or not next(iter(ids)):
+        failures.append(f"{where}: chunk ids not stable: {sorted(map(str, ids))!r}")
+    finish = None
+    tool_ids: dict[int, str] = {}
+    tool_names: dict[int, str] = {}
+    arg_frags: dict[int, list[str]] = {}
+    for pos, c in enumerate(chunks):
+        if not isinstance(c, dict):
+            failures.append(f"{where}: chunk {pos} not a JSON object")
+            continue
+        for choice in c.get("choices") or []:
+            if choice.get("finish_reason") is not None:
+                finish = choice.get("finish_reason")
+            for call in (choice.get("delta") or {}).get("tool_calls") or []:
+                idx = call.get("index")
+                if type(idx) is not int:
+                    failures.append(f"{where}: tool_call without int index at {pos}")
+                    continue
+                if call.get("id"):
+                    if idx in tool_ids and tool_ids[idx] != call["id"]:
+                        failures.append(f"{where}: tool_call id changed at index {idx}")
+                    tool_ids[idx] = call["id"]
+                name = (call.get("function") or {}).get("name")
+                if name:
+                    if idx in tool_names and tool_names[idx] != name:
+                        failures.append(f"{where}: tool_call name changed at index {idx}")
+                    tool_names[idx] = name
+                arg_frags.setdefault(idx, []).append(
+                    (call.get("function") or {}).get("arguments", ""))
+    if finish is None:
+        failures.append(f"{where}: Chat stream missing terminal finish_reason")
+    for idx, frags in arg_frags.items():
+        joined = "".join(f or "" for f in frags)
+        if joined and idx in tool_ids:
+            try:
+                json.loads(joined)
+            except ValueError:
+                failures.append(f"{where}: tool_call args not JSON at index {idx}")
+    for idx, want in (joined_tool_args or {}).items():
+        try:
+            key = int(idx)
+        except (TypeError, ValueError):
+            failures.append(f"{where}: bad joined_tool_args index {idx!r}")
+            continue
+        got = "".join(f or "" for f in arg_frags.get(key, []))
+        if got != want:
+            failures.append(
+                f"{where}: tool_call args at index {key} reassemble to "
+                f"{got[:80]!r}, want {want[:80]!r}")
+    return failures
+
+
+def check_sse_frames(frames: list[dict], spec: dict, where: str) -> list[str]:
+    """Evaluate an expect.sse block against parsed frames."""
+    failures: list[str] = []
+    tokens = [sse_token(f) for f in frames]
+    if "events" in spec and tokens != spec["events"]:
+        failures.append(f"{where}: SSE events {tokens!r}, want {spec['events']!r}")
+    for tok in spec.get("absent", []):
+        if tok in tokens:
+            failures.append(f"{where}: SSE event {tok!r} must be absent")
+    if "counts" in spec:
+        from collections import Counter as _Counter
+        got = _Counter(tokens)
+        for tok, want in spec["counts"].items():
+            if got.get(tok, 0) != want:
+                failures.append(
+                    f"{where}: SSE event {tok!r} count {got.get(tok, 0)}, want {want}")
+    if spec.get("sequence_numbers"):
+        payloads, errors = _json_frames(frames)
+        failures += [f"{where}: {e}" for e in errors]
+        for i, p in enumerate(payloads):
+            if not isinstance(p, dict) or p.get("sequence_number") != i:
+                failures.append(
+                    f"{where}: frame {i} sequence_number "
+                    f"{p.get('sequence_number') if isinstance(p, dict) else p!r}, want {i}")
+                break
+    if spec.get("done") is True and "[DONE]" not in tokens:
+        failures.append(f"{where}: SSE stream missing data: [DONE]")
+    if spec.get("done") is False and "[DONE]" in tokens:
+        failures.append(f"{where}: SSE stream must not contain data: [DONE]")
+    integrity = spec.get("integrity")
+    if integrity == "responses":
+        failures += check_responses_integrity(frames, where)
+    elif integrity == "chat":
+        failures += check_chat_integrity(frames, where, spec.get("joined_tool_args"))
+    elif integrity is not None:
+        failures.append(f"{where}: unknown sse.integrity {integrity!r}")
+    return failures
 
 
 def free_port() -> int:
@@ -168,11 +500,9 @@ def hermetic_env(tmp: str) -> dict:
 
 
 def launch(backend: str, cfg_path: str, port: int, go_bin: str, log_path: str,
-           tmp: str) -> subprocess.Popen:
+           tmp: str, python_bin: str | None = None) -> subprocess.Popen:
     if backend == "python":
-        import pathlib as _pl
-        venv_py = os.path.join(REPO, ".venv", "bin", "python")
-        py = venv_py if _pl.Path(venv_py).exists() else sys.executable
+        py = python_bin or default_python()
         env = hermetic_env(tmp)
         # Make the router package importable without a hardcoded
         # versioned site-packages path.
@@ -213,7 +543,8 @@ def check_json(actual: dict | list, checks: dict, where: str, failures: list) ->
             failures.append(f"{where}: {path} = {got!r}, want {want!r}")
 
 
-def run_case(backend: str, case: dict, go_bin: str) -> list[str]:
+def run_case(backend: str, case: dict, go_bin: str,
+             python_bin: str | None = None) -> list[str]:
     failures: list[str] = []
     upstream = FakeUpstream(case["upstream"])
     port = free_port()
@@ -224,7 +555,8 @@ def run_case(backend: str, case: dict, go_bin: str) -> list[str]:
         cfg_path = os.path.join(tmp, f"conform-{case['name']}.toml")
         with open(cfg_path, "w") as f:
             f.write(cfg_text)
-        proc = launch(backend, cfg_path, port, go_bin, os.path.join(tmp, f"conform-{backend}.log"), tmp)
+        proc = launch(backend, cfg_path, port, go_bin, os.path.join(tmp, f"conform-{backend}.log"), tmp,
+                      python_bin)
         try:
             wait_ready(f"http://127.0.0.1:{port}/livez")
             req = case["request"]
@@ -270,6 +602,8 @@ def run_case(backend: str, case: dict, go_bin: str) -> list[str]:
             for needle in exp.get("client_text_absent", []):
                 if needle in text:
                     failures.append(f"client body must not contain {needle!r}")
+            if exp.get("sse") is not None:
+                failures += check_sse_frames(parse_sse(text), exp["sse"], "client")
             if "client_body" in exp:
                 try:
                     actual = json.loads(text)
@@ -353,6 +687,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["python", "go"], required=True)
     ap.add_argument("--go-bin", default=os.path.join(REPO, "go", "model-router-go"))
+    ap.add_argument("--python-bin", default=None,
+                    help="Python-router interpreter (default: $MODEL_ROUTER_PYTHON, "
+                         "worktree .venv, or this interpreter)")
     ap.add_argument("--case", default=None)
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
@@ -367,7 +704,7 @@ def main() -> int:
         with open(os.path.join(CASES, name + ".json")) as f:
             case = json.load(f)
         try:
-            failures = run_case(args.backend, case, args.go_bin)
+            failures = run_case(args.backend, case, args.go_bin, args.python_bin)
         except Exception as e:  # keep other cases running
             failures = [f"harness error: {e}"]
         if failures:

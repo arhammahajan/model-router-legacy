@@ -1,0 +1,45 @@
+{
+ "name": "chat_to_responses_sse_truncated",
+ "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.respup]\ndialect = \"openai-responses\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"resp-secret\"\n\n[[models]]\nname = \"bridge-chat\"\nprovider = \"respup\"\nmodel = \"gpt-4.1\"\n",
+ "upstream": {
+  "status": 200,
+  "sse_frames": [
+   "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 0}\n\n",
+   "event: response.in_progress\ndata: {\"type\": \"response.in_progress\", \"response\": {\"id\": \"resp_up\", \"object\": \"response\", \"created_at\": 1, \"status\": \"in_progress\", \"model\": \"gpt-4.1\", \"output\": []}, \"sequence_number\": 1}\n\n",
+   "event: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"id\": \"msg_up\", \"type\": \"message\", \"status\": \"in_progress\"}, \"sequence_number\": 2}\n\n",
+   "event: response.content_part.added\ndata: {\"type\": \"response.content_part.added\", \"item_id\": \"msg_up\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": []}, \"sequence_number\": 3}\n\n"
+  ]
+ },
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+   "model": "bridge-chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "stream": true
+  }
+ },
+ "expect": {
+  "status_in": [
+   500,
+   502
+  ],
+  "no_done": true,
+  "client_text_contains": [
+   "\"error\""
+  ],
+  "client_text_absent": [
+   "\"finish_reason\":\"stop\"",
+   "\"finish_reason\":\"tool_calls\""
+  ],
+  "upstream": {
+   "path": "/v1/responses",
+   "exact_requests": 1
+  }
+ }
+}
