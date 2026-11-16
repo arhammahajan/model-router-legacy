@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -157,6 +158,30 @@ func (c *geminiDownstreamCommitter) Write(p []byte) (int, error) {
 // error frame, the array ends without ']' so the client detects truncation.
 // Neither framing fabricates a finish, usage or success marker.
 func (s *Server) copyGeminiToChatStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string) int {
+	lim := protocol.DefaultLimits()
+	var translate func(io.Reader, io.Writer, func()) *protocol.RouterError
+	if sse {
+		tr := &protocol.ChatToGeminiSSETranslator{PublicModel: publicModel, Limits: lim}
+		translate = tr.Translate
+	} else {
+		tr := &protocol.ChatToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
+		translate = tr.Translate
+	}
+	return s.copyGeminiDownstream(w, r, res, sse, lossHeader, translate)
+}
+
+// copyGeminiDownstream is the canonical Gemini downstream copy flow shared
+// by the Chat, Responses and Anthropic upstream bridges (third identical
+// flow factored, no generic framework). The caller selects the translate
+// callback from the client framing (SSE vs incremental JSON array); this
+// helper owns the lazy Gemini committer, typed read tracker, sticky
+// flush/write failure handling, deadline reset on every exit, slot reclaim
+// via the caller context, and upstream close on all paths. Pre-commit
+// failures map to ordinary Gemini 502/504; post-commit failures keep 200
+// with one sanitized data:{error} frame (SSE) or an unclosed array (JSON),
+// never STOP/DONE/usage fabrication, no goroutines, no whole-generation
+// buffer, no dry-run/retry/repair.
+func (s *Server) copyGeminiDownstream(w http.ResponseWriter, r *http.Request, res *transport.Result, sse bool, lossHeader string, translate func(io.Reader, io.Writer, func()) *protocol.RouterError) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -185,15 +210,7 @@ func (s *Server) copyGeminiToChatStream(w http.ResponseWriter, r *http.Request, 
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}
 	}
-	lim := protocol.DefaultLimits()
-	var rerr *protocol.RouterError
-	if sse {
-		tr := &protocol.ChatToGeminiSSETranslator{PublicModel: publicModel, Limits: lim}
-		rerr = tr.Translate(tracker, committer, flush)
-	} else {
-		tr := &protocol.ChatToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
-		rerr = tr.Translate(tracker, committer, flush)
-	}
+	rerr := translate(tracker, committer, flush)
 	if rerr != nil || flushFailed || committer.failed {
 		if !committer.committed {
 			// Pre-commit: ordinary Gemini HTTP error, never an empty 200.

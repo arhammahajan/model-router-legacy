@@ -13,9 +13,10 @@ import (
 )
 
 // handleMessages serves POST /v1/messages (and the /messages alias). Native
-// Anthropic routes forward opaquely; Anthropic->Chat and Anthropic->Responses
-// routes translate via serveAnthropicTranslated and serveAnthropicToResponses.
-// Other cross-dialect routes are refused before upstream I/O via
+// Anthropic routes forward opaquely; Anthropic->Chat, Anthropic->Responses
+// and Anthropic->Gemini routes translate via serveAnthropicTranslated,
+// serveAnthropicToResponses and serveAnthropicToGemini. Other cross-dialect
+// routes are refused before upstream I/O via
 // dispatchNativeOrTranslated.
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -43,6 +44,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == "anthropic_to_responses" {
 		status = s.serveAnthropicToResponses(w, r, p.provider, p.model, p.body)
+		return
+	}
+	if mode == "anthropic_to_gemini" {
+		status = s.serveAnthropicToGemini(w, r, p.provider, p.model, p.body)
 		return
 	}
 	if mode != "native" {

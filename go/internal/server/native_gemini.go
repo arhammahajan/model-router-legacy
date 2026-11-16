@@ -220,6 +220,13 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt)
 		return
 	}
+	if mode == "gemini_to_anthropic" {
+		// Same shared preamble: URL-owned model/method, auth, query
+		// allowlist, deadline, generation slot and body.
+		r = r.WithContext(ctx)
+		status = s.serveGeminiToAnthropic(w, r, provider, model, body, call, alt)
+		return
+	}
 	if mode != "native" {
 		fail(400, protocol.RouterError{Status: 400, Code: "unsupported_route",
 			Msg: "Upstream dialect is not implemented for this ingress; use a same-protocol route"})

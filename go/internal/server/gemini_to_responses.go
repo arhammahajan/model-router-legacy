@@ -1,8 +1,8 @@
 package server
 
 import (
+	"io"
 	"net/http"
-	"time"
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
@@ -102,84 +102,19 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 }
 
 // copyGeminiToResponsesStream translates an upstream Responses SSE stream
-// into the requested Gemini downstream framing with commitment awareness
-// and bounded downstream writes. It never buffers the whole generation and
-// never repairs/retries. Post-commit failures keep 200: SSE emits one
-// sanitized error frame, the array ends without ']' so the client detects
-// truncation. Neither framing fabricates a finish, usage or success marker.
+// into the requested Gemini downstream framing via the canonical shared
+// copy flow. The caller selects the Responses->Gemini translator from the
+// client framing; commitment, deadlines and truncation semantics live in
+// copyGeminiDownstream.
 func (s *Server) copyGeminiToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string) int {
-	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
-	rc := http.NewResponseController(w)
-	// The write deadline always resets for keep-alive reuse, including the
-	// best-effort post-commit error path below.
-	if timeout > 0 {
-		defer rc.SetWriteDeadline(time.Time{})
-	}
-	committer := &geminiDownstreamCommitter{
-		w: w, rc: rc, timeout: timeout,
-		lossHeader: lossHeader, retryHeader: res.Header, sse: sse,
-	}
-	tracker := &anthropicStreamReadTracker{src: res.Stream}
-	flushFailed := false
-	flush := func() {
-		if timeout > 0 {
-			rc.SetWriteDeadline(time.Now().Add(timeout))
-		}
-		if ferr := rc.Flush(); ferr != nil {
-			// Downstream gone: fail fast, close upstream synchronously so
-			// a blocked upstream Read unblocks, and release the slot via
-			// the deferred preamble cancel. No goroutine.
-			flushFailed = true
-			committer.failed = true
-			tracker.Close()
-		} else if timeout > 0 {
-			rc.SetWriteDeadline(time.Now().Add(timeout))
-		}
-	}
 	lim := protocol.DefaultLimits()
-	var rerr *protocol.RouterError
+	var translate func(io.Reader, io.Writer, func()) *protocol.RouterError
 	if sse {
 		tr := &protocol.ResponsesToGeminiSSETranslator{PublicModel: publicModel, Limits: lim}
-		rerr = tr.Translate(tracker, committer, flush)
+		translate = tr.Translate
 	} else {
 		tr := &protocol.ResponsesToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
-		rerr = tr.Translate(tracker, committer, flush)
+		translate = tr.Translate
 	}
-	if rerr != nil || flushFailed || committer.failed {
-		if !committer.committed {
-			// Pre-commit: ordinary Gemini HTTP error, never an empty 200.
-			// A stalled body past the absolute or provider deadline is a
-			// 504; truncation, invalid frames and client cancellation keep
-			// the existing 502 semantics.
-			tracker.Close()
-			if isPrecommitStreamTimeout(tracker, r.Context()) {
-				s.writeIngressError(w, config.DialectGemini, protocol.RouterError{Status: 504,
-					Code: "request_deadline_exceeded",
-					Msg:  "Overall upstream request deadline exceeded; generation may have been accepted and billed."})
-				return 504
-			}
-			s.writeIngressError(w, config.DialectGemini, *rerrOrUpstream(rerr))
-			if rerr != nil {
-				return rerr.Status
-			}
-			return 502
-		}
-		// Post-commit: keep 200. When the downstream already failed, never
-		// attempt another raw write that could stall; close upstream
-		// promptly instead.
-		if committer.failed || flushFailed {
-			tracker.Close()
-			return 200
-		}
-		if sse {
-			// Best effort: one sanitized error frame in the google.rpc
-			// shape. No [DONE], no invented STOP or usage.
-			emitGeminiStreamError(committer, rc, timeout)
-		}
-		// Array framing ends without ']' or a terminal object so the
-		// client detects truncation; never repair or retry.
-		tracker.Close()
-		return 200
-	}
-	return 200
+	return s.copyGeminiDownstream(w, r, res, sse, lossHeader, translate)
 }
