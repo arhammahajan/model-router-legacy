@@ -18,12 +18,13 @@ import (
 // Argument bytes buffer under the Limits bounds (the decoder's only
 // retention); pre-identity bytes flush once the block opens.
 type chatStreamSlot struct {
-	idx     int
-	id      string
-	name    string
-	args    strings.Builder
-	argsLen int
-	emitted bool
+	idx                  int
+	id                   string
+	name                 string
+	args                 strings.Builder
+	argsLen              int
+	pendingIdentityBytes int
+	emitted              bool
 }
 
 // chatStreamToolItem maps a source tool index to a stable ItemID. The index
@@ -141,6 +142,18 @@ func (d *ChatStreamDecoder) handleToolFragment(raw json.RawMessage) ([]ResponseE
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
 		}
 	}
+	// Completed identities flow immediately into the lifecycle's aggregate
+	// identity budget. Bound unfinished identities separately while their
+	// BlockOpen is withheld, so missing names/IDs cannot bypass retention.
+	pending := 0
+	if slot.id == "" || slot.name == "" {
+		pending = len(slot.id) + len(slot.name)
+	}
+	next, rerr := addBytes(d.pendingIdentityBytes-int64(slot.pendingIdentityBytes), pending)
+	if rerr != nil || next > int64(d.lim.MaxStreamArgsChars) {
+		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+	}
+	d.pendingIdentityBytes, slot.pendingIdentityBytes = next, pending
 	var evs []ResponseEvent
 	if fragArgs != "" {
 		if slot.argsLen+len(fragArgs) > d.lim.MaxArgsChars ||

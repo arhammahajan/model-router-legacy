@@ -107,6 +107,8 @@ type ChatStreamDecoder struct {
 	order []int
 	// totalArgs counts retained argument bytes across all slots.
 	totalArgs int
+	// Pending identities have not reached lifecycle validation yet.
+	pendingIdentityBytes int64
 	// blocks counts emitted BlockOpen events (text block + tool blocks).
 	blocks int
 }
