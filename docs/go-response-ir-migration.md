@@ -409,3 +409,16 @@ formatting, the full six-package race suite, all 222 external conformance cases,
 and 78 runner unit tests. An independent delegated review remains pending.
 Streaming source-decoder and framing work is isolated and has no runtime
 callers yet.
+
+## Streaming source review checkpoint
+
+The initial Chat source stream artifact (`242b873`) is held outside main.
+Root probes reproduce two failures: unknown finish values appear in error
+messages, and empty-object tool fallback succeeds under a one-byte aggregate
+argument bound. The correction must emit and count canonical `{}` once.
+
+Before runtime cutover, the source must also carry malformed-tool classification
+and logical tool indices as typed facts. Global source refusal would erase
+Gemini's reviewed malformed-call terminal; hiding indices in opaque item IDs
+would make target encoders parse identity strings. The correction is delegated;
+no runtime stream caller is migrated or accepted yet.

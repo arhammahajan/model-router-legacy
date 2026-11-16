@@ -33,6 +33,9 @@ Architecture correction (priority before further feature expansion):
 - [ ] Independent review of the combined complete-response cutovers.
 - [ ] Runtime streaming through the shared event IR: source Chat event decoder
   and immediate JSON-array framing are delegated; no stream cutover claimed.
+  Initial Chat source artifact is held outside main: review reproduced a raw
+  finish-value error leak and uncounted empty tool arguments. Correction also
+  carries malformed-tool and logical-index facts explicitly for target policy.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
