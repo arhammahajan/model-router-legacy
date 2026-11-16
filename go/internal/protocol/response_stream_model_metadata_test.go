@@ -504,8 +504,17 @@ func TestResponsesStreamModelChatSourceContract(t *testing.T) {
 	if eerr := chatEmpty.Encode(&buf, nil, ResponseStart{ID: "r", Model: "", Source: DialectResponses}); eerr != nil {
 		t.Fatalf("Chat stage must accept empty-model Responses start: %v", eerr.Err)
 	}
-	if buf.Len() != 0 {
-		t.Fatalf("Chat start wrote %d bytes, want metadata-only 0", buf.Len())
+	// Start flushes the public role immediately; a later model report
+	// changes only metadata and must not emit another wire frame.
+	if !strings.Contains(buf.String(), `"role":"assistant"`) {
+		t.Fatal("Chat start did not flush the assistant role")
+	}
+	before := buf.Len()
+	if eerr := chatEmpty.Encode(&buf, nil, ResponseModelEvent{Model: "provider-model"}); eerr != nil {
+		t.Fatalf("late model report failed: %v", eerr.Err)
+	}
+	if buf.Len() != before {
+		t.Fatal("late model report wrote downstream bytes")
 	}
 	chatBad := NewChatEventEncoder("public", true, lim)
 	if eerr := chatBad.Encode(&buf, nil, ResponseStart{ID: "r", Model: "", Source: DialectChat}); eerr == nil {

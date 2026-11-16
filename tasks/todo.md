@@ -64,15 +64,18 @@ Architecture correction (priority before further feature expansion):
 - [x] Integrate staged Responses source boundary/lineage corrections: validate
   created cores, done payloads, raw terminal item IDs/positions, canonical empty
   args, pending IDs, and unchanged per-item terminal status.
-- [ ] Preserve late Responses model reporting as typed events; implementation
-  delegated. Do not invent metadata or alter accepted minimal-start fixtures.
+- [x] Preserve late Responses model reporting through typed ResponseModelEvent;
+  all four target encoders update metadata without another wire frame. Absent
+  created-model metadata remains truthful; complete-wire validation stays strict.
+- [x] Record the Gemini source-stream metadata/framing contract; implementation
+  remains pending, including explicit provider-versus-router identity origins.
 - [x] Flush the validated shared Chat encoder start immediately; the main race
   suite and the held Anthropic cutover's upstream-close/flush regression pass.
 - [ ] Anthropic-source runtime cutover is implemented in its worktree but held
   for shared Gemini encoder corrections: emit completed tools promptly and
   preserve block order. Existing delivery/order assertions remain required.
-  Responses cutover waits for the metadata refinement; Gemini source migration
-  remains pending.
+  Responses cutover can follow the shared encoder corrections; Gemini source
+  migration remains pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
