@@ -226,6 +226,39 @@ func TestGeminiGatedBarrierReleaseOnTextClose(t *testing.T) {
 	}
 }
 
+func TestGeminiGatedEmptyTextReleasesTool(t *testing.T) {
+	in := a2gemSseInput(
+		a2gemStartEvent(),
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"f","input":{}}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":2}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	)
+	for _, isArray := range []bool{false, true} {
+		out, rerr := geminiGatedTranslate(t, in, `"functionCall"`, isArray)
+		if rerr != nil {
+			t.Fatalf("array=%v translate: %v", isArray, rerr.Msg)
+		}
+		if calls := geminiAllCalls(t, out, isArray); len(calls) != 1 {
+			t.Fatalf("array=%v want exactly one call, got %d", isArray, len(calls))
+		}
+	}
+}
+
 // Parallel closes out of order release in logical SourceIndex order.
 func TestGeminiGatedParallelOutOfOrder(t *testing.T) {
 	in := a2gemSseInput(

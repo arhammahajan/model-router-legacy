@@ -302,6 +302,9 @@ func (e *GeminiEventEncoder) onBlockClose(w io.Writer, flush func(), v BlockClos
 	}
 	blk.closed = true
 	if blk.kind == BlockText {
+		// An empty text block is resolved at close even though it wrote
+		// nothing. It must not hold later completed calls behind a barrier.
+		blk.emitted = true
 		return e.tryRelease(w, flush)
 	}
 	// Tool block.
