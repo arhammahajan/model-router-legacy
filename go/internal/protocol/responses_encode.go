@@ -9,9 +9,14 @@
 //   - input items use message content with input_text parts for text and
 //     function_call / function_call_output items preserving call_id order.
 //   - ordinary flat function tools: {"type":"function","name",...} with an
-//     explicit "strict":false to preserve Chat non-strict semantics. Chat
-//     omits strict for non-strict; Responses would otherwise attempt strict
-//     normalization.
+//     explicit "strict" flag. A supplied ToolDef.Strict (explicit source
+//     true/false, currently from the Anthropic ingress decoder) is carried
+//     exactly. A nil Strict means the source omitted strict; the encoder
+//     emits false to preserve the historical Chat->Responses non-strict
+//     semantics (Chat omits strict for non-strict while Responses would
+//     otherwise attempt strict normalization). Neither decoder populates
+//     Strict without diagnosing the default difference, so an explicit false
+//     here is never a silent weakening.
 //   - tool_choice wire strings "none"/"auto"/"required" and the named object
 //     {"type":"function","name":...} (Responses form, not the Chat nested
 //     function form).
@@ -56,10 +61,14 @@ func EncodeResponsesRequest(gen *Generation, upstreamModel string) ([]byte, *Rou
 	if len(gen.Tools) > 0 {
 		tools := make([]any, 0, len(gen.Tools))
 		for _, t := range gen.Tools {
+			strict := false
+			if t.Strict != nil {
+				strict = *t.Strict
+			}
 			entry := map[string]any{
 				"type":   "function",
 				"name":   t.Name,
-				"strict": false,
+				"strict": strict,
 				"parameters": json.RawMessage(
 					append(json.RawMessage(nil), t.Schema...),
 				),

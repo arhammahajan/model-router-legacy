@@ -978,6 +978,34 @@ func decodeAnthropicToolResult(prefix string, bi int, b map[string]json.RawMessa
 	return &ToolResult{CallID: callID, Content: content, IsError: false}, nil
 }
 
+// compactAnthropicToolSchema validates a tool JSON-schema member and returns
+// its compact form without a float64 round-trip, preserving number literals
+// exactly. It is shared by the Chat- and Responses-destination tool decoders;
+// diagnostics name the source field path either way.
+func compactAnthropicToolSchema(prefix, member string, raw json.RawMessage, lim Limits) (json.RawMessage, *RouterError) {
+	if len(raw) > lim.MaxArgsChars {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.%s' exceeds the size bound", prefix, member)}
+	}
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.%s' must be valid JSON", prefix, member)}
+	}
+	if _, isObj := v.(map[string]any); !isObj {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.%s' must be a JSON object", prefix, member)}
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.%s' must be valid JSON", prefix, member)}
+	}
+	return append(json.RawMessage(nil), compact.Bytes()...), nil
+}
+
 // decodeAnthropicTool validates one ordinary function tool definition.
 // The Anthropic "custom" type marker denotes a plain JSON-schema function
 // (unlike OpenAI freeform custom tools); any other tool type is a
@@ -1022,27 +1050,11 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 	}
 	schema := json.RawMessage(`{"type":"object"}`)
 	if rawS, ok := item["input_schema"]; ok && !isNull(rawS) {
-		if len(rawS) > lim.MaxArgsChars {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.input_schema' exceeds the size bound", prefix)}
+		compacted, rerr := compactAnthropicToolSchema(prefix, "input_schema", rawS, lim)
+		if rerr != nil {
+			return nil, rerr
 		}
-		var v any
-		dec := json.NewDecoder(bytes.NewReader(rawS))
-		dec.UseNumber()
-		if err := dec.Decode(&v); err != nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.input_schema' must be valid JSON", prefix)}
-		}
-		if _, isObj := v.(map[string]any); !isObj {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.input_schema' must be a JSON object", prefix)}
-		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, rawS); err != nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.input_schema' must be valid JSON", prefix)}
-		}
-		schema = append(json.RawMessage(nil), compact.Bytes()...)
+		schema = compacted
 	}
 	if rawS, ok := item["strict"]; ok && !isNull(rawS) {
 		var b bool
