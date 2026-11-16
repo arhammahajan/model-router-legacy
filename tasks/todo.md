@@ -37,22 +37,25 @@ Architecture correction (priority before further feature expansion):
 - [x] Shared JSON-array framing delivers each complete object immediately,
   with a separate bare close frame gating terminal success. Bounds, truncation,
   separator checks, and no-overread regressions pass; six-package race suite green.
-- [x] Shared Chat event source codec reviewed and integrated without runtime
-  callers: canonical empty args counted, unknown finish diagnostics value-free,
+- [x] Shared Chat event source codec reviewed and integrated: canonical empty args counted, unknown finish diagnostics value-free,
   malformed calls carried as typed facts, optional logical indices explicit.
   Root tightened index ownership and malformed-state finality; race suite passes.
 - [x] Independent Chat-source stream contracts integrated: 12 new fixtures
   replay identical usage/tools/reasoning scripts across three targets. Local
-  subset check is 11 green plus one intentional red for legacy Anthropic opaque
-  call-ID rejection. The assertion remains strict; it gates the runtime cutover.
+  contracts now all pass, including the opaque call-ID regression after the
+  Anthropic cutover. No acceptance assertion was weakened.
 - [x] First runtime stream cutover: Chat upstream to Responses client uses the
   shared source decoder/pipeline and reusable Responses event encoder. Replaced
   pair-owned source parsing is deleted. Root fixed precommit terminal validation
-  and summary provenance. Race suite green; external 233/234, with only the known
-  legacy Anthropic opaque-ID red. Server tests remain unchanged.
-- [ ] Remaining Chat-source target cutovers: Anthropic and Gemini event encoders
-  are delegated separately; a shared Responses source stream decoder is staged
-  independently. No other runtime stream migration claimed yet.
+  and summary provenance. Server tests remain unchanged.
+- [x] Remaining Chat-source target cutovers: reusable Anthropic and Gemini
+  event encoders integrated; replaced source parsing and dead policy copies
+  removed. Root fixed duplicate block stops, invalid initial-accounting fallback,
+  and hard-coded Gemini source provenance. Full race suite and 234/234 external
+  cases pass; runner units 78/78.
+- [ ] Independent Chat-source streaming cutover review is delegated.
+- [ ] Remaining streaming source rows: shared Responses decoder is delegated;
+  Anthropic/Gemini source migration and Chat target encoder remain pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

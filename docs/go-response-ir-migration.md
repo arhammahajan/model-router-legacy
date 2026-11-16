@@ -519,3 +519,29 @@ full external conformance is 233/234. The sole red remains
 `response_ir_chat_stream_opaque_anthropic` in the still-legacy Anthropic target.
 This accepts one runtime stream path, not the whole streaming migration.
 Anthropic/Gemini targets and the next Responses source decoder remain delegated.
+
+## Chat-source streaming row runtime accepted
+
+All three Chat-upstream translated stream targets now select one shared source
+codec/pipeline and reusable target event encoders. Anthropic artifacts
+`47821dd`/`8ad1e86` integrated as `94ac094`/`10f85b7`; Gemini artifact was secured
+as `d04b3f6` and integrated as `085422a`. Their old Chat-source parse/state loops
+are deleted. Gemini's unused `c2gemUsage`/`c2gemFinishReason` policy copies are
+also removed; live neutral validation helpers remain.
+
+Root review `1985367` fixes duplicate Anthropic block-stop frames and refuses
+invalid/unrepresentable supplied initial usage before commitment. Only nil
+initial accounting selects the documented placeholder. Usage representability
+is shared between snapshots and complete responses via `CheckUsageRepresentable`;
+Anthropic accounting accepts usage facts directly, without invented content.
+Root `d057ac7` preserves the actual source dialect in Gemini terminal summaries,
+restoring source-specific cache creation and name policy. Regression probes
+failed before each correction and pass afterwards.
+
+Combined proof: build/vet/formatting clean, full six-package race suite green,
+234/234 external cases and 78/78 runner units green. The opaque-ID contract now
+passes with its original assertions and strict Anthropic lifecycle validator.
+Native paths and other source streaming rows are unchanged. Independent review
+of the combined Chat-source runtime cutovers is delegated; the shared Responses
+source stream decoder is staged separately. This is one streaming source row,
+not completion of all runtime event-IR migration.

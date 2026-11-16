@@ -1,6 +1,6 @@
 {
  "name": "response_ir_chat_stream_opaque_anthropic",
- "_comment": "INTENTIONAL RED (baseline bug): opaque Chat-supplied call IDs containing characters outside the tool-name grammar (colon/space) must be restored verbatim like the complete row and the Gemini stream path accept them. The Chat-stream Anthropic/Responses translators instead impose validateToolName on call IDs (chat_to_responses_response.go emitResponsesToolFragment; same misuse on the Anthropic path) and fail the stream. Baseline: pre-commit HTTP 502. Expected here: HTTP 200 with verbatim IDs.",
+ "_comment": "Regression for the pre-migration legacy stream bug: colon/space call IDs are opaque handles and must be preserved verbatim. The old Anthropic/Responses pair translators applied tool-name grammar to these IDs and returned pre-commit 502. The shared Chat source decoder and Anthropic event encoder now pass this contract without relaxing identity, argument, or lifecycle assertions.",
  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"bridge-chat\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
  "upstream": {
   "status": 200,
