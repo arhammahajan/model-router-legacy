@@ -1019,7 +1019,7 @@ def check_gemini_integrity(frames: list[dict], where: str,
                 f"{where}: content must be an object at {pos}")
             continue
         raw_role = raw_content.get("role")
-        if raw_role is not None and raw_role not in ("model", "assistant"):
+        if raw_role is not None and raw_role != "model":
             failures.append(
                 f"{where}: content role must be model at {pos}")
         raw_parts = raw_content.get("parts")

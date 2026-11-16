@@ -658,6 +658,13 @@ class AnthropicIntegrityTest(unittest.TestCase):
 
 
 class GeminiIntegrityTest(unittest.TestCase):
+
+    def test_chat_assistant_role_is_not_gemini_model_role(self):
+        frames = runner.parse_sse(gemini_text_stream())
+        payload = json.loads(frames[0]["data"])
+        payload["candidates"][0]["content"]["role"] = "assistant"
+        frames[0]["data"] = json.dumps(payload)
+        self.assertTrue(runner.check_gemini_integrity(frames, "client"))
     """Independent Gemini stream validator (GenerateContentResponse chunks).
 
     Primary sources (no Vertex-only claims):
