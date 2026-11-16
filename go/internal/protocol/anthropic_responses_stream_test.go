@@ -566,14 +566,16 @@ func TestR2AStreamLifecycleGuards(t *testing.T) {
 		t.Fatalf("unknown event member must fail, got %v (%s)", rerr, out)
 	}
 	// Named SSE event must match data.type; mismatch fails, data-only passes.
-	// Full valid stream with one mismatched named event must fail (currently
-	// passes because the event line is ignored).
+	// Full valid stream with one mismatched named event must fail: the text
+	// hash matches (delta Hi + done Hi) so only the event/type mismatch
+	// distinguishes it.
 	namedMismatchFull := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
+		r2aTextDelta(3, 0, "Hi") +
 		"event: response.output_text.delta\n" + r2aSSEFrame(map[string]any{
-			"type": "response.output_text.done", "sequence_number": 3,
+			"type": "response.output_text.done", "sequence_number": 4,
 			"output_index": 0, "item_id": "msg_1", "text": "Hi", "logprobs": []any{}}) +
-		r2aPartDone(4, 0, "Hi") + r2aTextItemDone(5, 0, "Hi") +
-		r2aTerminal(6, false, r2aTextOutput("Hi"), r2aUsage())
+		r2aPartDone(5, 0, "Hi") + r2aTextItemDone(6, 0, "Hi") +
+		r2aTerminal(7, false, r2aTextOutput("Hi"), r2aUsage())
 	if _, rerr := runR2AStream(t, namedMismatchFull, DefaultLimits()); rerr == nil {
 		t.Fatalf("event/type mismatch must fail")
 	}
