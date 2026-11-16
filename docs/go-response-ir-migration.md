@@ -191,3 +191,73 @@ target encoders can preserve the remaining destination-specific semantics.
 Gemini and Responses source decoders are being prepared independently; no
 runtime migration is implied by those staged parsers. Each cutover must switch
 all affected callers and delete its replaced pair-owned JSON validation.
+## 8. Unit 2 landed: shared source-neutral target encoders (this revision)
+
+`EncodeAnthropicResponse` / `EncodeResponsesResponse` /
+`EncodeGeminiResponse` are now source-neutral (`response_encode_*`),
+plus new shared `EncodeChatResponse` (`response_encode_chat.go`). No
+fresh per-source encoding copies: every source row will call the same
+four functions. No old pair translator is called inside encoders, no
+source bytes are reparsed, no `map[string]any` semantic IR exists.
+Native bypass is unchanged. `TranslateChatJSONTo*` remain 4-line
+compat wrappers; server/config/transport/request codecs/legacy other-
+source parsers/conformance/README/tasks/framing/pipeline untouched.
+Functions stay `Encode*Response(Response, publicModel)`; no new limit
+parameter was needed (encoders take no `lim`).
+
+Ordering: Anthropic/Responses/Gemini preserve canonical order
+one-to-one (Anthropic per-block text/tool_use, Responses per-block
+message/function_call, Gemini ordered parts). Chat keeps the proven
+collapse (one message + tool_calls) and explicitly refuses
+text-after-tool interleaving and refusal+tools (`response.items order`,
+`refusal with function calls`) instead of silently reordering like the
+legacy concatenators (`r2cDecodeOutput`, `g2cDecodeContent`). The Chat-
+source fold is preserved (refusal wins into one text block); non-Chat
+sources emit ordered blocks. Provenance gates are explicit (`resp.Source`
+branches), not per-pair parse copies.
+
+Usage (explicit canonical buckets, grounded in old parsers/encoders):
+Prompt is the inclusive total every wire reports; Completion/Total exact
+with overflow checks. Anthropic/Responses creation+read are disjoint
+portions (`anthropic_to_chat.go prompt()`, `a2gemUsageFromScalars`,
+`r2aParseUsage` rejects `cacheWrite > input-cacheRead`): `WithCache`
+and `ValidateAuthoritative` enforce combined `<= Prompt` for those two
+sources only; Chat/Gemini shares stay individual-bounds + overflow
+only. Anthropic target subtracts BOTH shares and emits creation where
+representable (`Responses`/`Anthropic` sources). Gemini `thoughtsTokenCount`
+renders `Reasoning + Thoughts` with subset/overflow checks (no silent
+drop of gate-allowed `Thoughts`). Reasoning (scalar accounting) stays
+distinct from reasoning output/state (fails at source decode).
+
+Identity integration: lifecycle + `TerminalBuffer` use the same opaque
+policy as the types (`validOpaqueID` + `lim.MaxArgsChars` per ID, names
+nonempty/bounded, grammar target-side) instead of the merged 64-char
+`validIdentity` predicate. Retained identity/name bytes are budgeted
+cumulatively under `MaxStreamArgsChars`, separate from content bytes
+(lifecycle counts/hashes only, buffer target-owned). Long colon/space IDs
+accepted where proven; oversize/cumulative rejected. Provenance and
+terminal checks unchanged.
+
+Contracts: `FailureEvent` now documents that the pipeline centralizes
+`Abort` and never passes failure to `Encode` (no pipeline code change).
+Dead `NativePassthroughNote()` removed. Identity comments name the
+tool-name-only grammar explicitly.
+
+Behavior-tightening bugfixes in this unit (no case covers them, split
+from the pure refactor in commits/notes): Chat text-after-tool and
+refusal+tools refusal (legacy silently reordered/concatenated);
+Anthropic combined cache + creation emission; Gemini Thoughts rendering;
+universal `MalformedTools`/tool-name/finish gates (previously Chat-
+scoped).
+
+Proof: `response_encode_targets_test.go` (direct IR cross-product for
+all 4 sources x 4 targets: order, buckets, finish, call IDs),
+`response_ir_usage_provenance_test.go` (Anthropic/Responses 8+8/10
+refused, Chat overlapping allowed), `response_ir_lifecycle_identity_test.go`
+(opaque/oversize/budget/provenance). Existing Chat row, zero/cache/
+reasoning/refusal/long-ID/bigint tests all green; full
+`build/vet/gofmt/go test ./... -race` + 222 external + 78 runner green.
+
+Remaining: three independent source-decoder rows (Anthropic, Responses,
+Gemini complete decoders) can now spawn AFTER this API is stable; no
+claim is made that all responses or streams are IR-migrated yet.
