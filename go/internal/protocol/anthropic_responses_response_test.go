@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -39,6 +40,19 @@ func r2aResp(usage, output, extra string) string {
 
 const r2aUsageFull = `"input_tokens":100,"output_tokens":20,"total_tokens":120,
 	"input_tokens_details":{"cached_tokens":30},"output_tokens_details":{"reasoning_tokens":0}`
+
+func TestR2ACacheBucketsCannotOverflowSubsetCheck(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	msg := `{"type":"message","id":"m1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"x"}]}`
+	usage := fmt.Sprintf(`"input_tokens":%d,"output_tokens":0,"total_tokens":%d,"input_tokens_details":{"cached_tokens":%d,"cache_write_tokens":%d}`, maxInt, maxInt, maxInt, maxInt)
+	mustFailR2A(t, r2aResp(usage, msg, ""))
+
+	usage = fmt.Sprintf(`"input_tokens":%d,"output_tokens":0,"total_tokens":%d,"input_tokens_details":{"cached_tokens":%d,"cache_write_tokens":1}`, maxInt, maxInt, maxInt-1)
+	body := mustTranslateR2A(t, r2aResp(usage, msg, ""))
+	if body["usage"].(map[string]any)["input_tokens"] != float64(0) {
+		t.Fatal("valid boundary cache buckets must leave zero uncached tokens")
+	}
+}
 
 func TestR2ATextEnvelopeAndUsage(t *testing.T) {
 	body := mustTranslateR2A(t, r2aResp(r2aUsageFull,

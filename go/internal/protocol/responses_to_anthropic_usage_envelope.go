@@ -141,7 +141,7 @@ func r2aParseUsage(raw json.RawMessage) (input, completion, cacheRead, cacheWrit
 	if cacheWrite < 0 || cacheWrite > inTotal {
 		return 0, 0, 0, 0, bad
 	}
-	if cacheRead+cacheWrite > inTotal {
+	if cacheWrite > inTotal-cacheRead {
 		return 0, 0, 0, 0, bad
 	}
 	sum := inTotal + completion
