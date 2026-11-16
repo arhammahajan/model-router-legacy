@@ -16,20 +16,6 @@ import (
 	"strings"
 )
 
-// g2rToolCall is one validated Gemini functionCall for Responses rendering.
-type g2rToolCall struct {
-	ID        string
-	Name      string
-	Arguments json.RawMessage
-}
-
-// g2rOrderedBlock is one Responses item in upstream order.
-type g2rOrderedBlock struct {
-	IsCall bool
-	Text   string
-	Call   g2rToolCall
-}
-
 // g2rCheckRole rejects any content role other than missing or "model".
 func g2rCheckRole(content map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}

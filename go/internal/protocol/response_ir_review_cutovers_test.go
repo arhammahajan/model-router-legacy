@@ -349,3 +349,14 @@ func TestReviewAnthropicStrictnessRetained(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewChatUnknownFinishValueFree(t *testing.T) {
+	const secret = "private-upstream-finish-value"
+	raw := `{"id":"chat-review","object":"chat.completion","created":1700000000,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"` + secret + `"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	for _, fn := range []func([]byte, string, Limits) ([]byte, *RouterError){TranslateChatJSONToAnthropic, TranslateChatJSONToResponses, TranslateChatJSONToGemini} {
+		err := reviewMust502(t, raw, fn)
+		if strings.Contains(err.Msg, secret) {
+			t.Fatalf("finish value leaked: %s", err.Msg)
+		}
+	}
+}

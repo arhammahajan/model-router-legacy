@@ -193,7 +193,7 @@ func decodeChatFinish(choiceRaw json.RawMessage) (Finish, *RouterError) {
 		return Finish{Kind: FinishToolCalls, Raw: finish}, nil
 	default:
 		return Finish{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream stop reason %q has no representation", finish)}
+			Msg: "Upstream stop reason has no representation"}
 	}
 }
 
