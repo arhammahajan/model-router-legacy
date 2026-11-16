@@ -186,7 +186,8 @@ the final pair; no full-feature-matrix, M4/M5/M6, or production claim follows.
     `TranslateAnthropicJSONToGemini` (upstream Anthropic source); downstream
     framing follows the requested `alt` through the shared
     `copyGeminiDownstream` flow; typed pre-commit 502/504, post-commit single
-    framed Anthropic error with no `message_stop`; translated JSON bounded by
+    Gemini SSE error or unclosed JSON array with no fabricated finish;
+    translated JSON bounded by
     `max_body_bytes` after translation). [done]
     Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named
     conformance cases `chat_to_responses_*`, `responses_to_*`, `anthropic_to_*`, `gemini_to_*`
@@ -197,10 +198,11 @@ policy; affinity via reviewed headers only, never prompt sniffing; full `count_t
 `false` disable; limits/auth/retry/deadline; config migration incl. `litellm_kwargs` subset and
 rejections; `/diagnostics`; `--validate-config`/`--check-readiness` parity; bounded drain/shutdown).
 Acceptance: discovery/catalog/affinity conformance + `go test -race` + readiness/drain checks.
-The reviewed M4.1 first slice (static snapshot, disabled-reserved routes, models-list auth,
-usable readiness + CLI) is in progress in separate worktrees and is not integrated in this
-build; diagnostics stays deferred to preserve the Python schema, with no workers, discovery,
-or affinity here.
+M4.1 static snapshot, disabled-reserved routes, model-list auth, and usable readiness
+shared with the offline CLI are integrated. Immutable snapshots own copied inputs
+and return copied route data; disabled names and aliases cannot dynamically fall
+through. Independent external M4.1 contracts remain in progress. Diagnostics stays
+deferred to preserve the Python schema, with no refresh workers, discovery, or affinity here.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

@@ -41,13 +41,13 @@ Never point this at a config holding real credentials for a quick test: use
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress: native, or →Anthropic / →Responses / →Gemini (see dispatch) |
-| `POST /v1/responses` (+ `/responses`) | Responses ingress: native passthrough with stateful-field passthrough and no conversation store, or →Chat / →Anthropic (`/v1/responses/*` → 404 Responses shape) |
-| `POST /v1/messages` (+ `/messages`) | Anthropic ingress: native passthrough, or →Chat / →Responses; other `/v1/messages/*` → 404 Anthropic shape |
+| `POST /v1/responses` (+ `/responses`) | Responses ingress: native passthrough with stateful-field passthrough and no conversation store, or →Chat / →Anthropic / →Gemini (`/v1/responses/*` → 404 Responses shape) |
+| `POST /v1/messages` (+ `/messages`) | Anthropic ingress: native passthrough, or →Chat / →Responses / →Gemini; other `/v1/messages/*` → 404 Anthropic shape |
 | `POST /v1/messages/count_tokens` (+ `/messages/count_tokens`) | Anthropic token-count passthrough (no generation slot; 64 KiB `{input_tokens}` validation; 400 `count_tokens_unsupported` unless declared/first-party) |
-| `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini passthrough or →Chat bridge (see dispatch); model+method in the URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; downstream framing follows the requested `alt` (`text/event-stream` for `alt=sse`, incremental JSON array otherwise); JSON-array and SSE streams preserve upstream content type natively |
-| `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent) |
+| `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini passthrough or →Chat / →Responses / →Anthropic (see dispatch); model+method in the URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; downstream framing follows the requested `alt` (`text/event-stream` for `alt=sse`, incremental JSON array otherwise); JSON-array and SSE streams preserve upstream content type natively |
+| `GET /v1/models` | Header-authenticated list of enabled configured models in config order (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent); query keys do not authenticate |
 | `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
-| `GET /readyz` | 200 when ≥1 model is configured, else 503 |
+| `GET /readyz` | 200 when ≥1 enabled named route exists, else 503; dynamic-only routes do not make it ready |
 | anything else | 404 in the closest ingress shape (Gemini-like paths use the `google.rpc.Status` shape) |
 
 Ingress dispatch on the resolved route:
@@ -125,9 +125,11 @@ selects lossy), `auth_header`, `count_tokens` (anthropic only).
 **rejected at startup**: session affinity is milestone 4.
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
-table, served on `GET /v1/models`). Per-route `dialect` overrides and
-`enabled = false` are **startup rejections** (later milestones); declare the
-route under a matching-dialect provider instead, or remove the entry.
+table, served on `GET /v1/models`), `enabled` (boolean, defaults true).
+`enabled = false` reserves the name and aliases while refusing routing with
+404, including dynamic-route fallback; disabled entries are omitted from
+the model list and readiness count. Per-route `dialect` overrides remain
+startup rejections; declare the route under a matching-dialect provider.
 
 Any other table (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`,
 `[capabilities.*]`, …) or unknown key — including `litellm_kwargs` and other
@@ -445,8 +447,9 @@ streamed output), `temperature`, `top_p`, `max_tokens`/`maxOutputTokens`,
 compatibility only (the client cannot select lossy). Gemini-source
 `stopSequences` shape is validated first (array of non-empty strings,
 malformed 400 in both modes; more than five entries is 400 in both modes
-before loss planning), then diagnosed as a dropped loss for the Anthropic
-destination, which has no stop-sequence contract. There are no provider
+before loss planning), then maps exactly to Anthropic `stop_sequences`.
+Anthropic-source stop sequences map exactly to Gemini within its five-entry
+cap; larger source lists are diagnosed as a loss. There are no provider
 version floors. IDs are shared opaque bounded strings preserved exactly;
 function *names* keep the `[A-Za-z0-9_-]{1,64}` grammar while opaque call
 ids carry no character-grammar rewrite.
@@ -478,9 +481,9 @@ before the order changes rather than buffering a generation; empty-args
 counting and reset/ping/closed-block handling are complete.
 
 Cache accounting is exactly once with no invented Gemini write bucket:
-Gemini `promptTokenCount` (which already includes the cached share) plus
-`cachedContentTokenCount` maps to Anthropic `input_tokens` plus
-`cache_read_input_tokens`; the reverse maps Anthropic `input_tokens` plus
+Gemini prompt 12 with cached share 4 maps to Anthropic `input_tokens:8`
+and `cache_read_input_tokens:4`; the cached share is subtracted once.
+The reverse maps Anthropic `input_tokens` plus
 `cache_creation_input_tokens` plus `cache_read_input_tokens` into Gemini
 `promptTokenCount`, reporting only the read share separately.
 `cache_creation` output aggregates into the prompt and is never placed in an
@@ -638,10 +641,13 @@ reviewed harness paths are covered — no full-feature-matrix or production
 validation is claimed. Also deferred: discovery, catalogs and persistence;
 session affinity; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; full CLI
-parity. The reviewed M4.1 first slice (static snapshot, disabled-reserved
-routes, models-list auth, usable readiness + CLI) is in progress in separate
-worktrees and is not integrated here; diagnostics stays deferred to preserve
-the Python schema, with no workers, discovery, or affinity in this build.
+parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
+and usable readiness rule shared with the offline CLI are integrated.
+Snapshots copy their inputs and returned route data; all ingress uses the
+same resolver. Independent external M4.1 contracts are being prepared.
+Diagnostics stays deferred to preserve the Python schema, with no refresh
+workers, discovery, or affinity in this build. CLI readiness still uses
+the current exit codes 0/1 rather than Python's full 0/3/4 contract.
 `count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; undeclared `count_tokens` on an Anthropic-compatible
 provider whose base is not exactly `https://api.anthropic.com` stays 400

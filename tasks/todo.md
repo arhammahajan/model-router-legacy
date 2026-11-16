@@ -96,8 +96,8 @@ the claimed ordinary text/function-tools scope. Operational parity,
 expanded tools and cutover remain unfinished; see plan.md. Python remains
 the production baseline: ordinary function tools only, no media/reasoning
 variants, no opaque provider ids or signatures beyond exact preservation of
-supplied call ids, no thought controls. The reviewed M4.1 first slice is in
-progress in separate worktrees and is not integrated here.
+supplied call ids, no thought controls. The first M4.1 static-registry slice is
+integrated; independent external contracts remain in progress.
 
 - [x] Responses↔Chat integration verified: full Go conformance suite,
   runner unit tests, fresh race tests, build, vet and formatting pass.
@@ -161,3 +161,10 @@ progress in separate worktrees and is not integrated here.
   four Anthropic-ingress fixture assertions corrected to use the client
   dialect (text-before-tool order, ingress-dialect shapes). The accepted
   173-case twelve-bridge baseline stays green (runner is source of count).
+
+- [x] M4.1 static snapshot: copied inputs/outputs, one resolver for all
+  ingress, disabled names/aliases reserved before dynamic fallback,
+  authenticated enabled-only model listing in config order, usable named
+  route readiness shared with the offline CLI. Mutation checks prove the
+  disabled-route, metadata-isolation and listing-auth regressions.
+- [ ] Independent external M4.1 acceptance; contracts in a separate worktree.
