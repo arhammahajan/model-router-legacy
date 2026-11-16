@@ -17,10 +17,10 @@ func chatChoice(finish, msg string) string {
 
 func usageTriple(prompt, completion int) string {
 	total := prompt + completion
-	return `{"prompt_tokens":` + itoa(prompt) + `,"completion_tokens":` + itoa(completion) + `,"total_tokens":` + itoa(total) + `}`
+	return `{"prompt_tokens":` + g2cItoa(prompt) + `,"completion_tokens":` + g2cItoa(completion) + `,"total_tokens":` + g2cItoa(total) + `}`
 }
 
-func itoa(n int) string {
+func g2cItoa(n int) string {
 	if n == 0 {
 		return "0"
 	}
@@ -207,7 +207,7 @@ func TestChatToGeminiRejectsUnrepresentable(t *testing.T) {
 		if i > 0 {
 			many += ","
 		}
-		many += `{"id":"c` + itoa(i) + `","type":"function","function":{"name":"f","arguments":"{}"}}`
+		many += `{"id":"c` + g2cItoa(i) + `","type":"function","function":{"name":"f","arguments":"{}"}}`
 	}
 	expectGemini502(t, chatEnvelope(chatChoice(`"tool_calls"`, many+`]`), usageTriple(1, 1)))
 }

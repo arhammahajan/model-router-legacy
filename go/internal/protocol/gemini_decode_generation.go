@@ -1,0 +1,455 @@
+// Gemini ingress generation controls: temperature/top_p/max tokens/stop
+// mapping plus reviewed losses for the remaining generationConfig members.
+// See gemini_decode.go for the request entry point and alias/identity policies.
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"sort"
+)
+
+func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterError {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return d.bad("'generationConfig' must be an object")
+	}
+	obj, rerr := gdecObject(m, map[string]bool{
+		"stopSequences": true, "responseMimeType": true, "responseSchema": true,
+		"responseJsonSchema": true, "responseModalities": true, "candidateCount": true,
+		"maxOutputTokens": true, "temperature": true, "topP": true, "topK": true,
+		"seed": true, "presencePenalty": true, "frequencyPenalty": true,
+		"responseLogprobs": true, "logprobs": true, "enableEnhancedCivicAnswers": true,
+		"speechConfig": true, "thinkingConfig": true, "mediaResolution": true,
+		"imageConfig": true, "audioTimestamp": true,
+	}, "generationConfig")
+	if rerr != nil {
+		return rerr
+	}
+	num := func(key string, min, max float64) (float64, bool, *RouterError) {
+		v, ok := obj[key]
+		if !ok || isNull(v) {
+			return 0, false, nil
+		}
+		f, rerr := jsonFinite(v, fmt.Sprintf("'generationConfig.%s' must be a number", key))
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if f < min || f > max {
+			return 0, false, d.bad(fmt.Sprintf("'generationConfig.%s' is outside the supported numeric range", key))
+		}
+		return f, true, nil
+	}
+	intKey := func(key string, low int64) (int64, bool, *RouterError) {
+		v, ok := obj[key]
+		if !ok || isNull(v) {
+			return 0, false, nil
+		}
+		i, rerr := jsonInt(v, fmt.Sprintf("'generationConfig.%s' must be an integer", key))
+		if rerr != nil || i < low {
+			return 0, false, d.bad(fmt.Sprintf("'generationConfig.%s' must be an integer at least %d", key, low))
+		}
+		return i, true, nil
+	}
+	if f, ok, rerr := num("temperature", 0, 2); rerr != nil {
+		return rerr
+	} else if ok {
+		v := f
+		g.Temperature = &v
+	}
+	if f, ok, rerr := num("topP", 0, 1); rerr != nil {
+		return rerr
+	} else if ok {
+		v := f
+		g.TopP = &v
+	}
+	if i, ok, rerr := intKey("maxOutputTokens", 1); rerr != nil {
+		return rerr
+	} else if ok {
+		v := int(i)
+		g.MaxTokens = &v
+	}
+	if v, ok := obj["stopSequences"]; ok && !isNull(v) {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(v, &arr); err != nil {
+			return d.bad("'generationConfig.stopSequences' must be an array of strings")
+		}
+		for _, e := range arr {
+			var s string
+			if err := json.Unmarshal(e, &s); err != nil || s == "" {
+				return d.bad("'generationConfig.stopSequences' must contain non-empty strings")
+			}
+			g.Stop = append(g.Stop, s)
+		}
+	}
+	// Portable controls end here. Everything below is validated for shape
+	// and then diagnosed as a loss (strict refuses, lossy drops) or
+	// refused outright where no honest mapping exists.
+	if i, ok, rerr := intKey("topK", 0); rerr != nil {
+		return rerr
+	} else if ok {
+		_ = i
+		d.loseDrop("generationConfig.topK", "no reviewed bridge mapping")
+	}
+	if _, ok, rerr := intKey("seed", -9223372036854775807-1); rerr != nil {
+		return rerr
+	} else if ok {
+		d.loseDrop("generationConfig.seed", "the Go Chat encoder carries no seed control")
+	}
+	for _, k := range []string{"presencePenalty", "frequencyPenalty"} {
+		if f, ok, rerr := num(k, -2, 2); rerr != nil {
+			return rerr
+		} else if ok {
+			_ = f
+			d.loseDrop("generationConfig."+k, "the Go Chat encoder carries no penalty control")
+		}
+	}
+	if v, ok := obj["candidateCount"]; ok && !isNull(v) {
+		i, rerr := jsonInt(v, "'generationConfig.candidateCount' must be an integer")
+		if rerr != nil || i < 1 {
+			return d.bad("'generationConfig.candidateCount' must be a positive integer")
+		}
+		if i != 1 {
+			d.loseDrop("generationConfig.candidateCount", "multiple candidates have no equivalent; one is generated")
+		}
+	}
+	if v, ok := obj["responseLogprobs"]; ok && !isNull(v) {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return d.bad("'generationConfig.responseLogprobs' must be bool")
+		}
+		if b {
+			d.loseDrop("generationConfig.responseLogprobs", "log probabilities are not translated")
+		}
+	}
+	if v, ok := obj["logprobs"]; ok && !isNull(v) {
+		i, rerr := jsonInt(v, "'generationConfig.logprobs' must be an integer")
+		if rerr != nil || i < 0 || i > 20 {
+			return d.bad("'generationConfig.logprobs' must be an integer between 0 and 20")
+		}
+		d.loseDrop("generationConfig.logprobs", "log probabilities are not translated")
+	}
+	if v, ok := obj["responseModalities"]; ok && !isNull(v) {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(v, &arr); err != nil {
+			return d.bad("'generationConfig.responseModalities' must be an array of strings")
+		}
+		for _, e := range arr {
+			var s string
+			if err := json.Unmarshal(e, &s); err != nil {
+				return d.bad("'generationConfig.responseModalities' must be an array of strings")
+			}
+			if s != "TEXT" && s != "MODALITY_UNSPECIFIED" {
+				d.loseDrop("generationConfig.responseModalities", "non-text output modalities are not produced by this destination")
+				break
+			}
+		}
+	}
+	if rerr := d.responseFormat(obj); rerr != nil {
+		return rerr
+	}
+	if v, ok := obj["thinkingConfig"]; ok && !isNull(v) {
+		if rerr := d.thinking(v); rerr != nil {
+			return rerr
+		}
+	}
+	for _, k := range []string{"speechConfig", "imageConfig", "mediaResolution"} {
+		if v, ok := obj[k]; ok && !isNull(v) {
+			var o map[string]json.RawMessage
+			if err := json.Unmarshal(v, &o); err != nil || o == nil {
+				return d.bad(fmt.Sprintf("'generationConfig.%s' must be an object", k))
+			}
+			d.loseDrop("generationConfig."+k, "this control has no equivalent on the destination")
+		}
+	}
+	if v, ok := obj["enableEnhancedCivicAnswers"]; ok && !isNull(v) {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return d.bad("'generationConfig.enableEnhancedCivicAnswers' must be bool")
+		}
+		d.loseDrop("generationConfig.enableEnhancedCivicAnswers", "this control has no equivalent on the destination")
+	}
+	if v, ok := obj["audioTimestamp"]; ok && !isNull(v) {
+		d.loseDrop("generationConfig.audioTimestamp", "this control has no equivalent on the destination")
+	}
+	return nil
+}
+
+func (d *gdecDecoder) responseFormat(obj map[string]json.RawMessage) *RouterError {
+	mimeRaw, hasMime := obj["responseMimeType"]
+	schemaRaw, hasSchema := obj["responseSchema"], false
+	if v, ok := obj["responseSchema"]; ok && !isNull(v) {
+		schemaRaw, hasSchema = v, true
+	}
+	jsonRaw, hasJSON := obj["responseJsonSchema"], false
+	if v, ok := obj["responseJsonSchema"]; ok && !isNull(v) {
+		jsonRaw, hasJSON = v, true
+	}
+	if !hasMime && !hasSchema && !hasJSON {
+		return nil
+	}
+	mime := ""
+	if hasMime && !isNull(mimeRaw) {
+		if err := json.Unmarshal(mimeRaw, &mime); err != nil {
+			return d.bad("'generationConfig.responseMimeType' must be a string")
+		}
+	}
+	if hasSchema && hasJSON {
+		return d.bad("'generationConfig' sets both responseSchema and responseJsonSchema")
+	}
+	if (hasSchema || hasJSON) && mime != "application/json" {
+		if mime == "text/x.enum" {
+			d.loseDrop("generationConfig.responseMimeType", "enum output has no equivalent")
+			return nil
+		}
+		return d.bad("'generationConfig.responseSchema' requires responseMimeType 'application/json'")
+	}
+	if hasSchema {
+		if _, rerr := gdecConvertSchema(schemaRaw, "generationConfig.responseSchema", 0, d.lim); rerr != nil {
+			return rerr
+		}
+	}
+	if hasJSON {
+		if _, rerr := gdecCompactObject("'generationConfig.responseJsonSchema'", jsonRaw, d.lim); rerr != nil {
+			return rerr
+		}
+	}
+	if mime == "" || mime == "text/plain" {
+		if !hasSchema && !hasJSON {
+			return nil
+		}
+	}
+	d.loseDrop("generationConfig.responseMimeType", "the Go Chat encoder carries no response format control")
+	return nil
+}
+
+func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return d.bad("'generationConfig.thinkingConfig' must be an object")
+	}
+	obj, rerr := gdecObject(m, map[string]bool{
+		"includeThoughts": true, "thinkingBudget": true, "thinkingLevel": true,
+	}, "generationConfig.thinkingConfig")
+	if rerr != nil {
+		return rerr
+	}
+	where := "generationConfig.thinkingConfig"
+	if v, ok := obj["includeThoughts"]; ok && !isNull(v) {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return d.bad(fmt.Sprintf("'%s.includeThoughts' must be bool", where))
+		}
+		if b {
+			d.loseDrop(where+".includeThoughts", "thought summaries have no Chat representation")
+		}
+	}
+	budgetRaw, hasBudget := obj["thinkingBudget"]
+	levelRaw, hasLevel := obj["thinkingLevel"]
+	hasBudget = hasBudget && !isNull(budgetRaw)
+	hasLevel = hasLevel && !isNull(levelRaw)
+	if hasBudget && hasLevel {
+		return d.bad(fmt.Sprintf("'%s' sets both thinkingBudget and thinkingLevel", where))
+	}
+	if hasBudget {
+		i, rerr := jsonInt(budgetRaw, "integer")
+		if rerr != nil || i < -1 {
+			return d.bad(fmt.Sprintf("'%s.thinkingBudget' must be an integer at least -1", where))
+		}
+		if i != -1 {
+			d.loseDrop(where+".thinkingBudget", "reasoning budgets have no Chat representation")
+		}
+	}
+	if hasLevel {
+		var s string
+		if err := json.Unmarshal(levelRaw, &s); err != nil {
+			return d.bad(fmt.Sprintf("'%s.thinkingLevel' must be a string", where))
+		}
+		switch s {
+		case "THINKING_LEVEL_UNSPECIFIED":
+		case "MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH":
+			d.loseDrop(where+".thinkingLevel", "reasoning levels have no Chat representation")
+		default:
+			return d.bad(fmt.Sprintf("'%s.thinkingLevel' is not a thinking level", where))
+		}
+	}
+	return nil
+}
+
+// gdecSchemaKeys is the documented Gemini Schema (OpenAPI subset) member
+// set. Unknown members are rejected, never normalized by guessing.
+func gdecSchemaKeys() map[string]bool {
+	return map[string]bool{
+		"type": true, "format": true, "title": true, "description": true,
+		"nullable": true, "enum": true, "maxItems": true, "minItems": true,
+		"properties": true, "required": true, "minProperties": true,
+		"maxProperties": true, "minLength": true, "maxLength": true,
+		"pattern": true, "example": true, "anyOf": true,
+		"propertyOrdering": true, "default": true, "items": true,
+		"minimum": true, "maximum": true,
+	}
+}
+
+var gdecSchemaInts = map[string]bool{
+	"maxItems": true, "minItems": true, "minProperties": true,
+	"maxProperties": true, "minLength": true, "maxLength": true,
+}
+
+// gdecConvertSchema validates one Gemini Schema value against the
+// documented REST shape and returns its compact form. Type names are
+// lowercased per the documented Type enum (STRING -> string, ...);
+// nullable widens the type; integer-valued bounds accept numeric strings.
+// Anything outside the documented shape is a 400, never a guessed schema.
+func gdecConvertSchema(raw json.RawMessage, where string, depth int, lim Limits) (json.RawMessage, *RouterError) {
+	bad := &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("'%s' must be a valid function schema", where)}
+	if depth > 32 {
+		return nil, bad
+	}
+	if len(raw) > lim.MaxArgsChars {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("'%s' exceeds the size bound", where)}
+	}
+	var node map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&node); err != nil || node == nil {
+		return nil, bad
+	}
+	obj, rerr := gdecObject(node, gdecSchemaKeys(), where)
+	if rerr != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: rerr.Msg}
+	}
+	result := map[string]any{}
+	for k, v := range obj {
+		if isNull(v) {
+			continue
+		}
+		switch k {
+		case "propertyOrdering":
+			continue
+		case "type":
+			var t string
+			if err := json.Unmarshal(v, &t); err != nil {
+				return nil, bad
+			}
+			switch t {
+			case "STRING", "string":
+				result["type"] = "string"
+			case "NUMBER", "number":
+				result["type"] = "number"
+			case "INTEGER", "integer":
+				result["type"] = "integer"
+			case "BOOLEAN", "boolean":
+				result["type"] = "boolean"
+			case "ARRAY", "array":
+				result["type"] = "array"
+			case "OBJECT", "object":
+				result["type"] = "object"
+			case "NULL", "null":
+				result["type"] = "null"
+			case "TYPE_UNSPECIFIED":
+				return nil, bad
+			default:
+				return nil, bad
+			}
+		case "properties":
+			var props map[string]json.RawMessage
+			if err := json.Unmarshal(v, &props); err != nil || props == nil {
+				return nil, bad
+			}
+			out := map[string]any{}
+			names := make([]string, 0, len(props))
+			for n := range props {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				c, rerr := gdecConvertSchema(props[n], where+".properties."+n, depth+1, lim)
+				if rerr != nil {
+					return nil, rerr
+				}
+				out[n] = json.RawMessage(c)
+			}
+			result["properties"] = out
+		case "items":
+			c, rerr := gdecConvertSchema(v, where+".items", depth+1, lim)
+			if rerr != nil {
+				return nil, rerr
+			}
+			result["items"] = json.RawMessage(c)
+		case "anyOf":
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil {
+				return nil, bad
+			}
+			out := make([]any, 0, len(arr))
+			for i, e := range arr {
+				c, rerr := gdecConvertSchema(e, fmt.Sprintf("%s.anyOf[%d]", where, i), depth+1, lim)
+				if rerr != nil {
+					return nil, rerr
+				}
+				out = append(out, json.RawMessage(c))
+			}
+			result["anyOf"] = out
+		default:
+			if gdecSchemaInts[k] {
+				var s string
+				if err := json.Unmarshal(v, &s); err == nil {
+					if s == "" {
+						return nil, bad
+					}
+					for i := 0; i < len(s); i++ {
+						if s[i] < '0' || s[i] > '9' {
+							return nil, bad
+						}
+					}
+					var n json.Number = json.Number(s)
+					i, err := n.Int64()
+					if err != nil {
+						return nil, bad
+					}
+					result[k] = i
+					continue
+				}
+				var f json.Number
+				if err := json.Unmarshal(v, &f); err != nil {
+					return nil, bad
+				}
+				i, err := f.Int64()
+				if err != nil {
+					return nil, bad
+				}
+				result[k] = i
+				continue
+			}
+			if k == "nullable" {
+				continue
+			}
+			var val any
+			d2 := json.NewDecoder(bytes.NewReader(v))
+			d2.UseNumber()
+			if err := d2.Decode(&val); err != nil {
+				return nil, bad
+			}
+			result[k] = val
+		}
+	}
+	if v, ok := obj["nullable"]; ok && !isNull(v) {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return nil, bad
+		}
+		if b {
+			if t, ok := result["type"].(string); ok {
+				result["type"] = []string{t, "null"}
+			} else if arr, ok := result["anyOf"].([]any); ok {
+				result["anyOf"] = append(arr, map[string]any{"type": "null"})
+			}
+		}
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return nil, bad
+	}
+	return json.RawMessage(data), nil
+}
