@@ -331,11 +331,13 @@ func DecodeAnthropicForResponses(raw []byte, lim Limits) (*Generation, []Loss, *
 }
 
 // afrDecodeTool validates one ordinary function tool for the Responses
-// destination. Unlike the Chat-target decoder (which must diagnose an
-// explicit `strict` because the old bridge has no slot for it), the
-// Responses contract carries an explicit strict flag exactly, so explicit
-// true/false are retained in the IR and only an omitted/null value — whose
-// implicit default differs across protocols — becomes a diagnosed loss.
+// destination. The Anthropic contract defaults to non-strict (strict is
+// opt-in: https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use),
+// and EncodeResponsesRequest emits an explicit strict:false for that default,
+// so omitted/null maps exactly with no semantic loss and no diagnosed loss.
+// Explicit true/false are retained exactly. The encoder prevents the
+// Responses implicit-strict normalization (which only applies when strict
+// is omitted downstream) by always sending an explicit flag.
 // Provider-native and versioned client tools have no bridge mapping and are
 // rejected specifically, in both modes.
 func afrDecodeTool(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolDef, *RouterError) {
@@ -384,12 +386,18 @@ func afrDecodeTool(i int, item map[string]json.RawMessage, lose func(string, str
 		}
 		schema = compacted
 	}
-	// Strict retention: the Responses contract carries the explicit flag
-	// exactly. Omitted/null is diagnosed because the implicit defaults
-	// differ across protocols and must never be silently equated.
+	// Strict retention: Anthropic omits strict for ordinary non-strict
+	// tools and strict:true is opt-in, so omitted/null is the known
+	// non-strict default. The Responses encoder always emits an explicit
+	// flag (false for this default), which is an exact mapping with no
+	// semantic loss and no diagnosed loss. Explicit true/false are
+	// retained exactly. This differs from a Responses *source* omitted
+	// strict, which is legitimately diagnosed when crossing to non-strict
+	// destinations because the implicit normalization differs.
 	var strictPtr *bool
 	if rawS, ok := item["strict"]; !ok || isNull(rawS) {
-		lose(prefix+".strict", "implicit strict default differs across protocols; no reviewed normalization", false)
+		v := false
+		strictPtr = &v
 	} else {
 		var b bool
 		if err := json.Unmarshal(rawS, &b); err != nil {

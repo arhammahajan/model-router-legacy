@@ -853,22 +853,27 @@ type ResponsesToAnthropicSSETranslator struct {
 	totalArgs int
 	totalText int
 	frameLen  int
+	sawCreated bool
 }
 
 type r2aStreamBlock struct {
-	kind    string // "text" | "tool"
-	itemID  string
-	outIdx  int
-	anthIdx int
-	emitted bool
-	closed  bool
-	hash    hash.Hash
-	textLen int
-	callID  string
-	name    string
-	args    strings.Builder
-	argsLen int
-	sentLen int
+	kind     string // "text" | "tool"
+	itemID   string
+	outIdx   int
+	anthIdx  int
+	emitted  bool
+	closed   bool
+	hash     hash.Hash
+	textLen  int
+	callID   string
+	name     string
+	args     strings.Builder
+	argsLen  int
+	sentLen  int
+	textDone bool
+	partDone bool
+	itemDone bool
+	argsDone bool
 }
 
 // Translate reads Responses SSE from r and writes Anthropic SSE events to w,
@@ -884,11 +889,14 @@ func (t *ResponsesToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, 
 	t.byCall = map[string]*r2aStreamBlock{}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var dataLines []string
+	var frameEvent string
 	emit := func() *RouterError {
 		data := strings.Join(dataLines, "\n")
+		evName := frameEvent
 		dataLines = nil
+		frameEvent = ""
 		t.frameLen = 0
-		return t.handlePayload(data, w, flush)
+		return t.handlePayload(data, evName, w, flush)
 	}
 	for {
 		line, err := readLineBounded(br, t.Limits.MaxFrameBytes)
@@ -912,7 +920,7 @@ func (t *ResponsesToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, 
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
 		}
 		if line == "" {
-			if len(dataLines) == 0 {
+			if len(dataLines) == 0 && frameEvent == "" {
 				t.frameLen = 0
 				continue
 			}
@@ -931,6 +939,13 @@ func (t *ResponsesToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, 
 		value = strings.TrimPrefix(value, " ")
 		switch name {
 		case "event":
+			// Named SSE event: the data payload's type must match when
+			// present. Data-only frames (no event line) remain supported
+			// per existing tests.
+			if frameEvent != "" && frameEvent != value {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			frameEvent = value
 		case "data":
 			dataLines = append(dataLines, value)
 		default:
@@ -1031,7 +1046,39 @@ func (t *ResponsesToAnthropicSSETranslator) checkRespID(ev map[string]json.RawMe
 	return nil
 }
 
-func (t *ResponsesToAnthropicSSETranslator) handlePayload(data string, w io.Writer, flush func()) *RouterError {
+// r2aCheckEventKeys rejects unknown semantic members on streaming
+// events: unknown non-null members fail, unknown null members are accepted
+// as newer defaults (matching the envelope policy).
+func r2aCheckEventKeys(ev map[string]json.RawMessage, allowed map[string]bool, what string) *RouterError {
+	for k, v := range ev {
+		if allowed[k] {
+			continue
+		}
+		if isNull(v) {
+			continue
+		}
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", what+"."+k)}
+	}
+	return nil
+}
+
+// r2aValidateStreamResponse validates a streamed response object with the
+// canonical envelope validator. Partial created/progress objects pass (only
+// unknown non-null members fail); the terminal object is fully validated by
+// the caller afterwards for required members.
+func (t *ResponsesToAnthropicSSETranslator) validateStreamResponse(obj map[string]json.RawMessage) *RouterError {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if _, rerr := r2aValidateResponseEnvelope(json.RawMessage(raw)); rerr != nil {
+		return rerr
+	}
+	return nil
+}
+
+func (t *ResponsesToAnthropicSSETranslator) handlePayload(data, frameEvent string, w io.Writer, flush func()) *RouterError {
 	if data == "[DONE]" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
@@ -1043,6 +1090,9 @@ func (t *ResponsesToAnthropicSSETranslator) handlePayload(data string, w io.Writ
 	if rawT, ok := ev["type"]; !ok || json.Unmarshal(rawT, &typ) != nil || typ == "" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
+	if frameEvent != "" && frameEvent != typ {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
 	if rerr := t.checkSeq(ev, typ); rerr != nil {
 		return rerr
 	}
@@ -1052,10 +1102,29 @@ func (t *ResponsesToAnthropicSSETranslator) handlePayload(data string, w io.Writ
 	if t.done {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after completion"}
 	}
+	// Valid start: the first event must be response.created. Queued and
+	// in_progress are lifecycle no-ops only after creation.
+	if !t.sawCreated {
+		if typ != "response.created" {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
+		}
+	}
 	switch typ {
 	case "response.created":
 		return t.onCreated(ev, w, flush)
 	case "response.queued", "response.in_progress":
+		if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "response": true}, typ); rerr != nil {
+			return rerr
+		}
+		if rawResp, ok := ev["response"]; ok && !isNull(rawResp) {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(rawResp, &obj); err != nil || obj == nil {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if rerr := t.validateStreamResponse(obj); rerr != nil {
+				return rerr
+			}
+		}
 		return nil
 	case "response.output_item.added":
 		return t.onItemAdded(ev, w, flush)
@@ -1102,14 +1171,23 @@ func r2aEventObject(ev map[string]json.RawMessage, key string) (map[string]json.
 }
 
 func (t *ResponsesToAnthropicSSETranslator) onCreated(ev map[string]json.RawMessage, w io.Writer, flush func()) *RouterError {
-	if t.started {
+	if t.sawCreated {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate stream start"}
 	}
-	// checkRespID already captured the response id; the created event must
-	// carry the response object.
-	if _, rerr := r2aEventObject(ev, "response"); rerr != nil {
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "response": true}, "response.created"); rerr != nil {
 		return rerr
 	}
+	// checkRespID already captured the response id; the created event must
+	// carry the response object, validated with the canonical envelope
+	// validator so unknown terminal semantics cannot be dropped.
+	resp, rerr := r2aEventObject(ev, "response")
+	if rerr != nil {
+		return rerr
+	}
+	if rerr := t.validateStreamResponse(resp); rerr != nil {
+		return rerr
+	}
+	t.sawCreated = true
 	return t.ensureStarted(w, flush)
 }
 
@@ -1127,6 +1205,9 @@ func (t *ResponsesToAnthropicSSETranslator) onItemAdded(ev map[string]json.RawMe
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", what)}
+	}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item": true}, "response.output_item.added"); rerr != nil {
+		return rerr
 	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
@@ -1156,6 +1237,25 @@ func (t *ResponsesToAnthropicSSETranslator) onItemAdded(ev map[string]json.RawMe
 	}
 	switch itype {
 	case "message":
+		if rerr := r2aCheckEventKeys(item, map[string]bool{"type": true, "id": true, "status": true, "role": true, "content": true}, "response.output_item.added.item"); rerr != nil {
+			return rerr
+		}
+		var role string
+		if rawRole, ok := item["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
+			return bad
+		}
+		var status string
+		if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &status) != nil || status != "in_progress" {
+			return bad
+		}
+		if rawContent, ok := item["content"]; !ok || isNull(rawContent) {
+			return bad
+		} else {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rawContent, &arr); err != nil || arr == nil || len(arr) != 0 {
+				return bad
+			}
+		}
 		b := &r2aStreamBlock{kind: "text", itemID: itemID, outIdx: outIdx, anthIdx: -1, hash: sha256.New()}
 		for _, b2 := range t.blocks {
 			if b2.outIdx == outIdx {
@@ -1172,6 +1272,31 @@ func (t *ResponsesToAnthropicSSETranslator) onItemAdded(ev map[string]json.RawMe
 		}
 		return nil
 	case "function_call":
+		if rerr := r2aCheckEventKeys(item, map[string]bool{
+			"type": true, "id": true, "call_id": true, "name": true,
+			"arguments": true, "status": true, "namespace": true,
+			"caller": true, "async": true,
+		}, "response.output_item.added.item"); rerr != nil {
+			return rerr
+		}
+		for _, k := range []string{"namespace", "caller"} {
+			if rawV, ok := item[k]; ok && !isNull(rawV) {
+				return unrepresentable(fmt.Sprintf("response.output_item.added.item.%s", k))
+			}
+		}
+		if rawA, ok := item["async"]; ok && !isNull(rawA) {
+			var bAsync bool
+			if err := json.Unmarshal(rawA, &bAsync); err != nil {
+				return bad
+			}
+			if bAsync {
+				return unrepresentable("response.output_item.added.item.async")
+			}
+		}
+		var status string
+		if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &status) != nil || status != "in_progress" {
+			return bad
+		}
 		var callID, name string
 		if rawC, ok := item["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || strings.TrimSpace(callID) == "" {
 			return bad
@@ -1246,6 +1371,9 @@ func (t *ResponsesToAnthropicSSETranslator) findBlock(itemID string, outIdx int)
 
 func (t *ResponsesToAnthropicSSETranslator) onPartAdded(ev map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "content_index": true, "part": true}, "response.content_part.added"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1258,10 +1386,27 @@ func (t *ResponsesToAnthropicSSETranslator) onPartAdded(ev map[string]json.RawMe
 	if rerr != nil {
 		return rerr
 	}
+	if rerr := r2aCheckEventKeys(part, map[string]bool{"type": true, "text": true, "annotations": true, "logprobs": true}, "response.content_part.added.part"); rerr != nil {
+		return rerr
+	}
 	var ptype string
 	if rawT, ok := part["type"]; !ok || json.Unmarshal(rawT, &ptype) != nil || ptype != "output_text" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.added.part.type")}
+	}
+	if rawAnn, ok := part["annotations"]; ok && !isNull(rawAnn) {
+		var anns []json.RawMessage
+		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.added.part.annotations")}
+		}
+	}
+	if rawLP, ok := part["logprobs"]; ok && !isNull(rawLP) {
+		var lps []json.RawMessage
+		if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.added.part.logprobs")}
+		}
 	}
 	var itemID string
 	if rawID, ok := ev["item_id"]; ok && !isNull(rawID) {
@@ -1269,9 +1414,25 @@ func (t *ResponsesToAnthropicSSETranslator) onPartAdded(ev map[string]json.RawMe
 			return bad
 		}
 	}
+	if rawCI, ok := ev["content_index"]; ok && !isNull(rawCI) {
+		ci, rerr := responseInt(rawCI)
+		if rerr != nil {
+			return rerr
+		}
+		if ci != 0 {
+			return bad
+		}
+	}
 	b := t.findBlock(itemID, outIdx)
 	if b == nil || b.kind != "text" {
 		return bad
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
+	}
+	if b.itemDone {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after completion"}
 	}
 	return nil
 }
@@ -1297,6 +1458,9 @@ func (t *ResponsesToAnthropicSSETranslator) emitTextStart(b *r2aStreamBlock, w i
 
 func (t *ResponsesToAnthropicSSETranslator) onTextDelta(ev map[string]json.RawMessage, w io.Writer, flush func()) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "content_index": true, "delta": true, "logprobs": true}, "response.output_text.delta"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1311,9 +1475,22 @@ func (t *ResponsesToAnthropicSSETranslator) onTextDelta(ev map[string]json.RawMe
 			return bad
 		}
 	}
+	if rawCI, ok := ev["content_index"]; ok && !isNull(rawCI) {
+		ci, rerr := responseInt(rawCI)
+		if rerr != nil {
+			return rerr
+		}
+		if ci != 0 {
+			return bad
+		}
+	}
 	b := t.findBlock(itemID, outIdx)
-	if b == nil || b.kind != "text" || b.closed {
+	if b == nil || b.kind != "text" || b.closed || b.textDone || b.itemDone {
 		return bad
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
 	}
 	var delta string
 	if rawD, ok := ev["delta"]; !ok || json.Unmarshal(rawD, &delta) != nil {
@@ -1347,6 +1524,9 @@ func (t *ResponsesToAnthropicSSETranslator) onTextDelta(ev map[string]json.RawMe
 
 func (t *ResponsesToAnthropicSSETranslator) onTextDone(ev map[string]json.RawMessage, w io.Writer, flush func()) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "content_index": true, "text": true, "logprobs": true}, "response.output_text.done"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1361,9 +1541,22 @@ func (t *ResponsesToAnthropicSSETranslator) onTextDone(ev map[string]json.RawMes
 			return bad
 		}
 	}
+	if rawCI, ok := ev["content_index"]; ok && !isNull(rawCI) {
+		ci, rerr := responseInt(rawCI)
+		if rerr != nil {
+			return rerr
+		}
+		if ci != 0 {
+			return bad
+		}
+	}
 	b := t.findBlock(itemID, outIdx)
-	if b == nil || b.kind != "text" || b.closed {
+	if b == nil || b.kind != "text" || b.closed || b.textDone || b.itemDone {
 		return bad
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
 	}
 	var text string
 	if rawT, ok := ev["text"]; !ok || json.Unmarshal(rawT, &text) != nil {
@@ -1385,11 +1578,15 @@ func (t *ResponsesToAnthropicSSETranslator) onTextDone(ev map[string]json.RawMes
 		return rerr
 	}
 	b.closed = true
+	b.textDone = true
 	return t.writeEvent(w, flush, "content_block_stop", map[string]any{"index": b.anthIdx})
 }
 
 func (t *ResponsesToAnthropicSSETranslator) onPartDone(ev map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "content_index": true, "part": true}, "response.content_part.done"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1408,14 +1605,47 @@ func (t *ResponsesToAnthropicSSETranslator) onPartDone(ev map[string]json.RawMes
 	if b == nil || b.kind != "text" {
 		return bad
 	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
+	}
+	if b.partDone || b.itemDone {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if rawCI, ok := ev["content_index"]; ok && !isNull(rawCI) {
+		ci, rerr := responseInt(rawCI)
+		if rerr != nil {
+			return rerr
+		}
+		if ci != 0 {
+			return bad
+		}
+	}
 	part, rerr := r2aEventObject(ev, "part")
 	if rerr != nil {
+		return rerr
+	}
+	if rerr := r2aCheckEventKeys(part, map[string]bool{"type": true, "text": true, "annotations": true, "logprobs": true}, "response.content_part.done.part"); rerr != nil {
 		return rerr
 	}
 	var ptype string
 	if rawT, ok := part["type"]; !ok || json.Unmarshal(rawT, &ptype) != nil || ptype != "output_text" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.done.part.type")}
+	}
+	if rawAnn, ok := part["annotations"]; ok && !isNull(rawAnn) {
+		var anns []json.RawMessage
+		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.done.part.annotations")}
+		}
+	}
+	if rawLP, ok := part["logprobs"]; ok && !isNull(rawLP) {
+		var lps []json.RawMessage
+		if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.content_part.done.part.logprobs")}
+		}
 	}
 	rawT, ok := part["text"]
 	if !ok || isNull(rawT) {
@@ -1430,11 +1660,15 @@ func (t *ResponsesToAnthropicSSETranslator) onPartDone(ev map[string]json.RawMes
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned an inconsistent terminal payload"}
 	}
+	b.partDone = true
 	return nil
 }
 
 func (t *ResponsesToAnthropicSSETranslator) onArgsDelta(ev map[string]json.RawMessage, w io.Writer, flush func()) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "delta": true}, "response.function_call_arguments.delta"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1450,8 +1684,12 @@ func (t *ResponsesToAnthropicSSETranslator) onArgsDelta(ev map[string]json.RawMe
 		}
 	}
 	b := t.findBlock(itemID, outIdx)
-	if b == nil || b.kind != "tool" || b.closed || !b.emitted {
+	if b == nil || b.kind != "tool" || b.closed || b.argsDone || b.itemDone || !b.emitted {
 		return bad
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
 	}
 	var delta string
 	if rawD, ok := ev["delta"]; !ok || json.Unmarshal(rawD, &delta) != nil {
@@ -1480,6 +1718,9 @@ func (t *ResponsesToAnthropicSSETranslator) onArgsDelta(ev map[string]json.RawMe
 
 func (t *ResponsesToAnthropicSSETranslator) onArgsDone(ev map[string]json.RawMessage, w io.Writer, flush func()) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item_id": true, "arguments": true}, "response.function_call_arguments.done"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1495,8 +1736,12 @@ func (t *ResponsesToAnthropicSSETranslator) onArgsDone(ev map[string]json.RawMes
 		}
 	}
 	b := t.findBlock(itemID, outIdx)
-	if b == nil || b.kind != "tool" || b.closed || !b.emitted {
+	if b == nil || b.kind != "tool" || b.closed || b.argsDone || b.itemDone || !b.emitted {
 		return bad
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
 	}
 	var s string
 	if rawA, ok := ev["arguments"]; !ok || json.Unmarshal(rawA, &s) != nil {
@@ -1525,11 +1770,15 @@ func (t *ResponsesToAnthropicSSETranslator) onArgsDone(ev map[string]json.RawMes
 	b.args.Write(compactGot)
 	b.argsLen = len(compactGot)
 	b.closed = true
+	b.argsDone = true
 	return t.writeEvent(w, flush, "content_block_stop", map[string]any{"index": b.anthIdx})
 }
 
 func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "output_index": true, "item": true}, "response.output_item.done"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := ev["output_index"]
 	if !ok || isNull(rawIdx) {
 		return bad
@@ -1556,10 +1805,41 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 	if b == nil {
 		return bad
 	}
+	if b.itemDone {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if itemID != "" && b.itemID != "" && itemID != b.itemID {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
+	}
 	switch itype {
 	case "message":
 		if b.kind != "text" {
 			return bad
+		}
+		if rerr := r2aCheckEventKeys(item, map[string]bool{"type": true, "id": true, "status": true, "role": true, "content": true}, "response.output_item.done.item"); rerr != nil {
+			return rerr
+		}
+		var role string
+		if rawRole, ok := item["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
+			return bad
+		}
+		var st string
+		if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
+			return bad
+		}
+		if rawID, ok := item["id"]; ok && !isNull(rawID) {
+			var mid string
+			if err := json.Unmarshal(rawID, &mid); err != nil || mid != b.itemID {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned conflicting response item identities"}
+			}
+		} else if b.itemID != "" {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream returned conflicting response item identities"}
+		}
+		if !b.textDone {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 		}
 		rawContent, ok := item["content"]
 		if !ok || isNull(rawContent) {
@@ -1598,6 +1878,13 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 							Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.output_item.done.item.annotations")}
 					}
 				}
+				if rawLP, ok := part["logprobs"]; ok && !isNull(rawLP) {
+					var lps []json.RawMessage
+					if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
+						return &RouterError{Status: 502, Code: CodeUpstreamBad,
+							Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.output_item.done.item.logprobs")}
+					}
+				}
 				sb.WriteString(s)
 			case "refusal":
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -1612,9 +1899,47 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned an inconsistent terminal payload"}
 		}
+		b.itemDone = true
 	case "function_call":
 		if b.kind != "tool" {
 			return bad
+		}
+		if rerr := r2aCheckEventKeys(item, map[string]bool{
+			"type": true, "id": true, "call_id": true, "name": true,
+			"arguments": true, "status": true, "namespace": true,
+			"caller": true, "async": true,
+		}, "response.output_item.done.item"); rerr != nil {
+			return rerr
+		}
+		for _, k := range []string{"namespace", "caller"} {
+			if rawV, ok := item[k]; ok && !isNull(rawV) {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.output_item.done.item."+k)}
+			}
+		}
+		if rawA, ok := item["async"]; ok && !isNull(rawA) {
+			var bAsync bool
+			if err := json.Unmarshal(rawA, &bAsync); err != nil {
+				return bad
+			}
+			if bAsync {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.output_item.done.item.async")}
+			}
+		}
+		var st string
+		if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
+			return bad
+		}
+		if rawID, ok := item["id"]; ok && !isNull(rawID) {
+			var iid string
+			if err := json.Unmarshal(rawID, &iid); err != nil || iid != b.itemID {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned conflicting tool call identities"}
+			}
+		} else if b.itemID != "" {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream returned conflicting tool call identities"}
 		}
 		var callID, name string
 		if rawC, ok := item["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || callID != b.callID {
@@ -1649,6 +1974,7 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned an inconsistent terminal payload"}
 		}
+		b.itemDone = true
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.output_item.done.item.type")}
@@ -1658,8 +1984,19 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 
 func (t *ResponsesToAnthropicSSETranslator) onTerminal(ev map[string]json.RawMessage, incomplete bool, w io.Writer, flush func()) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := r2aCheckEventKeys(ev, map[string]bool{"type": true, "sequence_number": true, "response": true}, "response.completed"); rerr != nil {
+		// Both completed and incomplete share the envelope shape; the
+		// feature name stays canonical for diagnostics.
+		return rerr
+	}
 	resp, rerr := r2aEventObject(ev, "response")
 	if rerr != nil {
+		return rerr
+	}
+	// Full envelope validation with the canonical source validator: unknown
+	// terminal semantics (background, service tools, future features) fail
+	// instead of being silently dropped.
+	if rerr := t.validateStreamResponse(resp); rerr != nil {
 		return rerr
 	}
 	var status string
@@ -1762,14 +2099,19 @@ func (t *ResponsesToAnthropicSSETranslator) onTerminal(ev map[string]json.RawMes
 }
 
 // checkTerminalOutput validates the repeated full payload in the terminal
-// event against the streamed blocks: same blocks in the same order, text
-// matching by hash (never retained), tool arguments matching compactly.
-// The terminal payload must not introduce new blocks or drop streamed ones.
+// event against the streamed blocks: same blocks in the same output order
+// (sorted by output_index), text matching by hash (never retained), tool
+// arguments matching compactly. Item identities, roles, statuses and
+// content indexes are matched across added/done/terminal; populated
+// annotations/logprobs, reasoning/media/private fields and namespaced,
+// caller or async tool semantics fail. The terminal payload must not
+// introduce new blocks or drop streamed ones.
 func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	type termBlock struct {
 		kind   string
 		text   string
+		itemID string
 		callID string
 		name   string
 		args   string
@@ -1790,6 +2132,18 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 			}, fmt.Sprintf("response.completed.output[%d]", oi))
 			if rerr != nil {
 				return rerr
+			}
+			var mid string
+			if rawID, ok := msg["id"]; !ok || isNull(rawID) || json.Unmarshal(rawID, &mid) != nil || strings.TrimSpace(mid) == "" {
+				return bad
+			}
+			var role string
+			if rawRole, ok := msg["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
+				return bad
+			}
+			var st string
+			if rawSt, ok := msg["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
+				return bad
 			}
 			rawContent, ok := msg["content"]
 			if !ok || isNull(rawContent) {
@@ -1828,6 +2182,13 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 								Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed.annotations")}
 						}
 					}
+					if rawLP, ok := part["logprobs"]; ok && !isNull(rawLP) {
+						var lps []json.RawMessage
+						if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
+							return &RouterError{Status: 502, Code: CodeUpstreamBad,
+								Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed.logprobs")}
+						}
+					}
 					sb.WriteString(s)
 				case "refusal":
 					return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -1837,9 +2198,10 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 						Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed.type")}
 				}
 			}
-			if sb.Len() > 0 || len(parts) > 0 {
-				terms = append(terms, termBlock{kind: "text", text: sb.String(), closed: true})
+			if sb.Len() == 0 && len(parts) == 0 {
+				return bad
 			}
+			terms = append(terms, termBlock{kind: "text", text: sb.String(), itemID: mid, closed: true})
 		case "function_call":
 			fc, rerr := r2aStrictObject(raw, map[string]bool{
 				"type": true, "id": true, "call_id": true, "name": true,
@@ -1847,6 +2209,30 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 			}, fmt.Sprintf("response.completed.output[%d]", oi))
 			if rerr != nil {
 				return rerr
+			}
+			for _, k := range []string{"namespace", "caller"} {
+				if rawV, ok := fc[k]; ok && !isNull(rawV) {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed."+k)}
+				}
+			}
+			if rawA, ok := fc["async"]; ok && !isNull(rawA) {
+				var bAsync bool
+				if err := json.Unmarshal(rawA, &bAsync); err != nil {
+					return bad
+				}
+				if bAsync {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed.async")}
+				}
+			}
+			var iid string
+			if rawI, ok := fc["id"]; !ok || isNull(rawI) || json.Unmarshal(rawI, &iid) != nil || strings.TrimSpace(iid) == "" {
+				return bad
+			}
+			var st string
+			if rawSt, ok := fc["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
+				return bad
 			}
 			var callID, name string
 			if rawC, ok := fc["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || callID == "" {
@@ -1864,27 +2250,36 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 			if strings.TrimSpace(s) == "" {
 				s = "{}"
 			}
-			terms = append(terms, termBlock{kind: "tool", callID: callID, name: name, args: s, closed: true})
+			terms = append(terms, termBlock{kind: "tool", itemID: iid, callID: callID, name: name, args: s, closed: true})
 		default:
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream response feature %q has no Anthropic representation", "response.completed.type")}
 		}
 	}
+	// Streamed blocks sorted by output_index define the canonical order;
+	// every block must have completed its full lifecycle (emitted, closed,
+	// item done) before the terminal.
+	sorted := append([]*r2aStreamBlock(nil), t.blocks...)
+	for i := 1; i < len(sorted); i++ {
+		for j := i; j > 0 && sorted[j].outIdx < sorted[j-1].outIdx; j-- {
+			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+		}
+	}
 	var streamed []termBlock
-	for _, b := range t.blocks {
+	for _, b := range sorted {
 		if !b.emitted {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream ended with an unfinished block"}
 		}
-		if !b.closed {
+		if !b.closed || !b.itemDone {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream ended with an unfinished block"}
 		}
 		switch b.kind {
 		case "text":
-			streamed = append(streamed, termBlock{kind: "text", text: string(b.hash.Sum(nil)), closed: true})
+			streamed = append(streamed, termBlock{kind: "text", text: string(b.hash.Sum(nil)), itemID: b.itemID, closed: true})
 		case "tool":
-			streamed = append(streamed, termBlock{kind: "tool", callID: b.callID, name: b.name, args: b.args.String(), closed: true})
+			streamed = append(streamed, termBlock{kind: "tool", itemID: b.itemID, callID: b.callID, name: b.name, args: b.args.String(), closed: true})
 		}
 	}
 	if len(terms) != len(streamed) {
@@ -1895,6 +2290,10 @@ func (t *ResponsesToAnthropicSSETranslator) checkTerminalOutput(items []json.Raw
 		if terms[i].kind != streamed[i].kind {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream returned an inconsistent terminal payload"}
+		}
+		if terms[i].itemID != streamed[i].itemID {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream returned conflicting response item identities"}
 		}
 		if terms[i].kind == "text" {
 			sum := sha256.Sum256([]byte(terms[i].text))

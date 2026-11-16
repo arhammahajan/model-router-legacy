@@ -168,23 +168,37 @@ func TestAFRStrictRetention(t *testing.T) {
 	if len(body.Tools) != 2 || !body.Tools[0].Strict || body.Tools[1].Strict {
 		t.Fatalf("strict not honored on wire: %s", out)
 	}
-	// Omitted strict is diagnosed (defaults differ); lossy falls back to
-	// the Anthropic non-strict default of false.
+	// Omitted strict is the known Anthropic non-strict default: exact
+	// mapping to explicit false on the wire, no diagnosed loss. Strict
+	// mode must accept ordinary tools without a strict member.
 	g2, losses2 := mustDecodeAnthropicForResponses(t, `{"model":"m","max_tokens":8,
 		"messages":[{"role":"user","content":"hi"}],
 		"tools":[{"name":"t","input_schema":{"type":"object"}}]}`)
-	if !lossFields(losses2)["tools[0].strict"] {
-		t.Fatalf("omitted strict must be diagnosed: %v", losses2)
+	if len(losses2) != 0 {
+		t.Fatalf("omitted strict must be exact, no loss: %v", losses2)
 	}
-	if _, rerr := EnforcePolicy(losses2, false); rerr == nil {
-		t.Fatalf("strict must refuse omitted-strict")
+	if g2.Tools[0].Strict == nil || *g2.Tools[0].Strict {
+		t.Fatalf("omitted strict must default to explicit false: %+v", g2.Tools[0])
+	}
+	if _, rerr := EnforcePolicy(losses2, false); rerr != nil {
+		t.Fatalf("strict must accept omitted-strict: %v", rerr)
 	}
 	out2, rerr := EncodeResponsesRequest(g2, "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
 	if !strings.Contains(string(out2), `"strict":false`) {
-		t.Fatalf("lossy fallback must be explicit false: %s", out2)
+		t.Fatalf("omitted strict must emit explicit false: %s", out2)
+	}
+	// Explicit null is also the non-strict default: exact, no loss.
+	g3, losses3 := mustDecodeAnthropicForResponses(t, `{"model":"m","max_tokens":8,
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"name":"t","input_schema":{"type":"object"},"strict":null}]}`)
+	if len(losses3) != 0 {
+		t.Fatalf("null strict must be exact, no loss: %v", losses3)
+	}
+	if g3.Tools[0].Strict == nil || *g3.Tools[0].Strict {
+		t.Fatalf("null strict must default to explicit false: %+v", g3.Tools[0])
 	}
 	mustFailAnthropicForResponses(t, `{"model":"m","max_tokens":8,
 		"messages":[{"role":"user","content":"hi"}],

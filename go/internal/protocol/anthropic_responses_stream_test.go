@@ -466,3 +466,116 @@ func TestR2AStreamNoReadPastTerminal(t *testing.T) {
 		t.Fatalf("read past terminal: consumed %d of %d frames", rdr.idx, len(frames)+1)
 	}
 }
+
+func r2aTerminalWithOutput(seq int, output []any, usage map[string]any, mutateResp func(map[string]any)) string {
+	typ := "response.completed"
+	resp := map[string]any{"id": "resp_up", "object": "response", "model": "up-model",
+		"status": "completed", "error": nil, "output": output, "usage": usage}
+	if mutateResp != nil {
+		mutateResp(resp)
+	}
+	data, _ := json.Marshal(map[string]any{"type": typ, "sequence_number": seq, "response": resp})
+	return "data: " + string(data) + "\n\n"
+}
+
+func TestR2AStreamTerminalIdentityMismatch(t *testing.T) {
+	base := func(output []any) string {
+		return r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
+			r2aTextDelta(3, 0, "Hello") + r2aTextDone(4, 0, "Hello") + r2aPartDone(5, 0, "Hello") +
+			r2aTextItemDone(6, 0, "Hello")
+	}
+	// Mutated terminal id: msg_1 -> changed must fail without success marker.
+	changedID := []any{map[string]any{"type": "message", "id": "changed", "status": "completed", "role": "assistant",
+		"content": []any{map[string]any{"type": "output_text", "text": "Hello", "annotations": []any{}, "logprobs": []any{}}}}}
+	if out, rerr := runR2AStream(t, base(nil)+r2aTerminal(7, false, changedID, r2aUsage()), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("mutated terminal id must fail 502, got %v (%s)", rerr, out)
+	} else if strings.Contains(out, "message_stop") {
+		t.Fatalf("mutated id must not emit success marker")
+	}
+	// Mutated role: assistant -> user must fail.
+	userRole := []any{map[string]any{"type": "message", "id": "msg_1", "status": "completed", "role": "user",
+		"content": []any{map[string]any{"type": "output_text", "text": "Hello", "annotations": []any{}, "logprobs": []any{}}}}}
+	if out, rerr := runR2AStream(t, base(nil)+r2aTerminal(7, false, userRole, r2aUsage()), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("mutated terminal role must fail 502, got %v (%s)", rerr, out)
+	} else if strings.Contains(out, "message_stop") {
+		t.Fatalf("mutated role must not emit success marker")
+	}
+	// Nonempty logprobs in terminal part must fail.
+	lpText := []any{map[string]any{"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+		"content": []any{map[string]any{"type": "output_text", "text": "Hello", "annotations": []any{}, "logprobs": []any{map[string]any{"x": 1}}}}}}
+	if out, rerr := runR2AStream(t, base(nil)+r2aTerminal(7, false, lpText, r2aUsage()), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("terminal logprobs must fail 502, got %v (%s)", rerr, out)
+	} else if strings.Contains(out, "message_stop") {
+		t.Fatalf("terminal logprobs must not emit success marker")
+	}
+	// Unknown terminal envelope feature must fail (canonical validator).
+	unknownEnv := base(nil) + r2aTerminalWithOutput(7, r2aTextOutput("Hello"), r2aUsage(), func(resp map[string]any) {
+		resp["background"] = true
+	})
+	if out, rerr := runR2AStream(t, unknownEnv, DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("unknown terminal envelope must fail 502, got %v (%s)", rerr, out)
+	} else if strings.Contains(out, "message_stop") {
+		t.Fatalf("unknown envelope must not emit success marker")
+	}
+	// Namespaced tool semantics in terminal must fail.
+	nsTool := []any{map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "t",
+		"arguments": "{}", "status": "completed", "namespace": "ns"}}
+	toolBase := r2aCreated(0) + r2aToolItemAdded(1, 0, "fc_1", "call_1", "t") +
+		r2aArgsDone(2, 0, "fc_1", "{}") + r2aToolItemDone(3, 0, "fc_1", "call_1", "t", "{}")
+	if out, rerr := runR2AStream(t, toolBase+r2aTerminal(4, false, nsTool, r2aUsage()), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("namespaced terminal tool must fail 502, got %v (%s)", rerr, out)
+	} else if strings.Contains(out, "message_stop") {
+		t.Fatalf("namespaced tool must not emit success marker")
+	}
+}
+
+func TestR2AStreamLifecycleGuards(t *testing.T) {
+	full := func() string {
+		return r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
+			r2aTextDelta(3, 0, "Hi") + r2aTextDone(4, 0, "Hi") + r2aPartDone(5, 0, "Hi") +
+			r2aTextItemDone(6, 0, "Hi") + r2aTerminal(7, false, r2aTextOutput("Hi"), r2aUsage())
+	}
+	// Missing initial created must fail.
+	noCreated := r2aTextItemAdded(0, 0) + r2aTerminal(1, false, r2aTextOutput("Hi"), r2aUsage())
+	if _, rerr := runR2AStream(t, noCreated, DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("missing created must fail, got %v", rerr)
+	}
+	// Duplicate created must fail.
+	if _, rerr := runR2AStream(t, r2aCreated(0)+r2aCreated(1)+full()[len(r2aCreated(0)):], DefaultLimits()); rerr == nil {
+		t.Fatalf("duplicate created must fail")
+	}
+	// Duplicate output_text.done must fail.
+	dupDone := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aTextDelta(2, 0, "Hi") +
+		r2aTextDone(3, 0, "Hi") + r2aTextDone(4, 0, "Hi")
+	if _, rerr := runR2AStream(t, dupDone, DefaultLimits()); rerr == nil {
+		t.Fatalf("duplicate text done must fail")
+	}
+	// Delta after done must fail.
+	afterDone := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aTextDelta(2, 0, "Hi") +
+		r2aTextDone(3, 0, "Hi") + r2aTextDelta(4, 0, "more")
+	if _, rerr := runR2AStream(t, afterDone, DefaultLimits()); rerr == nil {
+		t.Fatalf("delta after done must fail")
+	}
+	// Unknown event member must fail even in an otherwise valid stream.
+	unknownFull := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
+		r2aSSEFrame(map[string]any{"type": "response.output_text.delta", "sequence_number": 3,
+			"output_index": 0, "item_id": "msg_1", "delta": "Hi", "mystery": 1}) +
+		r2aTextDone(4, 0, "Hi") + r2aPartDone(5, 0, "Hi") +
+		r2aTextItemDone(6, 0, "Hi") + r2aTerminal(7, false, r2aTextOutput("Hi"), r2aUsage())
+	if out, rerr := runR2AStream(t, unknownFull, DefaultLimits()); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("unknown event member must fail, got %v (%s)", rerr, out)
+	}
+	// Named SSE event must match data.type; mismatch fails, data-only passes.
+	// Full valid stream with one mismatched named event must fail (currently
+	// passes because the event line is ignored).
+	namedMismatchFull := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
+		"event: response.output_text.delta\n" + r2aSSEFrame(map[string]any{
+			"type": "response.output_text.done", "sequence_number": 3,
+			"output_index": 0, "item_id": "msg_1", "text": "Hi", "logprobs": []any{}}) +
+		r2aPartDone(4, 0, "Hi") + r2aTextItemDone(5, 0, "Hi") +
+		r2aTerminal(6, false, r2aTextOutput("Hi"), r2aUsage())
+	if _, rerr := runR2AStream(t, namedMismatchFull, DefaultLimits()); rerr == nil {
+		t.Fatalf("event/type mismatch must fail")
+	}
+	_ = full
+}
