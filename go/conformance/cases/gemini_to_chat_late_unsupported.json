@@ -1,0 +1,82 @@
+{
+  "name": "gemini_to_chat_late_unsupported",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"gem-chat\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
+  "upstream": {
+    "raw_body": {
+      "id": "chatcmpl-up",
+      "object": "chat.completion",
+      "created": 1,
+      "model": "gpt-4o-mini",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_up_1",
+                "type": "function",
+                "function": {
+                  "name": "get_time",
+                  "arguments": "not-json{{{"
+                }
+              }
+            ]
+          },
+          "finish_reason": "tool_calls"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 7,
+        "completion_tokens": 3,
+        "total_tokens": 10
+      }
+    }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1beta/models/gem-chat:generateContent",
+    "body": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Hi"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "functionDeclarations": [
+            {
+              "name": "get_time",
+              "parametersJsonSchema": {
+                "type": "object"
+              }
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "candidateCount": 1
+      }
+    }
+  },
+  "expect": {
+    "status": 502,
+    "client_text_contains": [
+      "error"
+    ],
+    "client_text_absent": [
+      "Traceback",
+      "\"finishReason\":\"STOP\""
+    ],
+    "upstream": {
+      "path": "/chat/completions",
+      "exact_requests": 1
+    }
+  }
+}

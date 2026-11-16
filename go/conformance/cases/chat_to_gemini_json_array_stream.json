@@ -1,0 +1,54 @@
+{
+  "name": "chat_to_gemini_json_array_stream",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "upstream": {
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "raw_body": "[{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}],\"role\":\"model\"},\"index\":0}]},{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"b\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3,\"totalTokenCount\":10}}]"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "bridge-gem",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "has_done": true,
+    "client_text_contains": [
+      "\"content\":\"a\"",
+      "\"content\":\"b\"",
+      "\"finish_reason\":\"stop\"",
+      "\"prompt_tokens\":7"
+    ],
+    "upstream": {
+      "path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent",
+      "exact_requests": 1,
+      "body": {
+        "paths": {
+          "contents.0.parts.0.text": "Hi"
+        },
+        "absent": [
+          "model",
+          "stream"
+        ]
+      }
+    },
+    "sse": {
+      "done": true,
+      "integrity": "chat"
+    }
+  }
+}
