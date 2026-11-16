@@ -10,7 +10,9 @@
       },
       "exact_requests": 1,
       "headers": {
-        "session-id": "sess-client-1"
+        "session-id": {
+          "absent": true
+        }
       },
       "path": "/chat/completions"
     }
@@ -54,5 +56,6 @@
         "total_tokens": 3
       }
     }
-  }
+  },
+  "_comment": "Preserve the established Go header-isolation policy: without configured affinity no client identity is forwarded. Python currently forwards this native header; that baseline difference is explicit, not a new affinity requirement."
 }
