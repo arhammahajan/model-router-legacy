@@ -81,11 +81,12 @@ Architecture correction (priority before further feature expansion):
   pass, along with the full race suite and 234 conformance cases.
 - [x] Independent Anthropic-source stream review found no blockers; integrate
   its early-tool, sticky-flush-failure, and zero-wire model-update regressions.
-- [ ] Responses-source runtime cutover is implemented but held for nine protocol
-  test failures. Review must distinguish malformed fixture lifecycles from real
-  compatibility regressions, including tool-argument whitespace comparison;
-  conformance passing alone does not accept the cutover. Gemini source review
-  is accepted; runtime wrapper migration remains delegated.
+- [x] Responses-source runtime streams use the shared pipeline and target
+  encoders; replaced pair-owned parsing/state is deleted. Review fixed the real
+  whitespace-only argument regression with numeric-preserving canonical compare;
+  corrected incomplete fixture lifecycles retain their behavior assertions.
+- [ ] Gemini source review is accepted; runtime wrapper migration remains
+  delegated and is the final source-row cutover.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

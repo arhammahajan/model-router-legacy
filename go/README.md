@@ -15,11 +15,11 @@ Architecture status: requests use the shared `Generation` IR. Complete
 translated responses from all four upstream dialects decode once into `Response`
 and use shared typed target encoders. Compatibility wrappers only select the
 source decoder and target encoder; replaced pair-owned JSON parsing is removed.
-Native passthrough still bypasses translation. All Chat- and Anthropic-upstream
-translated streams now use shared framing, source events, pipeline, and reusable
+Native passthrough still bypasses translation. All translated streams from Chat,
+Anthropic, and Responses now use shared framing, source events, pipeline, and reusable
 Anthropic, Chat, Responses, or Gemini target encoders. Replaced pair-owned source
 parsing is deleted.
-Responses- and Gemini-upstream streams still require source migration
+Gemini-upstream streams still require source migration
 to the shared event IR, which remains the priority before further feature
 expansion. Pairwise conformance alone does not establish architectural completion.
 

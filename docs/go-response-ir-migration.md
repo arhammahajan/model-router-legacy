@@ -634,3 +634,29 @@ omits router-owned response IDs rather than presenting them as provider IDs.
 The six-package race suite and vet pass with the staged source and shared
 metadata plumbing. Independent source review and the final runtime wrapper
 migration remain separate gates; the held Responses cutover is also outstanding.
+
+## Responses streaming row runtime accepted
+
+Responses-upstream SSE now selects NewResponsesStreamDecoder and the shared
+Chat, Anthropic, or Gemini target encoder. The wrappers preserve their public
+shape while deleting the replaced source state machines, terminal handlers, and
+usage/envelope parsers (roughly 5,950 lines). Source lineage, target formatting,
+and representability no longer live in those pairs.
+
+The cutover was held for nine existing protocol test failures. Review found one
+real regression: raw argument-string comparison rejected whitespace-only JSON
+differences that the former Anthropic path accepted. responsesCanonicalArgsEqual
+now compacts valid objects without converting numeric tokens, normalizes absent
+arguments to {}, and compares malformed payloads exactly so malformed-tool
+classification remains distinct. Contradictory values still fail.
+
+Incomplete test fixtures now supply the required content-part and done lifecycle,
+authoritative terminal model, and coherent output indices. Minimal created-model
+absence remains tested. Positive/negative outcome, accounting, ordering, terminal,
+and cancellation assertions remain. The writer-failure test uses a valid prefix
+and expects the semantic text block to open at content_part.added. Start accounting
+uses the shared two-counter placeholder with optional zero cache counters.
+
+Full six-package race tests and vet pass. Gemini is the only upstream streaming
+row still using pair-owned source state; its shared decoder has passed independent
+review and its runtime wrapper migration is underway.
