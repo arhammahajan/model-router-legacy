@@ -23,6 +23,11 @@ import (
 
 const version = "0.1.0"
 
+// drainTimeout bounds graceful shutdown: in-flight requests may complete
+// within the bound, then remaining connections and idle upstream pools are
+// force-closed so the process cannot hang on a long generation.
+const drainTimeout = 10 * time.Second
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -77,19 +82,46 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "model-router: listen: %v\n", err)
 		return 1
 	}
-	httpSrv := srv.HTTPServer(addr)
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(ch)
+	return serve(ln, srv, drainTimeout, ch)
+}
+
+// serve blocks serving ln until stop fires, then drains bounded by timeout.
+// After the bound it force-closes remaining connections and idle upstream
+// pools. It returns the process exit code.
+func serve(ln net.Listener, srv *server.Server, timeout time.Duration, stop <-chan os.Signal) int {
+	httpSrv := srv.HTTPServer(ln.Addr().String())
+	serveErr := make(chan error, 1)
 	go func() {
-		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
-		<-ch
-		fmt.Fprintf(os.Stderr, "model-router: shutting down\n")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
+		fmt.Fprintf(os.Stderr, "model-router-go %s listening on %s\n", version, ln.Addr())
+		serveErr <- httpSrv.Serve(ln)
 	}()
-	fmt.Fprintf(os.Stderr, "model-router-go %s listening on %s\n", version, ln.Addr())
-	if err := httpSrv.Serve(ln); err != nil && err.Error() != "http: Server closed" {
-		fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
+	select {
+	case <-stop:
+		fmt.Fprintf(os.Stderr, "model-router: shutting down\n")
+	case err := <-serveErr:
+		if err != nil && err.Error() != "http: Server closed" {
+			fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_ = httpSrv.Shutdown(ctx)
+	// Forced bound: close anything still open and idle upstream pools.
+	_ = httpSrv.Close()
+	srv.CloseIdleConnections()
+	select {
+	case err := <-serveErr:
+		if err != nil && err.Error() != "http: Server closed" {
+			fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
+			return 1
+		}
+	case <-time.After(timeout + 2*time.Second):
+		fmt.Fprintf(os.Stderr, "model-router: shutdown timed out\n")
 		return 1
 	}
 	return 0
