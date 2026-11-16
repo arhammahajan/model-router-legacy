@@ -1,26 +1,14 @@
 // Responses -> Anthropic JSON response translation: complete JSON
 // responses decode once via DecodeResponsesResponse and render via
-// EncodeAnthropicResponse. The streaming path lives in
-// responses_to_anthropic_stream_events.go and the terminal helpers in
-// responses_to_anthropic_usage_envelope.go /
-// responses_to_anthropic_stream_terminal.go.
+// EncodeAnthropicResponse. The streaming path is
+// ResponsesToAnthropicSSETranslator in
+// responses_to_anthropic_stream_state.go (shared pipeline).
 package protocol
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 )
-
-// Conformance normalizes it. Streaming-row owner: the Responses streaming
-// state machine (responses_to_anthropic_stream_state.go) still mints IDs
-// with this helper; it stays until the streaming row migrates.
-func newAnthropicID(prefix string) string {
-	var b [12]byte
-	_, _ = rand.Read(b[:])
-	return prefix + "_" + hex.EncodeToString(b[:])
-}
 
 // r2aStrictObject decodes a JSON object, rejecting non-objects and any
 // member outside the allowed set. `what` is a static field path for

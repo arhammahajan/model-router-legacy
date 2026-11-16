@@ -1,165 +1,30 @@
-// Responses -> Gemini JSON-array streaming: the same shared upstream
-// state machine as ResponsesToGeminiSSETranslator (see
-// responses_to_gemini_stream.go for the event/state contract), framed
-// incrementally as one JSON array:
-//
-//	`[` object (` ,` object)* `]`
-//
-// Frames are written through without ever buffering the whole generation:
-// the `[` prefix rides on the first object, `,\r\n` separates later
-// objects, and `]` closes the array after the valid terminal. A stream
-// that fails before any frame writes nothing (an ordinary 502, never a
-// partial array); a failure after the first frame terminates without
-// `]`, so the client detects truncation instead of reading a
-// manufactured success.
+// Responses -> Gemini JSON-array streaming via the shared pipeline.
 package protocol
 
 import (
-	"bufio"
-	"bytes"
-	"encoding/json"
 	"io"
-	"strings"
 )
 
 // ResponsesToGeminiJSONArrayTranslator converts a Responses SSE stream
-// into a Gemini streamGenerateContent JSON array, written incrementally.
-// It enforces the same typed stream state machine and buffer bounds as
-// the SSE translator: text deltas flush immediately, complete
-// functionCalls emit once at output_item.done, and the terminal object
-// carries only previously unemitted parts plus authoritative usage.
+// into a Gemini streamGenerateContent JSON array via the shared pipeline
+// (SSE framing, Responses source stream decoder, shared lifecycle, Gemini
+// target event encoder with array framing). It retains no parsing state:
+// every Translate call builds fresh pipeline objects, so one translator
+// value is reusable across generations.
 type ResponsesToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
-
-	core     r2gStream
-	wroteAny bool
 }
 
 // Translate reads Responses SSE from r and writes the incremental JSON
-// array to w, calling flush after each frame. It returns nil promptly
-// after a complete terminal event with the array closed; EOF is not
-// required after the protocol terminal. Any truncation, missing usage,
-// unfinished tool identity, invalid terminal consistency, duplicate
-// markers, or unrepresentable event is an error with no success marker.
+// array to w, calling flush after each frame. It returns promptly after a
+// complete terminal event with the array closed; EOF is not required after
+// the protocol terminal. Any truncation, missing usage, unfinished tool
+// identity, invalid terminal consistency, duplicate markers, or
+// unrepresentable event is an error with no success marker.
 func (t *ResponsesToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
-	t.core.reset(t.PublicModel, t.Limits)
-	t.wroteAny = false
-	br := bufio.NewReaderSize(r, 64*1024)
-	var eventName string
-	var dataLines []string
-	emit := func() *RouterError {
-		evName := eventName
-		data := strings.Join(dataLines, "\n")
-		eventName = ""
-		dataLines = nil
-		t.core.frameBytes = 0
-		return t.handlePayload(evName, data, w, flush)
-	}
-	for {
-		line, err := readLineBounded(br, t.Limits.MaxFrameBytes)
-		if err != nil {
-			if err == io.EOF {
-				if len(dataLines) > 0 || eventName != "" {
-					if rerr := emit(); rerr != nil {
-						return rerr
-					}
-				}
-				if t.core.done {
-					return nil
-				}
-				return &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream stream ended without completion"}
-			}
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: err.Error()}
-		}
-		t.core.frameBytes += len(line) + 1
-		if t.core.frameBytes > t.Limits.MaxFrameBytes {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
-		}
-		if line == "" {
-			if eventName == "" && len(dataLines) == 0 {
-				t.core.frameBytes = 0
-				continue
-			}
-			if rerr := emit(); rerr != nil {
-				return rerr
-			}
-			if t.core.done {
-				return nil
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue // SSE comment / keepalive
-		}
-		name, value, _ := strings.Cut(line, ":")
-		value = strings.TrimPrefix(value, " ")
-		switch name {
-		case "event":
-			eventName = value
-		case "data":
-			dataLines = append(dataLines, value)
-		default:
-			// Unknown SSE field names are framing, not semantics; ignore.
-		}
-	}
-}
-
-// writeObject appends one array element with incremental framing: `[` on
-// the first object, `,\r\n` before later ones. The encoded element plus
-// its framing prefix must fit MaxFrameBytes; oversize elements fail
-// before any write, so a failed array never closes with `]`.
-func (t *ResponsesToGeminiJSONArrayTranslator) writeObject(w io.Writer, flush func(), payload map[string]any) *RouterError {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}
-	}
-	prefix := 1
-	if t.wroteAny {
-		prefix = len(",\r\n")
-	}
-	if prefix+len(data) > t.core.lim.MaxFrameBytes {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
-	}
-	var buf bytes.Buffer
-	if !t.wroteAny {
-		buf.WriteByte('[')
-		t.wroteAny = true
-	} else {
-		buf.WriteString(",\r\n")
-	}
-	buf.Write(data)
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
-	}
-	if flush != nil {
-		flush()
-	}
-	return nil
-}
-
-func (t *ResponsesToGeminiJSONArrayTranslator) handlePayload(evName, data string, w io.Writer, flush func()) *RouterError {
-	immediate, terminal, rerr := t.core.handleFrame(evName, data)
-	if rerr != nil {
-		return rerr
-	}
-	if len(immediate) > 0 {
-		return t.writeObject(w, flush, t.core.frame(immediate, false, "", nil))
-	}
-	if terminal != nil {
-		if rerr := t.writeObject(w, flush, terminal); rerr != nil {
-			return rerr
-		}
-		var buf bytes.Buffer
-		buf.WriteByte(']')
-		if _, err := w.Write(buf.Bytes()); err != nil {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
-		}
-		if flush != nil {
-			flush()
-		}
-		return nil
-	}
-	return nil
+	frames := NewSSEFrameReader(r, t.Limits)
+	dec := NewResponsesStreamDecoder(t.Limits)
+	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, false)
+	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectResponses)
 }
