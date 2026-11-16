@@ -470,7 +470,7 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStart(ev sseEvent, w i
 		if rerr := t.a2rEnsureStarted(w, flush); rerr != nil {
 			return rerr
 		}
-			if rerr := t.a2rWriteEvent(w, flush, "response.output_item.added", map[string]any{
+		if rerr := t.a2rWriteEvent(w, flush, "response.output_item.added", map[string]any{
 			"output_index": outIdx,
 			"item": map[string]any{
 				"type": "message", "id": blk.msgID,
@@ -552,7 +552,7 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStart(ev sseEvent, w i
 		if rerr := t.a2rEnsureStarted(w, flush); rerr != nil {
 			return rerr
 		}
-			return t.a2rWriteEvent(w, flush, "response.output_item.added", map[string]any{
+		return t.a2rWriteEvent(w, flush, "response.output_item.added", map[string]any{
 			"output_index": outIdx,
 			"item": map[string]any{
 				"type": "function_call", "id": blk.fcID,
@@ -800,4 +800,3 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleMessageDelta(ev sseEvent) *
 	t.outputSeen = true
 	return nil
 }
-

@@ -572,8 +572,8 @@ func TestR2AStreamLifecycleGuards(t *testing.T) {
 	namedMismatchFull := r2aCreated(0) + r2aTextItemAdded(1, 0) + r2aPartAdded(2, 0) +
 		r2aTextDelta(3, 0, "Hi") +
 		"event: response.output_text.delta\n" + r2aSSEFrame(map[string]any{
-			"type": "response.output_text.done", "sequence_number": 4,
-			"output_index": 0, "item_id": "msg_1", "text": "Hi", "logprobs": []any{}}) +
+		"type": "response.output_text.done", "sequence_number": 4,
+		"output_index": 0, "item_id": "msg_1", "text": "Hi", "logprobs": []any{}}) +
 		r2aPartDone(5, 0, "Hi") + r2aTextItemDone(6, 0, "Hi") +
 		r2aTerminal(7, false, r2aTextOutput("Hi"), r2aUsage())
 	if _, rerr := runR2AStream(t, namedMismatchFull, DefaultLimits()); rerr == nil {

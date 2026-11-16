@@ -820,4 +820,3 @@ func (t *ResponsesToAnthropicSSETranslator) onItemDone(ev map[string]json.RawMes
 	}
 	return nil
 }
-

@@ -15,19 +15,19 @@ type ResponsesToAnthropicSSETranslator struct {
 	PublicModel string
 	Limits      Limits
 
-	msgID     string
-	upstream  string
-	lastSeq   int
-	nextIdx   int
-	started   bool
-	done      bool
-	seq       int
-	blocks    []*r2aStreamBlock
-	byItem    map[string]*r2aStreamBlock
-	byCall    map[string]*r2aStreamBlock
-	totalArgs int
-	totalText int
-	frameLen  int
+	msgID      string
+	upstream   string
+	lastSeq    int
+	nextIdx    int
+	started    bool
+	done       bool
+	seq        int
+	blocks     []*r2aStreamBlock
+	byItem     map[string]*r2aStreamBlock
+	byCall     map[string]*r2aStreamBlock
+	totalArgs  int
+	totalText  int
+	frameLen   int
 	sawCreated bool
 }
 
@@ -343,4 +343,3 @@ func r2aEventObject(ev map[string]json.RawMessage, key string) (map[string]json.
 	}
 	return obj, nil
 }
-
