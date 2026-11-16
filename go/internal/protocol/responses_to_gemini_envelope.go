@@ -1,6 +1,12 @@
 // Responses -> Gemini envelope validation: the full Responses response
 // object with documented request echoes and Gemini diagnostics.
 // See responses_to_gemini_json.go for the translation entry point.
+//
+// Streaming-row owner: the complete-JSON path now validates via
+// responsesSourceEnvelope and only the streaming lifecycle
+// (onCreated/onProgress in this file, plus the stream terminal) still
+// calls r2gValidateResponseEnvelope. It stays until the streaming row
+// migrates; do not add new callers.
 
 package protocol
 
