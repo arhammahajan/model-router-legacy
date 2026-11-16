@@ -78,14 +78,14 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 Milestone 3 is NOT complete: 4/4 natives + ten bridges (Chat↔Anthropic,
 Chat↔Responses, Anthropic↔Responses, Chat↔Gemini, Responses↔Gemini, both
 directions) are routed; the remaining **2 cross-dialect directions**
-(Anthropic↔Gemini in both directions) each need one decoder/encoder/
-loss-plan plus stream event codecs. Each item below ships with wire/runtime
+(Anthropic↔Gemini in both directions) still need HTTP integration and
+external acceptance. Each item below ships with wire/runtime
 tests and new `go/conformance/cases/*.json` cases; the acceptance block
 above must stay green (runner is source of count). No live calls. Current
 integrated acceptance: 143/143 Go external cases, 78 runner unit tests,
-full fresh Go race suite, build, vet and formatting checks pass. Pure
-Anthropic↔Gemini codecs running in parallel worktrees are NOT integrated
-or routed here and are not marked done.
+full fresh Go race suite, build, vet and formatting checks pass. Reviewed
+Anthropic↔Gemini pure codecs are integrated; the HTTP routes remain pending
+and these directions are not marked done.
 
 10. **Responses→Chat** — done (server `responses_to_chat` disposition:
     decode via `DecodeResponsesRequest`, policy via provider compatibility

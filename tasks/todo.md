@@ -143,7 +143,9 @@ call ids, no thought controls.
   JSON response translators follow the upstream→client mapping in
   `go/README.md`. Codec modules stay <700 lines each after the order helper
   extraction.
-- [ ] Unfinished review item: Gemini-source `stopSequences` length cap (>5)
-  validation is a known TODO owned by the parallel Gemini→Anthropic worker,
-  not enforced in this tree; do not claim >5 Gemini-source sequences are
-  rejected here.
+- [x] Gemini-source `stopSequences` length cap: more than five entries
+  returns 400 in both modes before destination loss planning.
+- [x] Reviewed Anthropic↔Gemini pure codecs integrated, including cache
+  accounting, opaque history IDs, blocked-candidate shapes, stream reuse,
+  logical block ordering, closed payload validation and argument bounds.
+  HTTP integration and external acceptance remain pending.

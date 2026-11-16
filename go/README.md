@@ -93,8 +93,8 @@ Ingress dispatch on the resolved route:
   otherwise incremental JSON array).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
   ingress envelope **before any upstream I/O** (remaining: Anthropic↔Gemini
-  in both directions; pure Anthropic↔Gemini codecs are in progress in
-  parallel worktrees, not integrated or routed here).
+  in both directions; reviewed pure Anthropic↔Gemini codecs are integrated,
+  with HTTP routing still pending).
 
 ## Supported configuration subset
 
@@ -416,9 +416,8 @@ as an event. Translated JSON in both directions is bounded by
 `max_body_bytes` after translation; Responses downstream reuses the
 validated typed tools/tool_choice echo after enrichment within bounds.
 
-Unfinished review item: Gemini-source `stopSequences` length cap (>5) is a
-known TODO owned by the parallel Gemini→Anthropic worker, not enforced in
-this tree — do not treat >5 Gemini-source sequences as rejected here.
+Gemini-source `stopSequences` accepts at most five entries. Larger lists
+are malformed requests (400 in both modes), before destination loss planning.
 
 ## Transport and security posture
 
