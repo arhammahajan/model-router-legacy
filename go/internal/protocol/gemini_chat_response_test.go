@@ -157,11 +157,12 @@ func TestChatToGeminiUsageOverflowAndTotals(t *testing.T) {
 		chatChoice(`"stop"`, `{"role":"assistant","content":"x"}`),
 		`{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12,
 			"completion_tokens_details":{"reasoning_tokens":8}}`))
-	// Non-null unmapped members are refused, never silently dropped.
+	// Nonzero unmapped members are refused; known zero buckets are covered
+	// by TestChatZeroUsageDetailsAcrossTargets.
 	expectGemini502(t, chatEnvelope(
 		chatChoice(`"stop"`, `{"role":"assistant","content":"x"}`),
 		`{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12,
-			"prompt_tokens_details":{"cached_tokens":null,"audio_tokens":0}}`))
+			"prompt_tokens_details":{"cached_tokens":null,"audio_tokens":1}}`))
 	expectGemini502(t, chatEnvelope(
 		chatChoice(`"stop"`, `{"role":"assistant","content":"x"}`),
 		`{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12,
