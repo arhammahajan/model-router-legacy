@@ -1,0 +1,162 @@
+# model-router-go (milestones 1–2)
+
+A separate Go executable alongside the pinned Python router. It implements
+**one route shape**: OpenAI Chat ingress (`POST /v1/chat/completions`) to an
+**Anthropic** upstream, plus a native Chat→Chat passthrough scaffold. This is a
+development milestone, not a rewrite claim: other dialect pairs, discovery,
+affinity, token counting and full operational parity are later milestones.
+
+Toolchain baseline: **Go 1.24** (`go build ./...`), stdlib only — no external
+dependencies. Source lives in `go/` so the existing Python entry points are
+untouched during migration.
+
+## Run
+
+```bash
+cd go
+go build -o model-router-go ./cmd/model-router
+./model-router-go --config ../router-dev.toml   # serve (default command)
+./model-router-go --validate-config --config ../router-dev.toml
+./model-router-go --check-readiness --config ../router-dev.toml
+./model-router-go --version
+```
+
+Flags `--host`/`--port` override `server.host`/`server.port` (used by the
+conformance runner for ephemeral ports). Shutdown: SIGINT/SIGTERM stops new
+work, allows a 10s drain, then exits. Exit codes: 0 ok, 1 config/runtime
+error, 2 flag misuse.
+
+Never point this at a config holding real credentials for a quick test: use
+`config.example.toml`-shaped fixtures with dummy keys (see conformance).
+
+## Endpoints (this build)
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see below |
+| `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`) |
+| `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
+| `GET /readyz` | 200 when ≥1 model is configured, else 503 |
+| anything else | 404 (`/v1/messages*` uses the Anthropic error shape) |
+
+Chat ingress dispatches on the resolved route:
+
+- route dialect `openai-chat` → **native passthrough** (byte-identical unless
+  the public model alias differs from the upstream ID, in which case only the
+  `model` field is rewritten).
+- route dialect `anthropic` → **translated** (typed IR, strict/lossy policy).
+- any other upstream dialect → HTTP 400 `unsupported_route`.
+
+## Supported configuration subset
+
+`[server]`: `host`, `port`, `auth_mode` (`none`|`required`), `api_keys`,
+`allow_dynamic_routes`, `max_body_bytes`, `max_connections`,
+`max_generations`, `header_read_timeout`, `body_read_timeout`,
+`write_timeout`, `bearer_session_compat` (accepted; session affinity itself is
+not implemented — see below). `MODEL_ROUTER_API_KEY(S)` env fallback mirrors
+Python.
+
+`[retry]`: `max_attempts` (1–20), `statuses` (only 429/5xx), `connect_errors`,
+`backoff_base`, `backoff_max`, `deadline` (absolute, covers attempts, backoff
+and full stream time).
+
+`[providers.*]`: `dialect` (`openai-chat`, `openai-responses`, `anthropic`,
+`gemini` — only the first two route kinds execute in this build), `base_url`,
+`api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
+`timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
+selects lossy), `auth_header`, `count_tokens` (anthropic only).
+`session_header`, `session_source_headers`, `session_prompt_cache_key` and
+`session_missing` are **rejected at startup**: session affinity is milestone 4.
+
+`[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (accepted,
+not served beyond `/v1/models` IDs).
+
+Any other table (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`,
+`[capabilities.*]`, …) or unknown key — including `litellm_kwargs` and other
+LiteLLM-era options — is a **startup error with a migration hint**, never a
+silent ignore.
+
+## Translation scope (Chat → Anthropic)
+
+Typed IR only (`internal/protocol`); no `map[string]any` semantic model.
+Covered: ordered text messages (system hoisted, same-role merged), ordinary
+JSON-schema function tools (definitions, `none`/`auto`/`any`/named choice,
+`parallel_tool_calls`, call/result identity in history and streamed output),
+`temperature`, `top_p`, `max_tokens`/`max_completion_tokens`,
+`stop`, `stream`, `stream_options.include_usage`, `extra_body.top_k`.
+
+Bridge defaults: Anthropic requires `max_tokens`; an absent cap is sent as
+`max_tokens: 4096` (documented, not a loss record). `n: 1` is accepted as an
+identity without a record.
+
+Strict (default) refuses any planned loss before upstream I/O with HTTP 400
+`translation_loss`. Lossy drops/approximates reviewed mappings and reports
+`x-model-router-loss` (`field`/`reason`/`action`, never values or prompt
+text) on JSON and SSE responses. Unknown request fields are validation errors
+(HTTP 400), never silently accepted; OpenAI `metadata` always requires a
+same-protocol route. Response features without a Chat representation
+(thinking blocks, server tools, unknown stop reasons/deltas) fail the
+translation with HTTP 502 — including in lossy mode. A truncated stream never
+produces a success marker.
+
+Bounds: request/response bodies at `max_body_bytes`; one SSE frame 8 MiB; one
+accumulated tool-argument field 1 MiB; 8 MiB total per stream; 1024 tool calls.
+
+## Transport and security posture
+
+- Client auth: `Authorization: Bearer`, `x-api-key`, `api-key` (constant-time
+  compare) or `auth_mode = "none"`. Client credentials are never forwarded.
+- Upstream credential is always the provider config (stripped); empty keys
+  send the `model-router-no-auth` placeholder. Anthropic default
+  `x-api-key`, OpenAI default Bearer; `auth_header` overrides.
+- Trusted provider headers win over inbound opt-ins; auth wins last. Client
+  auth, hop-by-hop, cookies, quota/billing attribution and representation
+  headers are dropped. Only destination-dialect `anthropic-version` is added.
+- Redirects are refused (never followed). One attempt by default; configured
+  statuses and pre-send connection failures retry with jittered backoff and
+  `Retry-After` (minimum) inside the absolute deadline. Anything ambiguous —
+  timeouts, truncated responses, started output — is never replayed.
+- Admission: `max_connections` (HTTP level) and `max_generations` (no queue;
+  overload is an immediate HTTP 503 `overloaded`).
+- Upstream error statuses are preserved downstream (native: status+body;
+  translated: status with a bounded sanitized excerpt). Structured logs carry
+  route/dialect/status/duration only — no content, sessions or secrets.
+
+## Intentional behavior changes vs the Python baseline
+
+1. Truncated translated streams terminate **without** `finish_reason` or
+   `[DONE]`; the Python router fabricates `finish_reason: stop` + `[DONE]`
+   (verified against Python 0.3.0; the design forbids success markers).
+2. Translated responses restore the **public model name**; Python leaks the
+   upstream model ID.
+3. Native same-protocol bodies are forwarded **byte-identical** when no alias
+   rewrite is needed; Python re-serializes JSON.
+4. Native upstream errors keep their **status** (Python: LiteLLM-mapped 500s
+   in some paths, e.g. redirects surface as 500 `APIConnectionError` here vs
+   Go's 502 refusal).
+5. Transport errors after dispatch are never retried; only refused
+   connections/DNS failures (pre-send) and configured statuses replay.
+
+## Not implemented (later milestones)
+
+Other ingress/upstream dialect pairs and all cross-protocol directions except
+Chat→Anthropic; Gemini/Responses/Anthropic ingress; discovery, catalogs and
+`localStorage`-style persistence; session affinity; token counting; reasoning
+and media/tool variants beyond ordinary function tools; search replacement
+and the harness-native tool matrix; diagnostics endpoint; full CLI parity.
+Requests needing these get explicit 400/404/501-class errors, never silent
+approximation.
+
+## Verification
+
+```bash
+go build ./... && go vet ./... && go test ./...          # unit + fake-upstream
+go test -race ./...                                       # concurrency checks
+python3 conformance/run.py --backend go --go-bin ./model-router-go
+python3 conformance/run.py --backend python               # baseline; 9/10 —
+                                                          # chat_sse_truncated
+                                                          # documents change (1)
+```
+
+Conformance cases (`conformance/cases/*.json`) assert upstream wire requests
+and client-visible output for both executables; see `run.py --list`.

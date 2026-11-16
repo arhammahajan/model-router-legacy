@@ -17,3 +17,4 @@ dist/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+go/model-router-go
