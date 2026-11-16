@@ -29,6 +29,9 @@ func mustGeminiDecodeLossy(t *testing.T, body string) []Loss {
 
 func expectGemini400(t *testing.T, body string, stream bool) *RouterError {
 	t.Helper()
+	if !json.Valid([]byte(body)) {
+		t.Fatal("invalid JSON fixture does not exercise source-field validation")
+	}
 	_, _, rerr := DecodeGeminiRequest([]byte(body), "public-model", stream, DefaultLimits())
 	if rerr == nil || rerr.Status != 400 {
 		t.Fatalf("expected 400, got %v", rerr)

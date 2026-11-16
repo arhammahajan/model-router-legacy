@@ -13,16 +13,11 @@ func TestGeminiIngressShapeValidation(t *testing.T) {
 	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
 		"systemInstruction":{"parts":[{"thought":true,"text":17}]}}`, false)
 	// Typed schemas validate ranges and member shapes.
-	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
-		"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","required":{}}}]}]}`, false)
-	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
-		"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","minItems":-1}}}]}]}`, false)
-	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
-		"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"STRING","enum":[]}}}]}]}`, false)
-	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
-		"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","nullable":true}}}]}]}`, false)
-	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],
-		"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","anyOf":[{"type":"STRING"}],"nullable":true}}}]}`, false)
+	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","required":{}}}]}]}`, false)
+	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","minItems":-1}}]}]}`, false)
+	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"STRING","enum":[]}}]}]}`, false)
+	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"nullable":true}}]}]}`, false)
+	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","anyOf":[{"type":"STRING"}],"nullable":true}}]}]}`, false)
 	// Media members validate before any loss is recorded.
 	expectGemini400(t, `{"contents":[
 		{"role":"user","parts":[{"text":"hi"}]},
