@@ -430,7 +430,9 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 	// (every pair decoder applies validateToolName); the Gemini and
 	// Chat paths check nonempty only and pass names through (proven:
 	// Chat->Gemini passes "has space", Gemini->Chat preserves it).
-	if dest == DialectAnthropic || dest == DialectResponses {
+	// Anthropic->Gemini also retains its reviewed name-grammar refusal;
+	// introducing the shared gate must not widen that existing contract.
+	if dest == DialectAnthropic || dest == DialectResponses || (source == DialectAnthropic && dest == DialectGemini) {
 		for _, it := range resp.Items {
 			if call, ok := it.(ToolCallItem); ok {
 				if err := validateToolName(call.Name); err != nil {

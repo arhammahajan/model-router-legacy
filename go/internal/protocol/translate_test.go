@@ -511,8 +511,9 @@ func TestResponseStrictness(t *testing.T) {
 	must502(strings.Replace(base(okContent, okUsage, ""), `"stop_reason":"end_turn"`, `"stop_reason":null`, 1))
 	// stop_sequence is documented harmless metadata: accepted.
 	mustDecodeResponse(t, strings.Replace(base(okContent, okUsage, ""), `"stop_reason":"end_turn"`, `"stop_reason":"stop_sequence","stop_sequence":"END"`, 1))
-	// null input means no arguments.
-	mustDecodeResponse(t, base(`{"type":"tool_use","id":"t","name":"n","input":null}`, okUsage, ""))
+	// Complete tool_use requires an input object; null must not invent {}.
+	must502(base(`{"type":"tool_use","id":"t","name":"n","input":null}`, okUsage, ""))
+	mustDecodeResponse(t, base(`{"type":"tool_use","id":"t","name":"n","input":{}}`, okUsage, ""))
 	// Large integers in tool arguments survive exactly.
 	out := mustDecodeResponse(t, base(`{"type":"tool_use","id":"t","name":"n","input":{"n":9007199254740993}}`, okUsage, ""))
 	if !strings.Contains(string(out), "9007199254740993") {
