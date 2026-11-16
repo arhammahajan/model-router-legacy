@@ -188,9 +188,14 @@ diagnostics, with a failing-before/passing-after regression. Both commits are
 integrated as an unwired source codec. The reusable target encoders are also
 integrated; the Anthropic runtime cutover and legacy JSON deletion are assigned.
 
-Gemini and Responses source decoders are being prepared independently; no
-runtime migration is implied by those staged parsers. Each cutover must switch
-all affected callers and delete its replaced pair-owned JSON validation.
+Gemini artifact `28cf514` is committed in its isolated worktree; root follow-up
+`9fbadeb` makes unknown-stop diagnostics value-free. Source tests and race checks
+pass there. Its runtime cutover is assigned and must explicitly preserve the
+distinction between provider-reported metadata and router-generated compatibility
+identities; a text prefix alone is not provenance. Neither commit is wired into
+runtime yet. The Responses source decoder is still being prepared independently.
+Each cutover must switch all affected callers and delete its replaced pair-owned
+JSON validation.
 ## 8. Unit 2 landed: shared source-neutral target encoders (this revision)
 
 `EncodeAnthropicResponse` / `EncodeResponsesResponse` /
