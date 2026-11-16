@@ -26,8 +26,9 @@
 // bounded hash/length counters are retained for terminal consistency,
 // never full text. Tool fragments accumulate under the Limits bounds
 // (1 MiB per call, 8 MiB combined text+args, 1024 calls/blocks, 8 MiB
-// frames) and each complete validated functionCall is emitted exactly
-// once, immediately at its output_item.done, in upstream index order;
+// frames) and each complete validated functionCall is held until all
+// preceding output items are closed, then emitted in output-index order
+// once the barrier clears (arrival order never implies logical order);
 // the terminal object carries only previously unemitted parts (empty
 // when all text/tools already streamed) plus the mapped finishReason
 // and authoritative usage. done events must hash-match the streamed
@@ -40,6 +41,19 @@
 // Midstream failures are sanitized 502s with no success marker; a
 // downstream write failure stops upstream reads immediately. A valid
 // terminal returns promptly without requiring EOF.
+//
+// Ordering policy (small typed emission state, no whole-generation
+// buffering): a completed tool (output_item.done) does not emit until
+// every preceding output_index block is item-done; once the barrier
+// clears, all newly ready tools emit together in index order. A text
+// item.done never emits text itself but may unblock higher-index tools.
+// A higher-index text delta arriving while a lower-index tool remains
+// unemitted (open or held) is an unrepresentable interleaving: emitting
+// the text first would reorder [tool, text] into [text, tool] downstream,
+// so the stream fails closed with 502 before any reordered emission,
+// never guessing. Adding an unseen lower output_index after a higher
+// index has already emitted downstream is an index regression and fails
+// closed. Both framings (SSE and JSON-array) share this core policy.
 //
 // Source contracts: GenerateContentResponse/usageMetadata
 // (https://ai.google.dev/api/generate-content) and the Responses
@@ -196,13 +210,16 @@ type r2gBlock struct {
 	doneStatus   string
 	emitted      bool // part already emitted downstream (deltas or tool done)
 	malformed    bool // model bad args/name: omit, terminal maps MALFORMED
+	// pendingCompact holds the validated compacted args for a completed
+	// tool awaiting barrier clearance (nil until itemDone validates).
+	pendingCompact []byte
 }
 
 // r2gStream is the shared Responses-upstream parse state. Text deltas are
 // returned for immediate downstream emission; only hash/length counters
 // are retained. Tool fragments buffer here until validated, then emit
-// immediately at output_item.done; the terminal validates and renders
-// only previously unemitted parts.
+// in output-index order once all preceding items close; the terminal
+// validates and renders only previously unemitted parts.
 type r2gStream struct {
 	publicModel string
 	lim         Limits
@@ -217,6 +234,11 @@ type r2gStream struct {
 	done        bool
 	lastSeq     int64
 	hasSeq      bool
+	// Ordered-emission watermark: highest output_index already flushed
+	// downstream via immediate deltas or tool frames. Any unseen lower
+	// index added afterwards is an index regression and fails closed.
+	maxEmitted int
+	hasEmitted bool
 }
 
 func (s *r2gStream) reset(publicModel string, lim Limits) {
@@ -233,6 +255,116 @@ func (s *r2gStream) reset(publicModel string, lim Limits) {
 	s.done = false
 	s.lastSeq = -1
 	s.hasSeq = false
+	s.maxEmitted = 0
+	s.hasEmitted = false
+}
+
+// markEmitted records that output_index idx has flushed downstream.
+func (s *r2gStream) markEmitted(idx int) {
+	if !s.hasEmitted || idx > s.maxEmitted {
+		s.maxEmitted = idx
+		s.hasEmitted = true
+	}
+}
+
+// sortedR2GIndices returns block output indices in ascending order.
+func (s *r2gStream) sortedR2GIndices() []int {
+	indices := make([]int, 0, len(s.blocks))
+	for idx := range s.blocks {
+		indices = append(indices, idx)
+	}
+	for i := 1; i < len(indices); i++ {
+		for j := i; j > 0 && indices[j] < indices[j-1]; j-- {
+			indices[j], indices[j-1] = indices[j-1], indices[j]
+		}
+	}
+	return indices
+}
+
+// r2gToolPart renders one validated tool block as a Gemini functionCall part.
+// The caller must have verified argsDone/itemDone consistency; malformed or
+// already-emitted blocks never reach here.
+func (s *r2gStream) r2gToolPart(b *r2gBlock, compacted []byte) map[string]any {
+	args := json.RawMessage("{}")
+	if compacted != nil {
+		args = json.RawMessage(compacted)
+	}
+	call := map[string]any{"name": b.name, "args": args}
+	if b.callID != "" {
+		call["id"] = b.callID
+	}
+	return map[string]any{"functionCall": call}
+}
+
+// tryEmitReadyTools emits completed tools whose barrier has cleared: every
+// preceding output_index block (any kind) is item-done. Ready tools emit
+// together in ascending index order. A preceding open item blocks all later
+// tools; a malformed (omitted) but closed tool never blocks. Emitted blocks
+// are marked to enforce the no-regression watermark.
+func (s *r2gStream) tryEmitReadyTools() []any {
+	var out []any
+	for _, idx := range s.sortedR2GIndices() {
+		b := s.blocks[idx]
+		if b == nil {
+			// Nil hole cannot happen (duplicate/add guards), but never panic:
+			// treat as a closed barrier gap and keep scanning.
+			continue
+		}
+		if !b.itemDone {
+			// This open item blocks itself and every higher index.
+			break
+		}
+		if b.kind != "tool" {
+			continue
+		}
+		if b.malformed || b.emitted {
+			continue
+		}
+		// Item-done carries the full validated args in pendingCompact when
+		// present; otherwise fall back to accumulated fragments (empty
+		// defaults to "{}"). Hold only when neither source has produced
+		// args and no pending compact exists.
+		compacted := b.pendingCompact
+		if compacted == nil {
+			// Fall back to accumulated fragments compacted under bound.
+			// json.Compact never expands, so the prechecked bound holds.
+			raw := b.args.String()
+			if raw == "" {
+				raw = "{}"
+			}
+			var buf bytes.Buffer
+			if err := json.Compact(&buf, []byte(raw)); err != nil {
+				continue
+			}
+			compacted = append([]byte(nil), buf.Bytes()...)
+		}
+		out = append(out, s.r2gToolPart(b, compacted))
+		b.emitted = true
+		s.markEmitted(idx)
+	}
+	return out
+}
+
+// lowerToolBlocksText reports whether a text delta for output_index idx
+// would reorder past an unemitted lower-index tool. Omitted (malformed and
+// closed) tools never block; already-emitted tools never block.
+func (s *r2gStream) lowerToolBlocksText(idx int) bool {
+	for j, b := range s.blocks {
+		if j >= idx || b == nil {
+			continue
+		}
+		if b.kind != "tool" {
+			continue
+		}
+		if b.emitted {
+			continue
+		}
+		if b.malformed && b.itemDone {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // frame renders one Gemini GenerateContentResponse object. parts are the
@@ -427,6 +559,13 @@ func (s *r2gStream) onItemAdded(body map[string]json.RawMessage) *RouterError {
 		}
 	}
 	if _, dup := s.blocks[outIdx]; dup {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream returned conflicting response item identities"}
+	}
+	// Index regression: an unseen lower output_index added after a higher
+	// index already emitted downstream would reorder. Fail closed instead
+	// of guessing; nil holes never panic (map lookup above).
+	if s.hasEmitted && outIdx <= s.maxEmitted {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream returned conflicting response item identities"}
 	}

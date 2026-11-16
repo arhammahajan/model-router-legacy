@@ -415,3 +415,238 @@ func TestResponsesToGeminiStreamMalformedArgs(t *testing.T) {
 		t.Fatalf("want MALFORMED_FUNCTION_CALL: %s", out.String())
 	}
 }
+
+func r2gCallOrderSSE(t *testing.T, s string) []string {
+	t.Helper()
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(s), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	var ids []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var obj struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Call *struct {
+							ID string `json:"id"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for _, c := range obj.Candidates {
+			for _, p := range c.Content.Parts {
+				if p.Call != nil {
+					ids = append(ids, p.Call.ID)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+func r2gCallOrderArray(t *testing.T, s string) []string {
+	t.Helper()
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiJSONArrayTranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(s), &out, nil); rerr != nil {
+		t.Fatalf("translate array: %v", rerr)
+	}
+	var arr []struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Call *struct {
+						ID string `json:"id"`
+					} `json:"functionCall"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &arr); err != nil {
+		t.Fatalf("array decode: %v err=%v out=%q", err, err, out.String())
+	}
+	var ids []string
+	for _, el := range arr {
+		for _, c := range el.Candidates {
+			for _, p := range c.Content.Parts {
+				if p.Call != nil {
+					ids = append(ids, p.Call.ID)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+// Parallel tools completing out of order must emit in logical index order.
+// Covers bigint exactness and empty-args whole-object-once; both framings
+// share the same core policy.
+func TestResponsesToGeminiParallelOutOfOrder(t *testing.T) {
+	big := `{"n":9007199254740993}`
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_0", "call0", "f") +
+		r2gCallAdded(2, 1, "fc_1", "call1", "g") +
+		r2gArgsDelta(3, 1, "fc_1", "{}") + r2gArgsDone(4, 1, "fc_1", "{}") +
+		r2gItemDoneCall(5, 1, "fc_1", "call1", "g", "{}") +
+		r2gArgsDelta(6, 0, "fc_0", big) + r2gArgsDone(7, 0, "fc_0", big) +
+		r2gItemDoneCall(8, 0, "fc_0", "call0", "f", big) +
+		r2gTerminal(9, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_0","call_id":"call0","name":"f","arguments":"{\"n\":9007199254740993}","status":"completed"},`+
+				`{"type":"function_call","id":"fc_1","call_id":"call1","name":"g","arguments":"{}","status":"completed"}]`)
+	if got := r2gCallOrderSSE(t, stream); strings.Join(got, ",") != "call0,call1" {
+		t.Fatalf("SSE parallel logical order lost: %v", got)
+	}
+	if got := r2gCallOrderArray(t, stream); strings.Join(got, ",") != "call0,call1" {
+		t.Fatalf("array parallel logical order lost: %v", got)
+	}
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	s := out.String()
+	if !strings.Contains(s, "9007199254740993") {
+		t.Fatalf("bigint must survive exactly: %s", s)
+	}
+	if strings.Count(s, "functionCall") != 2 {
+		t.Fatalf("each parallel call must emit exactly once, no duplicate/omit: %s", s)
+	}
+}
+
+// Text open blocks a later tool; closing the text unblocks it in order.
+func TestResponsesToGeminiTextOpenToolHeld(t *testing.T) {
+	stream := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+		r2gDelta(3, 0, "msg_1", "hello") +
+		r2gCallAdded(4, 1, "fc_1", "call1", "f") + r2gArgsDelta(5, 1, "fc_1", `{"a":1}`) +
+		r2gArgsDone(6, 1, "fc_1", `{"a":1}`) + r2gItemDoneCall(7, 1, "fc_1", "call1", "f", `{"a":1}`) +
+		r2gTextDone(8, 0, "msg_1", "hello") + r2gPartDone(9, 0, "msg_1", "hello") +
+		r2gItemDoneMsg(10, 0, "msg_1", "hello") +
+		r2gTerminal(11, "completed", `"completed"`, `null`,
+			`[{"type":"message","id":"msg_1","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":[]}]},`+
+				`{"type":"function_call","id":"fc_1","call_id":"call1","name":"f","arguments":"{\"a\":1}","status":"completed"}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	s := out.String()
+	ti := strings.Index(s, `"text":"hello"`)
+	fi := strings.Index(s, "functionCall")
+	if ti < 0 || fi < 0 || ti > fi {
+		t.Fatalf("text must precede unblocked tool: %s", s)
+	}
+	if strings.Count(s, "functionCall") != 1 {
+		t.Fatalf("tool must emit once: %s", s)
+	}
+}
+
+// Higher-index text while a lower tool is pending is unrepresentable.
+// Complete stream (old code would succeed with reordered [text, tool];
+// fixed code fails closed before emitting the reordered text).
+func TestResponsesToGeminiHigherTextWhilePendingTool(t *testing.T) {
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_0", "call0", "f") +
+		r2gMsgAdded(2, 1, "msg_1") + r2gPartAdded(3, 1, "msg_1") +
+		r2gDelta(4, 1, "msg_1", "late") +
+		r2gArgsDelta(5, 0, "fc_0", "{}") + r2gArgsDone(6, 0, "fc_0", "{}") +
+		r2gItemDoneCall(7, 0, "fc_0", "call0", "f", "{}") +
+		r2gTextDone(8, 1, "msg_1", "late") + r2gPartDone(9, 1, "msg_1", "late") +
+		r2gItemDoneMsg(10, 1, "msg_1", "late") +
+		r2gTerminal(11, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_0","call_id":"call0","name":"f","arguments":"{}","status":"completed"},`+
+				`{"type":"message","id":"msg_1","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"late","annotations":[],"logprobs":[]}]}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr == nil {
+		t.Fatalf("higher text while pending tool must fail, got %q", out.String())
+	}
+	if strings.Contains(out.String(), "finishReason") {
+		t.Fatalf("must not emit a terminal before failing: %s", out.String())
+	}
+	var outArr bytes.Buffer
+	trArr := &ResponsesToGeminiJSONArrayTranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := trArr.Translate(strings.NewReader(stream), &outArr, nil); rerr == nil {
+		t.Fatalf("array must obey the same text-guard policy")
+	}
+}
+
+// Unseen lower index added after higher emitted is a regression.
+// Complete stream: old code would succeed with reordered emission,
+// fixed code fails closed at the late add.
+func TestResponsesToGeminiLateIndexRegression(t *testing.T) {
+	// Emit idx1 first (no preceding blocks, so it flushes), then add idx0.
+	stream := r2gCreated(0) + r2gCallAdded(1, 1, "fc_1", "call1", "g") +
+		r2gArgsDelta(2, 1, "fc_1", "{}") + r2gArgsDone(3, 1, "fc_1", "{}") +
+		r2gItemDoneCall(4, 1, "fc_1", "call1", "g", "{}") +
+		r2gCallAdded(5, 0, "fc_0", "call0", "f") +
+		r2gArgsDelta(6, 0, "fc_0", "{}") + r2gArgsDone(7, 0, "fc_0", "{}") +
+		r2gItemDoneCall(8, 0, "fc_0", "call0", "f", "{}") +
+		r2gTerminal(9, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_0","call_id":"call0","name":"f","arguments":"{}","status":"completed"},`+
+				`{"type":"function_call","id":"fc_1","call_id":"call1","name":"g","arguments":"{}","status":"completed"}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr == nil {
+		t.Fatalf("late lower-index add must fail, got %q", out.String())
+	}
+}
+
+// Malformed calls are omitted without blocking or duplicating valid calls.
+func TestResponsesToGeminiNoDuplicateToolOmit(t *testing.T) {
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_bad", "cbad", "f") +
+		r2gCallAdded(2, 1, "fc_1", "call1", "g") +
+		r2gArgsDelta(3, 1, "fc_1", `{"a":1}`) + r2gArgsDone(4, 1, "fc_1", `{"a":1}`) +
+		r2gItemDoneCall(5, 1, "fc_1", "call1", "g", `{"a":1}`) +
+		r2gArgsDelta(6, 0, "fc_bad", "oops") + r2gArgsDone(7, 0, "fc_bad", "oops") +
+		r2gItemDoneCall(8, 0, "fc_bad", "cbad", "f", "oops") +
+		r2gTerminal(9, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_bad","call_id":"cbad","name":"f","arguments":"oops","status":"completed"},`+
+				`{"type":"function_call","id":"fc_1","call_id":"call1","name":"g","arguments":"{\"a\":1}","status":"completed"}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("omit must not fail stream: %v", rerr)
+	}
+	s := out.String()
+	if strings.Count(s, "functionCall") != 1 || !strings.Contains(s, `"id":"call1"`) {
+		t.Fatalf("valid call once, malformed omitted: %s", s)
+	}
+	if strings.Contains(s, "cbad") {
+		t.Fatalf("malformed call id must not leak downstream: %s", s)
+	}
+	if !strings.Contains(s, "MALFORMED_FUNCTION_CALL") {
+		t.Fatalf("terminal must map malformed: %s", s)
+	}
+}
+
+// Bounds stay 502 under parallel pressure; downstream failure stops reads.
+func TestResponsesToGeminiBoundsCancelGuard(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxArgsChars = 8
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_0", "c0", "f") +
+		r2gCallAdded(2, 1, "fc_1", "c1", "g") +
+		r2gArgsDelta(3, 1, "fc_1", `{"n":123456789}`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: lim}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr == nil {
+		t.Fatalf("oversize parallel args must fail")
+	}
+	if strings.Contains(out.String(), "finishReason") {
+		t.Fatalf("bound failure must not emit a terminal: %s", out.String())
+	}
+	held := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+		r2gDelta(3, 0, "msg_1", "hi")
+	tr2 := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr2.Translate(strings.NewReader(held), &r2gFailWriter{err: errors.New("down")}, nil); rerr == nil {
+		t.Fatalf("downstream failure must surface")
+	}
+}

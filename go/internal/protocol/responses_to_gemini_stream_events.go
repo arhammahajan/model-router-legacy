@@ -78,10 +78,19 @@ func (s *r2gStream) onTextDelta(body map[string]json.RawMessage) ([]any, map[str
 		s.totalArgs+len(delta) > s.lim.MaxStreamArgsChars {
 		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response text exceeds the size bound"}
 	}
+	// Ordered-emission guard: a higher-index text delta arriving while a
+	// lower-index tool remains unemitted would reorder downstream if
+	// flushed now. Fail closed before any emission (unrepresentable
+	// interleaving, never guess). Omitted (malformed+closed) tools never
+	// block; already-emitted tools never block.
+	if s.lowerToolBlocksText(outIdx) {
+		return nil, nil, unrepresentable("response.output_text.delta ordering")
+	}
 	b.hash.Write([]byte(delta))
 	b.length += len(delta)
 	s.totalArgs += len(delta)
 	b.emitted = true
+	s.markEmitted(outIdx)
 	return []any{map[string]any{"text": delta}}, nil, nil
 }
 
@@ -298,12 +307,12 @@ func (s *r2gStream) onArgsDone(body map[string]json.RawMessage) *RouterError {
 	// Complete arguments must validate as a JSON object. Malformed model
 	// output maps to MALFORMED_FUNCTION_CALL at the terminal rather than
 	// failing the whole translation: the call is omitted there.
+	// Bound safety: len(argsStr) was prechecked against MaxArgsChars above
+	// and json.Compact never expands (whitespace only shrinks), so a bound
+	// error from the helper is unreachable here; any error is model
+	// bad-args and becomes malformed, never a flattened bound.
 	compacted, rerr := c2gemCompactArgs("response.function_call_arguments.done.arguments", argsStr, s.lim)
 	if rerr != nil {
-		// Bound errors stay 502; only model bad-args become malformed.
-		if rerr.Msg == "Upstream tool call exceeds the size bound" {
-			return rerr
-		}
 		markMalformed()
 		return nil
 	}
@@ -543,6 +552,10 @@ func (s *r2gStream) onItemDone(body map[string]json.RawMessage) ([]any, map[stri
 		}
 		b.doneStatus = st
 		b.itemDone = true
+		// Text close may unblock higher-index tools waiting on this barrier.
+		if ready := s.tryEmitReadyTools(); len(ready) > 0 {
+			return ready, nil, nil
+		}
 		return nil, nil, nil
 	case "function_call":
 		if b.kind != "tool" {
@@ -601,6 +614,9 @@ func (s *r2gStream) onItemDone(body map[string]json.RawMessage) ([]any, map[stri
 				if b.malformed && b.argsDoneSeen {
 					b.doneStatus = st
 					b.itemDone = true
+					if ready := s.tryEmitReadyTools(); len(ready) > 0 {
+						return ready, nil, nil
+					}
 					return nil, nil, nil
 				}
 				return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -618,11 +634,17 @@ func (s *r2gStream) onItemDone(body map[string]json.RawMessage) ([]any, map[stri
 			if b.malformed {
 				b.doneStatus = st
 				b.itemDone = true
+				if ready := s.tryEmitReadyTools(); len(ready) > 0 {
+					return ready, nil, nil
+				}
 				return nil, nil, nil
 			}
 		} else if b.malformed {
 			b.doneStatus = st
 			b.itemDone = true
+			if ready := s.tryEmitReadyTools(); len(ready) > 0 {
+				return ready, nil, nil
+			}
 			return nil, nil, nil
 		} else if b.argsDoneSeen {
 			return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -630,19 +652,13 @@ func (s *r2gStream) onItemDone(body map[string]json.RawMessage) ([]any, map[stri
 		}
 		b.doneStatus = st
 		b.itemDone = true
-		if b.malformed || b.emitted {
-			return nil, nil, nil
+		b.pendingCompact = itemArgsCompact
+		// Hold until all preceding output items close; emit in index order
+		// once the barrier clears (arrival order never implies logical order).
+		if ready := s.tryEmitReadyTools(); len(ready) > 0 {
+			return ready, nil, nil
 		}
-		args := json.RawMessage("{}")
-		if itemArgsCompact != nil {
-			args = json.RawMessage(itemArgsCompact)
-		}
-		call := map[string]any{"name": b.name, "args": args}
-		if b.callID != "" {
-			call["id"] = b.callID
-		}
-		b.emitted = true
-		return []any{map[string]any{"functionCall": call}}, nil, nil
+		return nil, nil, nil
 	default:
 		return nil, nil, unrepresentable("response.output_item.done.item.type")
 	}
