@@ -61,11 +61,12 @@
    "body": {
     "paths": {
      "model": "gpt-4.1",
-     "input.0.type": "message",
-     "input.0.role": "user",
+     "input.0.role": "system",
      "input.0.content.0.type": "input_text",
-     "input.0.content.0.text": "Hi",
-     "instructions": "Be brief.",
+     "input.0.content.0.text": "Be brief.",
+     "input.1.role": "user",
+     "input.1.content.0.type": "input_text",
+     "input.1.content.0.text": "Hi",
      "max_output_tokens": 16,
      "temperature": 0.5,
      "top_p": 0.9

@@ -78,15 +78,21 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
 		}
+		toolsRaw, choiceRaw := responsesRequestEcho(gen)
+		enriched, rerr := enrichResponsesEnvelope(translated, toolsRaw, choiceRaw, s.cfg.Server.MaxBodyBytes)
+		if rerr != nil {
+			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+			return rerr.Status
+		}
 		forwardRetryHints(w, res.Header)
 		w.Header().Set("Content-Type", "application/json")
 		if lossHeader != "" {
 			w.Header().Set("X-Model-Router-Loss", lossHeader)
 		}
-		s.writeJSON(w, 200, translated)
+		s.writeJSON(w, 200, enriched)
 		return 200
 	}
-	return s.copyResponsesTranslatedStream(w, r, res, model.Name, lossHeader)
+	return s.copyResponsesTranslatedStream(w, r, res, model.Name, lossHeader, gen)
 }
 
 // responsesStreamCommitter is a minimal explicit lazy writer/commit wrapper
@@ -184,10 +190,158 @@ func sniffCreatedResponseID(p []byte) string {
 	return ""
 }
 
+// responsesRequestEcho builds the validated Responses tools/tool_choice
+// echo from the typed plan. The source of truth is the decoded Generation
+// (ToolDef with explicit Strict pointer, ToolChoice, canonical schema
+// RawMessage) — never the raw request body, so unvalidated members cannot
+// leak into the response. Ordinary function tools echo with their effective
+// strictness: an explicit true/false is retained exactly; an omitted strict
+// (implicit diagnosed loss, only reachable in lossy mode since strict policy
+// refuses it) reflects the effective Chat upstream guarantee, which is
+// non-strict, so it echoes as false rather than implying Responses strict
+// normalization. A dropped lossy tool choice (allowed_tools sets) leaves
+// Choice nil and is never echoed as if enforced. With no tools the echo is
+// the documented schema default: tools [] with tool_choice "auto".
+func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.RawMessage) {
+	tools := make([]any, 0, len(gen.Tools))
+	for _, t := range gen.Tools {
+		strict := false
+		if t.Strict != nil {
+			strict = *t.Strict
+		}
+		entry := map[string]any{
+			"type":   "function",
+			"name":   t.Name,
+			"strict": strict,
+			"parameters": json.RawMessage(
+				append(json.RawMessage(nil), t.Schema...),
+			),
+		}
+		if t.Description != "" {
+			entry["description"] = t.Description
+		}
+		tools = append(tools, entry)
+	}
+	toolsRaw, _ = json.Marshal(tools)
+	var choice any = "auto"
+	if gen.Choice != nil {
+		switch gen.Choice.Mode {
+		case "none":
+			choice = "none"
+		case "auto":
+			choice = "auto"
+		case "any":
+			choice = "required"
+		case "specific":
+			choice = map[string]any{"type": "function", "name": gen.Choice.Name}
+		}
+	}
+	choiceRaw, _ = json.Marshal(choice)
+	return toolsRaw, choiceRaw
+}
+
+// enrichResponsesEnvelope injects the validated tools/tool_choice echo into
+// a translated Responses envelope. The codec owns item IDs, sequencing and
+// output; only the two echo members are added. The enriched body stays
+// within maxBody; exceeding it is a 502, never a truncated envelope.
+func enrichResponsesEnvelope(translated []byte, toolsRaw, choiceRaw json.RawMessage, maxBody int64) ([]byte, *protocol.RouterError) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(translated, &top); err != nil || top == nil {
+		return nil, &protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad,
+			Msg: "Upstream returned an invalid response"}
+	}
+	top["tools"] = toolsRaw
+	top["tool_choice"] = choiceRaw
+	out, err := json.Marshal(top)
+	if err != nil {
+		return nil, &protocol.RouterError{Status: 500, Code: "encoding_error",
+			Msg: "failed to encode downstream response"}
+	}
+	if int64(len(out)) > maxBody {
+		return nil, &protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad,
+			Msg: "Upstream response exceeds the size bound"}
+	}
+	return out, nil
+}
+
+// responsesEchoWriter enriches one bounded Responses SSE frame at a time
+// with the validated tools/tool_choice echo. It wraps the translator output
+// so the codec signature stays unchanged: the translator writes one complete
+// framed event per Write, and only that frame is parsed — the generation is
+// never buffered. Frames without a "response" object (deltas, item adds)
+// pass through untouched. The enriched frame stays within maxFrame;
+// exceeding it fails the write so the boundary terminates without a success
+// marker instead of emitting a truncated frame.
+type responsesEchoWriter struct {
+	dst      io.Writer
+	tools    json.RawMessage
+	choice   json.RawMessage
+	maxFrame int
+}
+
+func (e *responsesEchoWriter) Write(p []byte) (int, error) {
+	enriched, err := enrichResponsesFrame(p, e.tools, e.choice, e.maxFrame)
+	if err != nil {
+		return 0, err
+	}
+	if _, werr := e.dst.Write(enriched); werr != nil {
+		return 0, werr
+	}
+	return len(p), nil
+}
+
+func enrichResponsesFrame(frame []byte, toolsRaw, choiceRaw json.RawMessage, maxFrame int) ([]byte, error) {
+	if len(frame) > maxFrame {
+		return nil, fmt.Errorf("Downstream response exceeds the size bound")
+	}
+	lines := strings.Split(string(frame), "\n")
+	changed := false
+	for i, ln := range lines {
+		rest, ok := strings.CutPrefix(ln, "data:")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimPrefix(rest, " ")
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(rest), &payload); err != nil {
+			continue
+		}
+		rawResp, ok := payload["response"]
+		if !ok {
+			continue
+		}
+		var respObj map[string]json.RawMessage
+		if err := json.Unmarshal(rawResp, &respObj); err != nil || respObj == nil {
+			continue
+		}
+		respObj["tools"] = toolsRaw
+		respObj["tool_choice"] = choiceRaw
+		newResp, err := json.Marshal(respObj)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode downstream event")
+		}
+		payload["response"] = json.RawMessage(newResp)
+		newPayload, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode downstream event")
+		}
+		lines[i] = "data: " + string(newPayload)
+		changed = true
+	}
+	if !changed {
+		return frame, nil
+	}
+	enriched := []byte(strings.Join(lines, "\n"))
+	if len(enriched) > maxFrame {
+		return nil, fmt.Errorf("Downstream response exceeds the size bound")
+	}
+	return enriched, nil
+}
+
 // copyResponsesTranslatedStream translates an upstream Chat SSE stream into
 // Responses SSE with commitment awareness and bounded downstream writes. It
 // never buffers the whole generation and never repairs/retries.
-func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string) int {
+func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -201,8 +355,11 @@ func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Re
 	}
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
-	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits()}
-	rerr := tr.Translate(tracker, committer, func() {
+	lim := protocol.DefaultLimits()
+	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: lim}
+	toolsRaw, choiceRaw := responsesRequestEcho(gen)
+	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
+	rerr := tr.Translate(tracker, echo, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}
@@ -246,7 +403,7 @@ func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Re
 			return 200
 		}
 		if !committer.failedSent {
-			emitResponsesStreamError(committer, rc, timeout)
+			emitResponsesStreamError(committer, rc, timeout, publicModel, toolsRaw, choiceRaw)
 		}
 		tracker.Close()
 		return 200
@@ -256,17 +413,24 @@ func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Re
 
 // emitResponsesStreamError best-effort writes one response.failed event
 // after commitment, reusing the committed response ID when available and the
-// next unique sequence_number. A write failure here is terminal.
-func emitResponsesStreamError(c *responsesStreamCommitter, rc *http.ResponseController, timeout time.Duration) {
+// next unique sequence_number. The public model identity is preserved from
+// the committed generation (the translator emits PublicModel on every event,
+// so the fallback must match rather than invent an empty or upstream
+// identity), and the validated tools/tool_choice echo is carried so the
+// failure frame stays consistent with created/in_progress/completed. A write
+// failure here is terminal.
+func emitResponsesStreamError(c *responsesStreamCommitter, rc *http.ResponseController, timeout time.Duration, publicModel string, toolsRaw, choiceRaw json.RawMessage) {
 	resp := map[string]any{
 		"id": c.respID, "object": "response",
-		"model": "", "status": "failed",
+		"model": publicModel, "status": "failed",
 		"error": map[string]any{
 			"code": "server_error", "message": "Upstream stream reported an error",
 		},
 		"incomplete_details": nil,
 		"output":             []any{},
 		"usage":              nil,
+		"tools":              toolsRaw,
+		"tool_choice":        choiceRaw,
 	}
 	payload := map[string]any{"type": "response.failed", "response": resp,
 		"sequence_number": c.events}

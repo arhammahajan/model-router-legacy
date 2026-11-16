@@ -71,7 +71,11 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
 Milestones 3–6: native slice + both Chat↔Anthropic bridges + both
 Chat↔Responses bridges done (server routing in
 `go/internal/server/{chat_to_responses,responses_to_chat}.go` + tests;
-26 `responses_to_chat_*` / `chat_to_responses_*` cases: 19 green, 7 known
-protocol-codec dependencies documented in plan.md; 6 recorded Python baseline
-divergences where Go is correct per the design); 8 cross pairs + operational
+26 `responses_to_chat_*` / `chat_to_responses_*` cases: 22 green, 4 known
+protocol-codec dependencies documented in plan.md (empty `annotations`,
+reasoning-token scalar, state-refusal code x2 — codec agent 444f8a1b owns
+the fixes; server layer verified green beneath them); 7 recorded Python
+baseline divergences where Go is correct per the design (fabricated
+`completed`/`[DONE]`, raw 500+traceback+secret, equivalent
+instructions-vs-input-item wire form); 8 cross pairs + operational
 parity + tools + cutover remain (see plan.md).

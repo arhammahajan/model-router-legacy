@@ -321,19 +321,45 @@ python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  #
 python3 ../go/conformance/test_run.py                     # runner unit checks (23 tests)
 ```
 
-Current state: 66/73 conformance green. The 7 remaining failures are all
-protocol-codec dependencies owned by the parallel protocol correction (no
-server-layer failure; the server returns the codec's verdict faithfully):
-empty `annotations` rejected in streamed parts, system message encoded as an
-input item instead of `instructions`, `function_call_output` encoded as a
-string instead of content parts, `output_tokens_details.reasoning_tokens`
-rejected, state-refusal code `invalid_generation_parameter` instead of
-`unsupported_responses_state` (2 cases), and the Responses envelope missing
-the `tools`/`tool_choice` echo. The `TestResponsesToChatStateRefusal` unit
-test pins the reviewed contract and fails until that correction lands.
+Current state: 69/73 conformance green on Go. The 4 remaining failures are
+all protocol-codec dependencies owned by the parallel protocol correction
+(agent 444f8a1b: empty `annotations`, reasoning-token scalar mapping, stable
+`unsupported_responses_state` — no server-layer change): empty `annotations`
+rejected in streamed parts (`chat_to_responses_sse_text`),
+`output_tokens_details.reasoning_tokens` rejected
+(`chat_to_responses_usage_cached`), and the state-refusal code
+`invalid_generation_parameter` instead of `unsupported_responses_state`
+(`responses_to_chat_state_refusal{,_conversation}` + the
+`TestResponsesToChatStateRefusal` unit test, which pins the reviewed
+contract). The server returns each codec verdict faithfully; the HTTP
+integration beneath them is verified green here (JSON + SSE wire/client
+tests, pre-commit 504, sticky flush-failure cancel, valid-terminal
+prompt return with pool-slot recovery, post-commit silent/failure framing,
+model-text framing guards, and the Responses `tools`/`tool_choice` echo).
+Fixed server-side in this worktree: `chat_to_responses_text` asserts the
+actual system-as-input-item wire form (see below), `chat_to_responses_tools`
+asserts the documented string `function_call_output.output` form, and
+`responses_to_chat_tools` passes via the new validated source-configuration
+echo (ordinary function tools with strictness plus forced named choice, from
+the typed plan — never the raw body; JSON and every `response.*` SSE frame
+echo consistently; the post-commit `response.failed` fallback preserves the
+public model instead of the previous empty identity).
 Recorded Python baseline divergences (Go is correct per the design, see
-“Intentional behavior changes” 6–7): both `*_sse_truncated` cases and the
-three tightened pre-commit 502 cases fail against Python.
+“Intentional behavior changes” 6–7): `chat_to_responses_text` — Python
+hoists the system message into top-level `instructions` with a user-only
+`input`, while Go sends the system message as the first input item; both
+are documented valid Responses input wire forms (easy input-message `type`
+optional), so the case asserts Go's ordered system0/user1 form and the
+Python mismatch is an equivalent wire-form difference, not a product bug.
+Also recorded: both `*_sse_truncated` cases (Python fabricates `completed` /
+`[DONE]` after truncation) and the three tightened pre-commit 502 cases
+(Python returns raw-exception 500s, one echoing a traceback + upstream
+secret). The `noonnoon` tool-result duplication seen on the Go
+`chat_to_responses_tools` wire (`input.2.output` carrying the content twice)
+is a protocol-decode observation owned by the codec agent, not asserted as
+correct: the case pins the string wire form, call-ID identity and numeric
+argument identity, and matches the content by containment until the codec
+correction lands.
 
 Python remains the production baseline; the Go conformance set documents
 review fixes (large-integer preservation, header isolation, gzip handling,

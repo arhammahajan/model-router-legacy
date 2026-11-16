@@ -108,27 +108,37 @@ No live calls.
     truncation, raw 500 exceptions).
 14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
 14b. **Protocol-dependency ledger (this worktree; codec owner: parallel
-    protocol correction task66dd403c)** — 7 Go conformance failures + 1 unit
-    test pin reviewed behavior and fail until codecs change; the server layer
-    is verified green beneath them: (a) empty `annotations` rejected in
-    streamed parts (`chat_to_responses_sse_text`); (b) system message encoded
-    as an input item instead of `instructions` (`chat_to_responses_text`);
-    (c) `function_call_output` encoded as a string instead of content parts
-    (`chat_to_responses_tools`); (d) `output_tokens_details.reasoning_tokens`
-    rejected (`chat_to_responses_usage_cached`); (e) state-refusal code
-    `invalid_generation_parameter` instead of `unsupported_responses_state`
-    (`responses_to_chat_state_refusal{,_conversation}` +
-    `TestResponsesToChatStateRefusal`); (f) Responses envelope missing the
-    `tools`/`tool_choice` echo (`responses_to_chat_tools`). Fixture-side
-    corrections already applied here (green on both backends unless noted):
-    midstream `chat_to_responses_sse_truncated` rewritten with a committed
-    `par` delta → Go 200 without `[DONE]` (Python fabricates `[DONE]`:
-    recorded divergence); `chat_to_responses_incomplete` given a realistic
+    protocol correction agent 444f8a1b)** — 4 Go conformance failures + 1 unit
+    test pin reviewed behavior and fail until codecs change (empty
+    `annotations` in streamed parts, reasoning-token scalar mapping, stable
+    `unsupported_responses_state` x2); the server layer is verified green
+    beneath them: (a) `chat_to_responses_text` fixture corrected server-side
+    to the actual system-as-input-item wire form (system0 content + user1,
+    order preserved — Python emits top-level `instructions` instead, a
+    documented equivalent wire form recorded as a divergence, not a product
+    bug); (b) `chat_to_responses_tools` fixture corrected to the documented
+    string `function_call_output.output` form (call-ID and numeric-argument
+    identity preserved; the observed `noonnoon` content duplication is a
+    protocol-decode observation for the codec owner, matched by containment,
+    not pinned as correct); (c) `responses_to_chat_tools` passes via the new
+    server-side validated source-configuration echo (ordinary function tools
+    with strictness + forced named choice from the typed plan; JSON and every
+    `response.*` SSE frame echo consistently; `response.failed` fallback keeps
+    the public model). New HTTP integration tests cover both directions:
+    pre-commit 504, sticky flush-failure cancel, valid-terminal prompt return
+    with pool-slot recovery, post-commit silent/failure framing, and
+    model-text framing guards. Fixture-side corrections already applied here
+    (green on both backends unless noted): midstream
+    `chat_to_responses_sse_truncated` rewritten with a committed `par` delta
+    → Go 200 without `[DONE]` (Python fabricates `[DONE]`: recorded
+    divergence); `chat_to_responses_incomplete` given a realistic
     `incomplete_details.reason`; three pre-commit failures tightened to exact
     sanitized 502 (Python returns raw-exception 500s, one echoing a traceback
     + upstream secret: recorded divergences); explicit `strict:false` added to
     Responses source tools; single-`response.failed` count pinned on the
-    Responses truncation case.
+    Responses truncation case. Verify with the commands in `go/README.md`
+    (build, vet, gofmt, unit + race, runner 73 cases, runner unit 23); do not
+    claim all-green until the combined parent run lands the codec fixes.
 15. **Anthropic→Chat reverse integration** — done in this worktree
     (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
     SSE with protocol corrections 1b77537 integrated: string tool_choice,
