@@ -76,6 +76,8 @@ Architecture correction (priority before further feature expansion):
   Gemini tools release promptly at block close with mixed-block order barriers;
   closed empty text blocks cannot delay calls. Existing delivery/order assertions
   pass, along with the full race suite and 234 conformance cases.
+- [x] Independent Anthropic-source stream review found no blockers; integrate
+  its early-tool, sticky-flush-failure, and zero-wire model-update regressions.
 - [ ] Cut over Responses-source runtime streams (delegated). Gemini source
   implementation is delegated separately; runtime cutover follows its review.
 
