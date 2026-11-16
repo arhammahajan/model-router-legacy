@@ -100,17 +100,12 @@ type ItemID string
 // namespaced or reinterpreted by the IR.
 type CallID string
 
-// validIdentity reports whether s is syntactically acceptable as an IR
-// identity: nonempty, bounded, no whitespace/control, valid UTF-8.
-// It checks syntax only; semantic uniqueness is enforced by NewResponse
-// and ResponseLifecycle.
-//
-// Honesty note: ResponseID/ItemID/CallID are string aliases, so the zero
-// value ("") and overlong values remain constructible without these
-// constructors. The constructors plus NewResponse/ResponseLifecycle
-// validation are the actual boundary: every IR entry point rejects
-// malformed identities, but the type system alone does not make invalid
-// variants impossible.
+// validIdentity is the TOOL-NAME grammar only (1..64, no
+// whitespace/control, valid UTF-8; full charset enforced by
+// validateToolName at encode). It never applies to opaque response,
+// item or call IDs, which use validOpaqueID plus the decoding
+// lifecycle's lim.MaxArgsChars bound (provider handles may contain
+// spaces or colons and run past 64 chars; see TestG2CRegrOpaqueCallIDs).
 func validIdentity(s string) bool {
 	if len(s) == 0 || len(s) > MaxIdentityChars {
 		return false
@@ -476,10 +471,12 @@ func NewCompletionEvent(finish Finish) (CompletionEvent, *RouterError) {
 
 // FailureEvent is the post-commit semantic failure: the source stream
 // contradicted itself after downstream headers were committed, so no
-// success terminal may be emitted. Encoders render it in-band per
-// destination contract (or terminate without a success marker where
-// the contract has no error event). Pre-commit failures never become
-// events: they return a *RouterError that maps to an HTTP error.
+// success terminal may be emitted. The streaming pipeline centralizes
+// failure output in one fail() helper that calls Abort at most once;
+// FailureEvent is never passed to EventEncoder.Encode (see
+// response_ir_pipeline.go feed(): a validated failure returns the
+// terminal error directly, bypassing Encode). Pre-commit failures never
+// become events: they return a *RouterError that maps to an HTTP error.
 type FailureEvent struct {
 	// Code is the machine-readable failure class (CodeUpstreamBad for
 	// response-path semantic failures today; kept as a field so future
@@ -562,15 +559,4 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 		}
 	}
 	return Response{ID: id, Model: model, Source: source, Items: items, Usage: usage, Finish: finish}, nil
-}
-
-// NativePassthroughNote documents the one path that never enters this
-// IR: native same-dialect forwarding without tool replacement stays a
-// byte-preserving body bypass (section 5 of the design draft). Unknown
-// native protocol fields must not be removed by decoding into a closed
-// Go struct, so the IR's closed validation explicitly does not apply
-// there. Any mutation (model alias rewrite, harness compatibility
-// transform) leaves the bypass and goes through codecs instead.
-func NativePassthroughNote() string {
-	return "native forwarding bypasses the Response IR; see docs/go-response-ir-migration.md unit 0"
 }

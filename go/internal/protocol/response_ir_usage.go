@@ -149,10 +149,21 @@ func NewTerminalUsage(source Dialect, prompt, completion, total int) (ResponseUs
 }
 
 // WithCache attaches cache buckets to terminal usage. Each share must
-// fit inside the prompt total (cache <= prompt, overflow-safe); the two
-// shares are overlapping subsets, so their combination MAY exceed the
-// prompt and is only checked for integer overflow, never for
-// combined <= prompt.
+// fit inside the prompt total (cache <= prompt, overflow-safe).
+// Provenance decides the combined policy, matching the wire contracts:
+//   - Anthropic and Responses report disjoint portions (input excludes
+//     the cache buckets; Responses input includes them but r2a rejects
+//     cache_write > input-cache_read): creation+read <= prompt,
+//     overflow-safe, else the accounting is contradictory.
+//   - Chat (prompt_tokens_details) and Gemini (cached-only) carry
+//     overlapping/subset shares with no combined proof: only each
+//     share <= prompt plus overflow-safe addition is enforced, never a
+//     blanket combined rejection.
+//
+// Canonical Prompt is the inclusive total each wire contract reports
+// (Chat prompt_tokens includes cached; Anthropic prompt is
+// input+creation+read; Responses input_tokens verbatim; Gemini
+// promptTokenCount verbatim).
 func (u ResponseUsage) WithCache(creation, read *int) (ResponseUsage, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned invalid cache accounting"}
 	if u.Prompt == nil || *u.Prompt < 0 {
@@ -169,6 +180,15 @@ func (u ResponseUsage) WithCache(creation, read *int) (ResponseUsage, *RouterErr
 	if creation != nil && read != nil {
 		if sum := *creation + *read; sum < *creation || sum < *read {
 			return ResponseUsage{}, bad
+		}
+		// Disjoint-portion sources must fit together inside the total.
+		// Proven by anthropic_to_chat.go prompt() (input+creation+read
+		// with overflow checks) and responses_to_anthropic_json.go
+		// r2aParseUsage (cacheWrite > input-cacheRead fails).
+		if u.Provenance.Source == DialectAnthropic || u.Provenance.Source == DialectResponses {
+			if *creation+*read > *u.Prompt {
+				return ResponseUsage{}, bad
+			}
 		}
 	}
 	u.CacheCreation, u.CacheRead = creation, read
@@ -262,6 +282,16 @@ func (u ResponseUsage) ValidateAuthoritative() *RouterError {
 	}
 	if u.ToolUsePrompt != nil && *u.ToolUsePrompt < 0 {
 		return bad
+	}
+	// Provenance-aware combined cache policy, mirroring WithCache:
+	// Anthropic/Responses shares are disjoint portions and must fit
+	// together; Chat/Gemini shares are overlapping/subset with no
+	// combined proof, so only individual bounds apply.
+	if u.CacheCreation != nil && u.CacheRead != nil &&
+		(u.Provenance.Source == DialectAnthropic || u.Provenance.Source == DialectResponses) {
+		if sum := *u.CacheCreation + *u.CacheRead; sum < *u.CacheCreation || sum < *u.CacheRead || sum > *u.Prompt {
+			return bad
+		}
 	}
 	// Text accounting is a reported counter, never a subset of a
 	// specific total the IR re-derives: the existing Chat parsers only
@@ -362,54 +392,87 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 		return unrep("response.usage.text_tokens")
 	}
 
-	// Chat-row structural representability (proven per-target complete
-	// decoders; scoped to Chat source so future rows are never widened
-	// or refused by this row's evidence).
-	if source == DialectChat {
-		// Omitted malformed tool calls render only as Gemini
-		// MALFORMED_FUNCTION_CALL; Anthropic and Responses refuse the
-		// same bytes (decodeChatResponseMessage /
-		// decodeChatResponseMessageForResponses fail closed).
-		if resp.MalformedTools > 0 && dest != DialectGemini {
-			return unrep("response.choices[0].message.tool_calls")
+	// Structural representability, source-neutral: every source decoder
+	// produces the same typed Items/Finish, so the same destination
+	// limits apply regardless of provenance. Source gates below are
+	// explicit provenance policies, never per-pair parse copies.
+	//
+	// Omitted malformed tool calls render only as Gemini
+	// MALFORMED_FUNCTION_CALL; Chat decoders prove Anthropic and
+	// Responses refuse the same bytes, and no other source row mints
+	// MalformedTools today.
+	if resp.MalformedTools > 0 && dest != DialectGemini {
+		return unrep("response.choices[0].message.tool_calls")
+	}
+	// Refusal has no Gemini form (c2gemResponseParts refuses nonempty
+	// refusal, g2c/a2gem reject thought/refusal blocks); Anthropic
+	// folds it into text and Responses renders a refusal output item.
+	if dest == DialectGemini {
+		for _, it := range resp.Items {
+			if _, ok := it.(RefusalItem); ok {
+				return unrep("response.choices[0].message.refusal")
+			}
 		}
-		// Refusal has no Gemini form (c2gemResponseParts refuses
-		// nonempty refusal); Anthropic folds it into text and
-		// Responses renders a refusal output item.
-		if dest == DialectGemini {
-			for _, it := range resp.Items {
+	}
+	// Tool names carry the 1..64 grammar in Anthropic and Responses
+	// (every pair decoder applies validateToolName); the Gemini and
+	// Chat paths check nonempty only and pass names through (proven:
+	// Chat->Gemini passes "has space", Gemini->Chat preserves it).
+	if dest == DialectAnthropic || dest == DialectResponses {
+		for _, it := range resp.Items {
+			if call, ok := it.(ToolCallItem); ok {
+				if err := validateToolName(call.Name); err != nil {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+				}
+			}
+		}
+	}
+	// A tool_calls finish with no calls has no Responses form
+	// (TranslateChatJSONToResponses and Anthropic a2r both fail
+	// closed); the other destinations render their stop mapping
+	// regardless. (A malformed-only generation is already refused
+	// above.)
+	if dest == DialectResponses && resp.Finish.Kind == FinishToolCalls {
+		hasCall := false
+		for _, it := range resp.Items {
+			if _, ok := it.(ToolCallItem); ok {
+				hasCall = true
+				break
+			}
+		}
+		if !hasCall {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned a tool finish with no tool calls"}
+		}
+	}
+	// Chat wire order: content is one string plus a tool_calls array, so
+	// interleaved text-after-tool has no representation. Anthropic,
+	// Responses and Gemini preserve ordered blocks one-to-one (proven:
+	// a2rDecodeContent keeps tool-first order, r2a trailing bucket
+	// keeps order, Gemini parts stay ordered), while Chat decoders
+	// concatenate (r2cDecodeOutput, g2cDecodeContent). Refusing
+	// text-after-tool is a tightening vs the legacy silent reorder,
+	// recorded as a bugfix: the wire cannot distinguish
+	// [tool,text] from [text,tool].
+	if dest == DialectChat {
+		seenTool := false
+		seenRefusal := false
+		for _, it := range resp.Items {
+			switch it.(type) {
+			case ToolCallItem:
+				seenTool = true
+			case TextItem, RefusalItem:
 				if _, ok := it.(RefusalItem); ok {
-					return unrep("response.choices[0].message.refusal")
+					seenRefusal = true
+				}
+				if seenTool {
+					return unrep("response.items order")
 				}
 			}
 		}
-		// Tool names carry the 1..64 grammar in Anthropic and
-		// Responses (both decoders apply validateToolName); the
-		// Gemini path checks nonempty only and passes names through.
-		if dest == DialectAnthropic || dest == DialectResponses {
-			for _, it := range resp.Items {
-				if call, ok := it.(ToolCallItem); ok {
-					if err := validateToolName(call.Name); err != nil {
-						return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-					}
-				}
-			}
-		}
-		// A tool_calls finish with no calls has no Responses form
-		// (TranslateChatJSONToResponses fails closed); the other
-		// destinations render their stop mapping regardless. (A
-		// malformed-only generation is already refused above.)
-		if dest == DialectResponses && resp.Finish.Kind == FinishToolCalls {
-			hasCall := false
-			for _, it := range resp.Items {
-				if _, ok := it.(ToolCallItem); ok {
-					hasCall = true
-					break
-				}
-			}
-			if !hasCall {
-				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned a tool finish with no tool calls"}
-			}
+		// Responses proves refusal+tools has no Chat form (r2c refuses
+		// "response.output refusal with function calls").
+		if seenRefusal && seenTool {
+			return unrep("response.output refusal with function calls")
 		}
 	}
 	switch dest {

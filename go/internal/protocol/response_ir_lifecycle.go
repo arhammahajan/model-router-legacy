@@ -29,6 +29,7 @@ package protocol
 import (
 	"crypto/sha256"
 	"hash"
+	"strings"
 )
 
 // lifeBlock is lifecycle state for one open block: kind, identity,
@@ -47,6 +48,17 @@ type lifeBlock struct {
 // ResponseLifecycle validates one generation's semantic event order.
 // See the package comment for what it retains (nothing) and what it
 // enforces (everything structural).
+//
+// Identity policy: response, item and call IDs are opaque provider
+// handles (validOpaqueID: nonempty after trim, valid UTF-8, may contain
+// spaces/colons), each bounded by lim.MaxArgsChars at this boundary.
+// Tool NAMES are nonempty here; their 1..64 grammar is enforced
+// target-side (CheckRepresentable), never here, because the
+// Chat->Gemini path provably passes grammar-invalid names. Retained
+// identity bytes (IDs + names held in the block/call maps) are budgeted
+// cumulatively under lim.MaxStreamArgsChars, separate from text/argument
+// content bytes (which this validator only counts and hashes, never
+// retains), so 1MB IDs x 1024 blocks cannot build GB retention.
 type ResponseLifecycle struct {
 	lim    Limits
 	source Dialect
@@ -60,6 +72,11 @@ type ResponseLifecycle struct {
 	order  []ItemID
 	calls  map[CallID]bool
 	tools  int
+
+	// identBytes counts retained identity/name bytes (response ID once
+	// plus per-block item/call/name). Bounded by MaxStreamArgsChars,
+	// independent of text/argument content counters.
+	identBytes int64
 
 	sawTerminalUsage bool
 	usage            ResponseUsage
@@ -123,11 +140,35 @@ func (l *ResponseLifecycle) requireStarted() *RouterError {
 	return nil
 }
 
+// opaqueBounded reports whether s is an acceptable opaque identity at
+// this boundary: nonempty after trim, valid UTF-8, and within the
+// per-field byte budget. No character grammar: provider handles may
+// contain spaces, colons, or other punctuation (proven by
+// TestG2CRegrOpaqueCallIDsPreserved and the Chat row long-ID test).
+func opaqueBounded(s string, lim Limits) bool {
+	if !validOpaqueID(s) {
+		return false
+	}
+	return len(s) <= lim.MaxArgsChars
+}
+
+func (l *ResponseLifecycle) addIdentBytes(n int) *RouterError {
+	next, rerr := addBytes(l.identBytes, n)
+	if rerr != nil {
+		return rerr
+	}
+	if next > int64(l.lim.MaxStreamArgsChars) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+	}
+	l.identBytes = next
+	return nil
+}
+
 func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	if l.sawStart {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}
 	}
-	if !validIdentity(string(e.ID)) || e.Model == "" {
+	if !opaqueBounded(string(e.ID), l.lim) || e.Model == "" {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	// Source provenance must agree with the configured source: a decoder
@@ -135,6 +176,9 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	// not a valid generation. Empty source never matches.
 	if e.Source == "" || e.Source != l.source {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response source does not match the requested source"}
+	}
+	if rerr := l.addIdentBytes(len(string(e.ID))); rerr != nil {
+		return rerr
 	}
 	l.sawStart = true
 	l.respID, l.model = e.ID, e.Model
@@ -148,7 +192,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	if l.finish != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
 	}
-	if !validIdentity(string(e.Item)) {
+	if !opaqueBounded(string(e.Item), l.lim) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
 	}
 	if _, dup := l.blocks[e.Item]; dup {
@@ -163,7 +207,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 	case BlockTool:
-		if !validIdentity(string(e.Call)) || !validIdentity(e.Name) {
+		if !opaqueBounded(string(e.Call), l.lim) || strings.TrimSpace(e.Name) == "" || len(e.Name) > l.lim.MaxArgsChars {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 		}
 		if l.calls[e.Call] {
@@ -176,6 +220,9 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		l.tools++
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
+	}
+	if rerr := l.addIdentBytes(len(string(e.Item)) + len(string(e.Call)) + len(e.Name)); rerr != nil {
+		return rerr
 	}
 	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, textHash: sha256.New(), argsHash: sha256.New()}
 	l.order = append(l.order, e.Item)
@@ -424,6 +471,11 @@ type TerminalBuffer struct {
 	args  map[ItemID]*bufferSlot
 	kinds map[ItemID]BlockKind
 	total int
+	// identBytes budgets retained identity bytes (item IDs first seen
+	// here), separate from text/argument content bytes, under the same
+	// MaxStreamArgsChars aggregate so distinct-block flooding with 1MB
+	// IDs cannot build unbounded retention.
+	identBytes int64
 }
 
 type bufferSlot struct {
@@ -449,10 +501,11 @@ func (b *TerminalBuffer) slotFor(m map[ItemID]*bufferSlot, item ItemID, kind Blo
 // had one); the aggregate bound is the only text retention limit.
 // Overflow-safe: length checks subtract before comparing so a huge
 // fragment cannot wrap past the bound. Independent of the lifecycle:
-// item syntax, distinct-block count, and kind coherence are re-checked
-// here so standalone use cannot smuggle invalid state.
+// opaque item syntax plus lim.MaxArgsChars, distinct-block count,
+// cumulative identity budget, and kind coherence are re-checked here
+// so standalone use cannot smuggle invalid state.
 func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
-	if !validIdentity(string(item)) {
+	if !opaqueBounded(string(item), b.lim) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
 	}
 	if kind, ok := b.kinds[item]; ok && kind != BlockText && kind != BlockRefusal {
@@ -462,6 +515,11 @@ func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
 		if len(b.kinds) >= b.lim.MaxStreamBlocks {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
 		}
+		next, rerr := addBytes(b.identBytes, len(string(item)))
+		if rerr != nil || next > int64(b.lim.MaxStreamArgsChars) {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+		}
+		b.identBytes = next
 	}
 	if len(text) > b.lim.MaxStreamArgsChars-b.total {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
@@ -474,11 +532,12 @@ func (b *TerminalBuffer) ObserveText(item ItemID, text string) *RouterError {
 
 // ObserveArgs retains one argument fragment under the per-field and
 // aggregate bounds. Both checks are overflow-safe (subtract before
-// compare). Independent of the lifecycle: item/call syntax, per-field
-// and aggregate caps, distinct-block and tool-call counts, and kind
-// coherence are all re-checked here.
+// compare). Independent of the lifecycle: opaque item syntax plus
+// lim.MaxArgsChars, per-field and aggregate caps, cumulative identity
+// budget, distinct-block and tool-call counts, and kind coherence are
+// all re-checked here.
 func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
-	if !validIdentity(string(item)) {
+	if !opaqueBounded(string(item), b.lim) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
 	}
 	if kind, ok := b.kinds[item]; ok && kind != BlockTool {
@@ -488,6 +547,11 @@ func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
 		if len(b.kinds) >= b.lim.MaxStreamBlocks {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
 		}
+		next, rerr := addBytes(b.identBytes, len(string(item)))
+		if rerr != nil || next > int64(b.lim.MaxStreamArgsChars) {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+		}
+		b.identBytes = next
 		tools := 0
 		for _, k := range b.kinds {
 			if k == BlockTool {
