@@ -11,11 +11,13 @@ streams for the claimed ordinary text/function-tools scope. Milestone 3 is
 not a full-feature-matrix claim and Python remains the production
 baseline.
 
-Architecture status: requests use the shared `Generation` IR. Responses and
-streams currently contain pair-specific translators; this does not yet meet
-the design's shared response/event IR requirement. Correcting that structure
-is the next priority. Pairwise conformance coverage proves observable behavior,
-not architectural completion.
+Architecture status: requests use the shared `Generation` IR. Complete Chat
+upstream responses now use one `DecodeChatResponse` and typed Anthropic,
+Responses, or Gemini encoders; compatibility wrappers only select that pipeline.
+The replaced pair-owned JSON parsers are removed. The other three upstream
+response rows and runtime streaming paths still require migration to the shared
+response/event IR. That remains the priority; pairwise conformance coverage alone
+does not establish architectural completion.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else

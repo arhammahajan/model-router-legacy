@@ -141,8 +141,9 @@ three target encoders, deleting the replaced pair semantic logic
   revision is accepted; JSON-array framing stays Gemini-owned
   until its row migrates.
 
-Dual APIs are forbidden: each migration step deletes the replaced
-pair translator the same step it lands.
+Parallel semantic implementations are forbidden: each migration step deletes
+the replaced pair-owned logic. Existing function names may remain as thin
+decode+encode compatibility wrappers with no parsing or semantic policy.
 
 ## 7. Unit 1 landed: Chat complete-response row
 
@@ -168,7 +169,7 @@ pinned by `response_chat_ir_test.go` cross-product tests): Gemini
 refusal item vs Gemini refusal refusal; tool_calls-without-calls
 refusal only in Responses; grammar-invalid names passing Gemini but
 refusing elsewhere; Anthropic `input = prompt - cached` subtraction;
-Gemini/Responses reasoning-as-thoughts; text_tokens harmless only in
+Gemini reasoning-as-thoughts and Responses reasoning details; text_tokens harmless only in
 Responses; Anthropic creation summing into the Gemini prompt.
 
 Two deliberate tightenings vs the old row (no test or case covers

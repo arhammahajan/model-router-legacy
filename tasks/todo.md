@@ -7,12 +7,19 @@ Architecture correction (priority before further feature expansion):
   per dialect, with explicit destination representability checks. Requests
   already use `Generation`; response/event paths do not yet meet design §§6/8.
   Keep pairwise conformance tests, migrate callers, and delete replaced logic.
-  Typed foundation and an independent semantic-contract audit are delegated.
+  Typed foundation and the independent semantic-contract audit are integrated.
 - [x] Independent Chat-source complete-response migration baseline: all
   three target encoders covered for zero/audio/reasoning accounting and long
   opaque IDs. Root fixed the Responses JSON call-ID/name validation mixup.
   Full external suite 222/222, runner units 78/78, six-package race suite pass.
-  These cases do not establish runtime IR cutover; that migration remains open.
+- [x] First runtime cutover: complete Chat-source responses decode once into
+  `Response`, then use typed target encoders for Anthropic, Responses, and Gemini.
+  Replaced pair-owned JSON parsers removed; compatibility wrappers contain only
+  decode+encode selection. Merged stream foundation includes reviewed terminal
+  finalization fixes but has no runtime stream callers yet. Full 222-case suite,
+  78 runner tests, build/vet/formatting, and six-package race suite pass.
+- [ ] Generalize target encoders and correct remaining shared-foundation
+  integration constraints before migrating the other three response source rows.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
