@@ -48,11 +48,14 @@
 //     (MaxArgsChars) and aggregate (MaxStreamArgsChars) bounds and flushed
 //     as ArgsFragment events once the block opens; this is the only
 //     retention in the decoder (argument bytes, never text).
-//   - Argument JSON validates at the terminal: empty seeds "{}" and the
-//     rest must parse as one JSON object via CompactArgs (bigints exact).
-//     Truncated/non-object args fail closed. Known divergence: Chat->Gemini
-//     rendered malformed args as MALFORMED_FUNCTION_CALL; the shared source
-//     decoder fails closed and a future Gemini encoder must re-decide that.
+//   - Argument JSON classifies at the terminal: source-absent args emit
+//     the canonical "{}" fallback fragment exactly once (counted in both
+//     args bounds); accumulated bytes that never form one JSON object via
+//     CompactArgs (bigints exact) classify the block with MalformedToolEvent
+//     for the target gate (Gemini suppress-and-remap vs Anthropic/Responses
+//     refuse). Syntax, identity, and size errors stay 502 *RouterError.
+//   - Tool blocks carry their logical source index (tool_calls[].index) in
+//     BlockOpen for reviewed target ordering; ItemIDs stay opaque.
 //   - Usage is terminal-only: one object after finish, via shared
 //     parseChatUsageBuckets + NewTerminalUsage/chatTextTotal. Scalar
 //     reasoning, cache_write and text shares are CARRIED with Chat
@@ -108,18 +111,6 @@ type ChatStreamDecoder struct {
 	blocks int
 }
 
-// chatStreamSlot accumulates one Chat tool call keyed by source index.
-// Argument bytes buffer under the Limits bounds (the decoder's only
-// retention); pre-identity bytes flush once the block opens.
-type chatStreamSlot struct {
-	idx     int
-	id      string
-	name    string
-	args    strings.Builder
-	argsLen int
-	emitted bool
-}
-
 // NewChatStreamDecoder creates the Chat source stream decoder for one
 // generation.
 func NewChatStreamDecoder(lim Limits) *ChatStreamDecoder {
@@ -165,8 +156,12 @@ func chatStreamUnrep(what string) *RouterError {
 }
 
 // handleDone validates the Chat terminal: finish and authoritative usage must
-// both have arrived, every tool identity must be complete with exact JSON
-// arguments, and then the closing events emit in first-seen order.
+// both have arrived, every tool identity must be complete, and then the
+// closing events emit in first-seen order. Argument bytes that never form
+// a JSON object are classified per block with MalformedToolEvent (typed
+// source provenance for the target gate), never a 502: only the later
+// target decides suppress-and-remap (Gemini) vs refuse (Anthropic,
+// Responses). Incomplete or conflicting identities stay 502.
 func (d *ChatStreamDecoder) handleDone() ([]ResponseEvent, *RouterError) {
 	if !d.sawFinish {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without completion"}
@@ -175,6 +170,7 @@ func (d *ChatStreamDecoder) handleDone() ([]ResponseEvent, *RouterError) {
 		return nil, chatStreamBad()
 	}
 	seenCalls := map[string]bool{}
+	malformed := map[int]bool{}
 	for _, idx := range d.order {
 		slot := d.slots[idx]
 		if !slot.emitted {
@@ -189,7 +185,7 @@ func (d *ChatStreamDecoder) handleDone() ([]ResponseEvent, *RouterError) {
 			raw = "{}"
 		}
 		if _, rerr := CompactArgs(json.RawMessage(raw)); rerr != nil {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is not valid JSON"}
+			malformed[idx] = true
 		}
 	}
 	var evs []ResponseEvent
@@ -198,6 +194,28 @@ func (d *ChatStreamDecoder) handleDone() ([]ResponseEvent, *RouterError) {
 		d.textOpen = false
 	}
 	for _, idx := range d.order {
+		slot := d.slots[idx]
+		if malformed[idx] {
+			evs = append(evs, MalformedToolEvent{Item: chatStreamToolItem(idx)})
+		} else if slot.emitted && slot.args.String() == "" {
+			// Canonical empty-object fallback: source-absent arguments
+			// mean "{}", emitted exactly once before close and counted
+			// in both the per-call and aggregate args bounds. Explicit
+			// "{}" bytes arrived as fragments already, so this branch
+			// never duplicates them.
+			if slot.argsLen+2 > d.lim.MaxArgsChars ||
+				d.totalArgs+2 > d.lim.MaxStreamArgsChars {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			slot.args.WriteString("{}")
+			slot.argsLen += 2
+			d.totalArgs += 2
+			frag, rerr := NewArgsFragment(chatStreamToolItem(idx), "{}")
+			if rerr != nil {
+				return nil, rerr
+			}
+			evs = append(evs, frag)
+		}
 		evs = append(evs, BlockClose{Item: chatStreamToolItem(idx)})
 	}
 	evs = append(evs, UsageEvent{Usage: d.usage})
@@ -208,13 +226,6 @@ func (d *ChatStreamDecoder) handleDone() ([]ResponseEvent, *RouterError) {
 	evs = append(evs, complete)
 	d.done = true
 	return evs, nil
-}
-
-// chatStreamToolItem maps a source tool index to a stable ItemID. The index
-// stays visible so sparse/parallel arrivals keep explicit order; targets own
-// any reordering.
-func chatStreamToolItem(idx int) ItemID {
-	return ItemID(fmt.Sprintf("c%d", idx))
 }
 
 // handleChunk validates one non-[DONE] SSE data payload and returns its
@@ -514,159 +525,6 @@ func chatStreamObject(raw json.RawMessage, what string, allowed map[string]bool)
 	return obj, nil
 }
 
-// emitText opens the single text block on first content and appends the
-// fragment. Text is never retained.
-func (d *ChatStreamDecoder) emitText(s string) ([]ResponseEvent, *RouterError) {
-	var evs []ResponseEvent
-	if !d.textOpen {
-		if d.blocks+1 > d.lim.MaxStreamBlocks {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
-		}
-		open, rerr := NewBlockOpen("t0", BlockText, "", "")
-		if rerr != nil {
-			return nil, rerr
-		}
-		evs = append(evs, open)
-		d.textOpen = true
-		d.blocks++
-	}
-	frag, rerr := NewTextFragment("t0", s)
-	if rerr != nil {
-		return nil, rerr
-	}
-	return append(evs, frag), nil
-}
-
-// handleToolFragment accumulates one tool_calls delta. BlockOpen emits only
-// once id+name are complete; earlier argument bytes stay buffered under the
-// args bounds and flush once identity resolves.
-func (d *ChatStreamDecoder) handleToolFragment(raw json.RawMessage) ([]ResponseEvent, *RouterError) {
-	entry, rerr := chatStreamObject(raw, "chunk.choices[0].delta.tool_calls", map[string]bool{
-		"index": true, "id": true, "type": true, "function": true,
-	})
-	if rerr != nil {
-		return nil, rerr
-	}
-	rawIdx, ok := entry["index"]
-	if !ok || isNull(rawIdx) {
-		return nil, chatStreamBad()
-	}
-	idx, rerr := streamIndex(rawIdx)
-	if rerr != nil {
-		return nil, chatStreamBad()
-	}
-	slot, ok := d.slots[idx]
-	if !ok {
-		if len(d.slots)+1 > d.lim.MaxToolCalls {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
-		}
-		slot = &chatStreamSlot{idx: idx}
-		d.slots[idx] = slot
-		d.order = append(d.order, idx)
-	}
-	if rawID, ok := entry["id"]; ok && !isNull(rawID) {
-		var id string
-		if err := json.Unmarshal(rawID, &id); err != nil {
-			return nil, chatStreamBad()
-		}
-		if id != "" {
-			if !validOpaqueID(id) {
-				return nil, chatStreamBad()
-			}
-			if len(id) > d.lim.MaxArgsChars {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-			}
-			if slot.id == "" {
-				slot.id = id
-			} else if slot.id != id {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
-			}
-		}
-	}
-	var fragName, fragArgs string
-	if rawFn, ok := entry["function"]; ok && !isNull(rawFn) {
-		fn, rerr := chatStreamObject(rawFn, "chunk.choices[0].delta.tool_calls.function", map[string]bool{
-			"name": true, "arguments": true,
-		})
-		if rerr != nil {
-			return nil, rerr
-		}
-		if rawN, ok := fn["name"]; ok && !isNull(rawN) {
-			if err := json.Unmarshal(rawN, &fragName); err != nil {
-				return nil, chatStreamBad()
-			}
-		}
-		if rawA, ok := fn["arguments"]; ok && !isNull(rawA) {
-			if err := json.Unmarshal(rawA, &fragArgs); err != nil {
-				return nil, chatStreamBad()
-			}
-		}
-	}
-	if rawT, ok := entry["type"]; ok && !isNull(rawT) {
-		var typ string
-		if err := json.Unmarshal(rawT, &typ); err != nil || (typ != "" && typ != "function") {
-			return nil, chatStreamUnrep("chunk.choices[0].delta.tool_calls.type")
-		}
-	}
-	if fragName != "" {
-		// Fragmented names have no mapping: a differing name conflicts.
-		if len(fragName) > d.lim.MaxArgsChars {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-		}
-		if strings.TrimSpace(fragName) == "" {
-			return nil, chatStreamBad()
-		}
-		if slot.name == "" {
-			slot.name = fragName
-		} else if slot.name != fragName {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
-		}
-	}
-	var evs []ResponseEvent
-	if fragArgs != "" {
-		if slot.argsLen+len(fragArgs) > d.lim.MaxArgsChars ||
-			d.totalArgs+len(fragArgs) > d.lim.MaxStreamArgsChars {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-		}
-		slot.args.WriteString(fragArgs)
-		slot.argsLen += len(fragArgs)
-		d.totalArgs += len(fragArgs)
-		if slot.emitted {
-			frag, rerr := NewArgsFragment(chatStreamToolItem(idx), fragArgs)
-			if rerr != nil {
-				return nil, rerr
-			}
-			evs = append(evs, frag)
-		}
-	}
-	if slot.id != "" && slot.name != "" && !slot.emitted {
-		for _, otherIdx := range d.order {
-			other := d.slots[otherIdx]
-			if other != slot && other.emitted && other.id == slot.id {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
-			}
-		}
-		if d.blocks+1 > d.lim.MaxStreamBlocks {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
-		}
-		open, rerr := NewBlockOpen(chatStreamToolItem(idx), BlockTool, CallID(slot.id), slot.name)
-		if rerr != nil {
-			return nil, rerr
-		}
-		evs = append(evs, open)
-		slot.emitted = true
-		d.blocks++
-		if buffered := slot.args.String(); buffered != "" {
-			frag, rerr := NewArgsFragment(chatStreamToolItem(idx), buffered)
-			if rerr != nil {
-				return nil, rerr
-			}
-			evs = append(evs, frag)
-		}
-	}
-	return evs, nil
-}
-
 // handleFinish records the terminal finish marker exactly once. Tool blocks
 // with incomplete identity are refused here (no guessed identities); argument
 // JSON validates at [DONE].
@@ -686,7 +544,7 @@ func (d *ChatStreamDecoder) handleFinish(finish string) *RouterError {
 		kind = FinishToolCalls
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream stop reason %q has no representation", finish)}
+			Msg: "Upstream stop reason has no representation"}
 	}
 	d.sawFinish = true
 	d.finish = Finish{Kind: kind, Raw: finish}

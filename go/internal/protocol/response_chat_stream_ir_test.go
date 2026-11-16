@@ -319,7 +319,7 @@ func TestChatStreamIRUnmappedContentFails(t *testing.T) {
 	mustUnrep("refusal-with-finish", csChunk(`{"refusal":"no"}`, "stop"))
 }
 
-// --- Tool args: truncation and non-object payloads fail at the terminal -------
+// --- Tool args: truncation and non-object payloads classify, not 502 ----
 
 func TestChatStreamIRTruncatedArgs(t *testing.T) {
 	mk := func(argsFrag string) []string {
@@ -330,11 +330,22 @@ func TestChatStreamIRTruncatedArgs(t *testing.T) {
 			"[DONE]",
 		}
 	}
-	// Truncated object: never becomes valid JSON (fails at [DONE]).
-	csMustFailAt(t, mk(`{\"a\":`), 3)
+	// Truncated object: never becomes valid JSON, so the source marks
+	// the block malformed for the target gate (Gemini suppress-and-remap
+	// vs Anthropic/Responses refuse) instead of failing the stream.
 	// Complete but non-object: arrays and scalars are not tool arguments.
-	csMustFailAt(t, mk(`[1]`), 3)
-	csMustFailAt(t, mk(`\"s\"`), 3)
+	for _, argsFrag := range []string{`{\"a\":`, `[1]`, `\"s\"`} {
+		evs := csFullSuccess(t, mk(argsFrag))
+		var malformed []MalformedToolEvent
+		for _, ev := range evs {
+			if e, ok := ev.(MalformedToolEvent); ok {
+				malformed = append(malformed, e)
+			}
+		}
+		if len(malformed) != 1 || malformed[0].Item != "c0" {
+			t.Fatalf("args %q: MalformedToolEvent = %+v, want one for c0", argsFrag, malformed)
+		}
+	}
 }
 
 // --- Parallel sparse tools: exact bytes, bigint, empty seed -------------------
@@ -381,7 +392,8 @@ func TestChatStreamIRArgsParallelBigintEmpty(t *testing.T) {
 	if !ok || complete.Finish.Kind != FinishToolCalls {
 		t.Fatalf("terminal = %#v, want tool_calls completion", evs[len(evs)-1])
 	}
-	// Empty-argument tool: opens, carries no ArgsFragment, still closes.
+	// Empty-argument tool: opens, carries the canonical '{}' fallback
+	// fragment exactly once, still closes.
 	evs2 := csFullSuccess(t, []string{
 		csChunk(`{"tool_calls":[{"index":0,"id":"to_1","type":"function","function":{"name":"ping","arguments":""}}]}`, ""),
 		csChunk(`{}`, "tool_calls"),
@@ -389,18 +401,20 @@ func TestChatStreamIRArgsParallelBigintEmpty(t *testing.T) {
 		"[DONE]",
 	})
 	var opens, args, closes int
+	var payload string
 	for _, ev := range evs2 {
-		switch ev.(type) {
+		switch e := ev.(type) {
 		case BlockOpen:
 			opens++
 		case ArgsFragment:
 			args++
+			payload = e.Fragment
 		case BlockClose:
 			closes++
 		}
 	}
-	if opens != 1 || closes != 1 || args != 0 {
-		t.Fatalf("empty-arg tool trace: opens=%d args=%d closes=%d", opens, args, closes)
+	if opens != 1 || closes != 1 || args != 1 || payload != "{}" {
+		t.Fatalf("empty-arg tool trace: opens=%d args=%d (%q) closes=%d", opens, args, payload, closes)
 	}
 }
 
@@ -499,4 +513,20 @@ func TestChatStreamIRIdentityBounds(t *testing.T) {
 	csMustFail(t, []string{
 		csChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"  ","arguments":"{}"}}]}`, ""),
 	})
+}
+
+// --- Unknown finish values are value-free: static field-only 502 ---------
+
+func TestChatStreamIRUnknownFinishValueFree(t *testing.T) {
+	secret := "private-upstream-finish-value"
+	rerr := csMustFailAt(t, []string{csChunk(`{}`, secret), csUsageChunk(csUsage(1, 1)), "[DONE]"}, 0)
+	if rerr.Status != 502 {
+		t.Fatalf("status = %d, want 502", rerr.Status)
+	}
+	if strings.Contains(rerr.Msg, secret) {
+		t.Fatalf("finish error echoes upstream value: %q", rerr.Msg)
+	}
+	if rerr.Msg != "Upstream stop reason has no representation" {
+		t.Fatalf("finish error must be static field-only, got %q", rerr.Msg)
+	}
 }

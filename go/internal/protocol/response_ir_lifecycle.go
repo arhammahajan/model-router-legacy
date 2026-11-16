@@ -39,6 +39,11 @@ type lifeBlock struct {
 	call      CallID
 	name      string
 	closed    bool
+	malformed bool
+	// index/hasIndex retain the source-dialect logical tool position
+	// for the summary; only tool blocks carry one.
+	index     int
+	hasIndex  bool
 	textBytes int64
 	textHash  hash.Hash
 	argsBytes int64
@@ -71,7 +76,10 @@ type ResponseLifecycle struct {
 	blocks map[ItemID]*lifeBlock
 	order  []ItemID
 	calls  map[CallID]bool
-	tools  int
+	// indices tracks claimed source-dialect tool positions so two
+	// blocks never share one logical index.
+	indices map[int]bool
+	tools   int
 
 	// identBytes counts retained identity/name bytes (response ID once
 	// plus per-block item/call/name). Bounded by MaxStreamArgsChars,
@@ -89,7 +97,7 @@ type ResponseLifecycle struct {
 // NewResponseLifecycle creates the validator for one generation decoded
 // from source.
 func NewResponseLifecycle(lim Limits, source Dialect) *ResponseLifecycle {
-	return &ResponseLifecycle{lim: lim, source: source, blocks: map[ItemID]*lifeBlock{}, calls: map[CallID]bool{}}
+	return &ResponseLifecycle{lim: lim, source: source, blocks: map[ItemID]*lifeBlock{}, calls: map[CallID]bool{}, indices: map[int]bool{}}
 }
 
 // Completed reports whether a terminal (completion or failure) has been
@@ -120,6 +128,8 @@ func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
 		return l.observeText(e)
 	case ArgsFragment:
 		return l.observeArgs(e)
+	case MalformedToolEvent:
+		return l.observeMalformedTool(e)
 	case BlockClose:
 		return l.observeBlockClose(e)
 	case UsageEvent:
@@ -206,6 +216,9 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		if e.Call != "" || e.Name != "" {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
+		if e.HasSourceIndex {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
+		}
 	case BlockTool:
 		if !opaqueBounded(string(e.Call), l.lim) || strings.TrimSpace(e.Name) == "" || len(e.Name) > l.lim.MaxArgsChars {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
@@ -213,10 +226,21 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		if l.calls[e.Call] {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
 		}
+		if e.HasSourceIndex {
+			if e.SourceIndex < 0 {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if l.indices[e.SourceIndex] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+			}
+		}
 		if l.tools+1 > l.lim.MaxToolCalls {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 		}
 		l.calls[e.Call] = true
+		if e.HasSourceIndex {
+			l.indices[e.SourceIndex] = true
+		}
 		l.tools++
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
@@ -224,7 +248,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	if rerr := l.addIdentBytes(len(string(e.Item)) + len(string(e.Call)) + len(e.Name)); rerr != nil {
 		return rerr
 	}
-	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, textHash: sha256.New(), argsHash: sha256.New()}
+	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, index: e.SourceIndex, hasIndex: e.HasSourceIndex, textHash: sha256.New(), argsHash: sha256.New()}
 	l.order = append(l.order, e.Item)
 	return nil
 }
@@ -315,6 +339,33 @@ func (l *ResponseLifecycle) observeBlockClose(e BlockClose) *RouterError {
 	return nil
 }
 
+// observeMalformedTool records the typed malformed-args classification
+// for one open tool block. It is provenance, not failure: the stream
+// stays structurally valid and must still close the block and terminate
+// with usage plus completion. Only the source decoder emits this event
+// (it alone sees the argument bytes); syntax, identity, and size errors
+// never arrive here.
+func (l *ResponseLifecycle) observeMalformedTool(e MalformedToolEvent) *RouterError {
+	if rerr := l.requireStarted(); rerr != nil {
+		return rerr
+	}
+	if !opaqueBounded(string(e.Item), l.lim) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
+	}
+	b, ok := l.blocks[e.Item]
+	if !ok || b.closed || b.kind != BlockTool {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	if l.finish != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent content after the finish marker"}
+	}
+	if b.malformed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	b.malformed = true
+	return nil
+}
+
 func (l *ResponseLifecycle) observeUsage(e UsageEvent) *RouterError {
 	if rerr := l.requireStarted(); rerr != nil {
 		return rerr
@@ -397,10 +448,20 @@ func (l *ResponseLifecycle) observeFailure(e FailureEvent) *RouterError {
 // flowed through validation without retention, never equality of meaning
 // alone.
 type BlockSummary struct {
-	Item      ItemID
-	Kind      BlockKind
-	Call      CallID
-	Name      string
+	Item ItemID
+	Kind BlockKind
+	Call CallID
+	Name string
+	// SourceIndex/HasSourceIndex retain the source-dialect logical tool
+	// position (Chat tool_calls[].index) so targets order by typed
+	// provenance instead of reparsing the opaque ItemID. Only tool
+	// blocks from indexed sources carry one.
+	SourceIndex    int
+	HasSourceIndex bool
+	// Malformed marks a tool block whose argument bytes never formed a
+	// valid JSON object (typed source classification for the target
+	// gate, not a validation failure).
+	Malformed bool
 	TextBytes int64
 	TextHash  [32]byte
 	ArgsBytes int64
@@ -416,6 +477,12 @@ type LifecycleResult struct {
 	Blocks []BlockSummary
 	Usage  ResponseUsage
 	Finish Finish
+	// MalformedTools counts tool blocks classified malformed by the
+	// source decoder (MalformedToolEvent), mirroring
+	// Response.MalformedTools on the complete row. Malformed streams
+	// still produce a success summary: the target gate decides
+	// (Gemini suppress-and-remap, Anthropic/Responses refuse).
+	MalformedTools int
 }
 
 // Result assembles the validated summary. It requires the full terminal
@@ -438,18 +505,23 @@ func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 		return LifecycleResult{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended without authoritative usage"}
 	}
 	blocks := make([]BlockSummary, 0, len(l.order))
+	malformed := 0
 	for _, item := range l.order {
 		b := l.blocks[item]
 		var th, ah [32]byte
 		copy(th[:], b.textHash.Sum(nil))
 		copy(ah[:], b.argsHash.Sum(nil))
+		if b.malformed {
+			malformed++
+		}
 		blocks = append(blocks, BlockSummary{
 			Item: item, Kind: b.kind, Call: b.call, Name: b.name,
+			SourceIndex: b.index, HasSourceIndex: b.hasIndex, Malformed: b.malformed,
 			TextBytes: b.textBytes, TextHash: th,
 			ArgsBytes: b.argsBytes, ArgsHash: ah,
 		})
 	}
-	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish}, nil
+	return LifecycleResult{ID: l.respID, Model: l.model, Source: l.source, Blocks: blocks, Usage: l.usage, Finish: *l.finish, MalformedTools: malformed}, nil
 }
 
 // --- Target-owned terminal reconstruction (opt-in only) --------------------

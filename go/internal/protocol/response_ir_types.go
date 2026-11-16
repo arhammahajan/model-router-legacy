@@ -366,11 +366,24 @@ func (ResponseStart) responseEvent() {}
 // (fragmented tool names have no reviewed mapping and fail at source
 // decode, so by the time a block opens its identity is final); a text
 // or refusal block carries Item only.
+//
+// Tool blocks from indexed sources (Chat tool_calls[].index) additionally
+// carry the source-dialect logical position in SourceIndex so targets
+// can apply reviewed logical ordering WITHOUT reparsing the opaque
+// ItemID: ItemIDs stay opaque handles, never index encodings. Text and
+// refusal blocks never carry an index.
 type BlockOpen struct {
 	Item ItemID
 	Kind BlockKind
 	Call CallID // tool blocks only
 	Name string // tool blocks only
+	// SourceIndex is the source-dialect logical tool position (Chat
+	// tool_calls[].index). Valid only when HasSourceIndex is true, and
+	// only on tool blocks.
+	SourceIndex int
+	// HasSourceIndex reports whether SourceIndex carries the source
+	// position. Sources without logical indices leave it false.
+	HasSourceIndex bool
 }
 
 func (BlockOpen) responseEvent() {}
@@ -400,6 +413,24 @@ func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockO
 	return BlockOpen{Item: item, Kind: kind, Call: call, Name: name}, nil
 }
 
+// NewToolBlockOpen validates a tool block opening with its source-dialect
+// logical position. Identity rules match NewBlockOpen; index must be
+// nonnegative and is retained in the lifecycle summary so targets order
+// by typed provenance instead of reparsing the opaque ItemID. Sources
+// without logical indices keep using NewBlockOpen (index absent).
+func NewToolBlockOpen(item ItemID, call CallID, name string, index int) (BlockOpen, *RouterError) {
+	if index < 0 {
+		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	open, rerr := NewBlockOpen(item, BlockTool, call, name)
+	if rerr != nil {
+		return BlockOpen{}, rerr
+	}
+	open.SourceIndex = index
+	open.HasSourceIndex = true
+	return open, nil
+}
+
 // TextFragment appends text to an open text block. Empty fragments are
 // accepted at the type boundary: whether an empty delta is legal is a
 // source-contract question (only the source decoder may reject it), not
@@ -427,6 +458,9 @@ func NewTextFragment(item ItemID, text string) (TextFragment, *RouterError) {
 // the bytes, and re-validated by any target-owned terminal
 // reconstruction). Empty fragments are accepted here for the same
 // reason as TextFragment: only the source contract may forbid them.
+// A block whose bytes never form an object is NOT a generic failure:
+// the source decoder classifies it with MalformedToolEvent (typed
+// provenance for the target gate), never a FailureEvent.
 type ArgsFragment struct {
 	Item     ItemID
 	Fragment string
@@ -450,6 +484,23 @@ type BlockClose struct {
 }
 
 func (BlockClose) responseEvent() {}
+
+// MalformedToolEvent classifies one open tool block whose accumulated
+// argument bytes are not a valid JSON object (truncated or non-object
+// payload). It is typed source-fact provenance, NOT a generic pipeline
+// failure: the stream stays structurally valid (usage and completion
+// still required) so a later Gemini target can suppress the malformed
+// call and report its native malformed finish, while Anthropic and
+// Responses target gates refuse. Syntax, identity, and size errors
+// remain *RouterError 502s at the source decoder and never become
+// this event. Analogous to Response.MalformedTools on the complete
+// row, except stream blocks keep their identity (the event names the
+// block) while complete-row calls are omitted from Items.
+type MalformedToolEvent struct {
+	Item ItemID
+}
+
+func (MalformedToolEvent) responseEvent() {}
 
 // UsageEvent carries accounting. Non-terminal scopes are informational;
 // exactly one terminal UsageEvent per generation is required and must

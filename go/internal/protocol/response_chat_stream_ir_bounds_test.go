@@ -284,10 +284,6 @@ func TestChatStreamIRCrosscheckLegacyFixtures(t *testing.T) {
 			csChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":""}}]}`, ""),
 			csChunk(`{"tool_calls":[{"index":1,"id":"c1","function":{"name":"b","arguments":""}}]}`, ""),
 		},
-		"bad-args": {
-			csChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":"[1]"}}]}`, ""),
-			csChunk(`{}`, "tool_calls"), csUsageChunk(csUsage(1, 1)), "[DONE]",
-		},
 		"truncated": {csChunk(`{"content":"Hi"}`, ""), csChunk(`{}`, "stop")},
 		"no-finish": {csChunk(`{"content":"Hi"}`, ""), "[DONE]"},
 		"no-usage":  {csChunk(`{"content":"Hi"}`, ""), csChunk(`{}`, "stop"), "[DONE]"},
@@ -295,5 +291,143 @@ func TestChatStreamIRCrosscheckLegacyFixtures(t *testing.T) {
 		if rerr := csMustFail(t, datas); rerr == nil {
 			t.Fatalf("legacy fixture %s accepted", name)
 		}
+	}
+}
+
+// --- Empty-object fallback is canonical: emitted once, counted twice ------
+
+func TestChatStreamIREmptyArgsBoundCountsFallback(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 1
+	dec := NewChatStreamDecoder(lim)
+	datas := []string{
+		csChunk(`{"tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":""}}]}`, ""),
+		csChunk(`{}`, "tool_calls"),
+		csUsageChunk(csUsage(1, 1)),
+		"[DONE]",
+	}
+	for i, d := range datas[:3] {
+		if _, rerr := dec.DecodeFrame(Frame{Data: d}); rerr != nil {
+			t.Fatalf("frame %d: %v", i, rerr)
+		}
+	}
+	// The canonical '{}' fallback carries 2 bytes, which exceed the
+	// aggregate bound of 1: [DONE] must fail closed with an exact 502.
+	if _, rerr := dec.DecodeFrame(Frame{Data: "[DONE]"}); rerr == nil {
+		t.Fatal("[DONE] with over-budget empty-args fallback accepted")
+	} else if rerr.Status != 502 {
+		t.Fatalf("[DONE]: status=%d, want 502 (%v)", rerr.Status, rerr)
+	}
+	// The same 2 bytes count per call: a per-call bound of 1 refuses
+	// the fallback even with a wide-open aggregate. Tiny opaque IDs
+	// isolate the fallback bytes from the shared per-field budget.
+	tinyChunk := func(delta, finish string) string {
+		ch := `{"id":"i","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":` + delta
+		if finish == "" {
+			ch += `,"finish_reason":null`
+		} else {
+			ch += `,"finish_reason":"` + finish + `"`
+		}
+		return ch + `}]}`
+	}
+	tinyUsage := `{"id":"i","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	lim2 := DefaultLimits()
+	lim2.MaxArgsChars = 1
+	dec2 := NewChatStreamDecoder(lim2)
+	for _, d := range []string{
+		tinyChunk(`{"tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":""}}]}`, ""),
+		tinyChunk(`{}`, "tool_calls"),
+		tinyUsage,
+	} {
+		if _, rerr := dec2.DecodeFrame(Frame{Data: d}); rerr != nil {
+			t.Fatalf("per-call setup frame: %v", rerr)
+		}
+	}
+	if _, rerr := dec2.DecodeFrame(Frame{Data: "[DONE]"}); rerr == nil {
+		t.Fatal("[DONE] with over-budget per-call fallback accepted")
+	} else if rerr.Status != 502 {
+		t.Fatalf("[DONE] per-call: status=%d, want 502 (%v)", rerr.Status, rerr)
+	}
+}
+
+func TestChatStreamIREmptyArgsFallbackOnce(t *testing.T) {
+	evs := csFullSuccess(t, []string{
+		csChunk(`{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":""}}]}`, ""),
+		csChunk(`{}`, "tool_calls"),
+		csUsageChunk(csUsage(5, 2)),
+		"[DONE]",
+	})
+	var frags []ArgsFragment
+	var closes int
+	for _, ev := range evs {
+		switch e := ev.(type) {
+		case ArgsFragment:
+			if e.Item == "c0" {
+				frags = append(frags, e)
+			}
+		case BlockClose:
+			if e.Item == "c0" {
+				closes++
+			}
+		}
+	}
+	if len(frags) != 1 || frags[0].Fragment != "{}" {
+		t.Fatalf("empty-args fallback = %+v, want exactly one '{}' fragment", frags)
+	}
+	if closes != 1 {
+		t.Fatalf("empty-args closes = %d, want 1", closes)
+	}
+	// The fallback flows through validation coherently: the lifecycle
+	// counts exactly its 2 bytes and the terminal buffer reconstructs
+	// the same canonical object.
+	life := NewResponseLifecycle(DefaultLimits(), DialectChat)
+	for _, ev := range evs {
+		if rerr := life.Observe(ev); rerr != nil {
+			t.Fatalf("lifecycle Observe(%T): %v", ev, rerr)
+		}
+	}
+	res, rerr := life.Result()
+	if rerr != nil {
+		t.Fatalf("lifecycle Result: %v", rerr)
+	}
+	if len(res.Blocks) != 1 || res.Blocks[0].ArgsBytes != 2 {
+		t.Fatalf("lifecycle args bytes = %+v, want one block with 2", res.Blocks)
+	}
+	buf := NewTerminalBuffer(DefaultLimits())
+	for _, ev := range evs {
+		switch e := ev.(type) {
+		case ArgsFragment:
+			if rerr := buf.ObserveArgs(e.Item, e.Fragment); rerr != nil {
+				t.Fatalf("buffer ObserveArgs: %v", rerr)
+			}
+		}
+	}
+	got, rerr := buf.ArgsResult("c0")
+	if rerr != nil {
+		t.Fatalf("buffer ArgsResult: %v", rerr)
+	}
+	if string(got) != "{}" {
+		t.Fatalf("buffer ArgsResult = %s, want {}", got)
+	}
+}
+
+func TestChatStreamIRExplicitEmptyObjectCountedOnce(t *testing.T) {
+	evs := csFullSuccess(t, []string{
+		csChunk(`{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]}`, ""),
+		csChunk(`{}`, "tool_calls"),
+		csUsageChunk(csUsage(5, 2)),
+		"[DONE]",
+	})
+	var frags int
+	for _, ev := range evs {
+		if e, ok := ev.(ArgsFragment); ok && e.Item == "c0" {
+			frags++
+			if e.Fragment != "{}" {
+				t.Fatalf("explicit empty-object fragment = %q, want {}", e.Fragment)
+			}
+		}
+	}
+	if frags != 1 {
+		t.Fatalf("explicit '{}' fragments = %d, want exactly 1 (no fallback duplication)", frags)
 	}
 }
