@@ -347,9 +347,11 @@ type ResponseEvent interface {
 }
 
 // ResponseStart opens a generation. Exactly one per stream, always
-// first. Model is the upstream model name; Source names the dialect
-// being decoded. InitialUsage is optional start-time accounting for
-// future sources that report it: nil means absent (Chat never reports
+// first. Model is the upstream model name; the Anthropic streaming
+// source preserves a wire-omitted model as "" (never a fake provider
+// string), exactly like the Gemini absent-model case. Source names the
+// dialect being decoded. InitialUsage is optional start-time accounting
+// for future sources that report it: nil means absent (Chat never reports
 // start accounting; the Anthropic target renders its zero placeholder).
 // When present it is preserved verbatim by target encoders via the
 // shared usage accounting (never fabricated when nil).
@@ -614,13 +616,17 @@ type Response struct {
 // them (plus RouterMintedCalls) when the provider omits responseId,
 // modelVersion, or functionCall.id. Empty Model is accepted only for
 // the Gemini source (absent modelVersion expresses absence as "" with
-// a router origin, never a fake provider string); every other source
-// still requires a nonempty model, and empty IDs are never valid.
+// a router origin, never a fake provider string) and the Anthropic
+// streaming source (the minimal legacy message_start omits model and
+// the staged source decoder preserves that absence as ""); the
+// Anthropic COMPLETE decoder still rejects a missing model at its own
+// wire boundary. Every other source still requires a nonempty model,
+// and empty IDs are never valid.
 func NewResponse(id ResponseID, model string, source Dialect, items []ResponseItem, usage ResponseUsage, finish Finish) (Response, *RouterError) {
 	if !validOpaqueID(string(id)) {
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	if model == "" && source != DialectGemini {
+	if model == "" && source != DialectGemini && source != DialectAnthropic {
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	modelOrigin := IdentityProvider

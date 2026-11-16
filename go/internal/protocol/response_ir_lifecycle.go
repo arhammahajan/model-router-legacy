@@ -178,7 +178,18 @@ func (l *ResponseLifecycle) observeStart(e ResponseStart) *RouterError {
 	if l.sawStart {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a duplicate response start"}
 	}
-	if !opaqueBounded(string(e.ID), l.lim) || e.Model == "" {
+	if !opaqueBounded(string(e.ID), l.lim) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	// An empty Model is valid only for sources whose wire omits it:
+	// Gemini (absent modelVersion) and Anthropic streaming (the minimal
+	// legacy message_start.message carries id+usage only, with absence
+	// preserved as "" by the source decoder; see chat_sse_text.json and
+	// response_anthropic_stream_decode.go). A supplied-empty model
+	// string is rejected at source decode, so "" here always means the
+	// member was omitted or null. Chat and Responses sources still
+	// require a model.
+	if e.Model == "" && e.Source != DialectGemini && e.Source != DialectAnthropic {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	// Source provenance must agree with the configured source: a decoder
