@@ -97,11 +97,9 @@ func checkRawMessageLineage(raw json.RawMessage, s *responsesStreamSlot) *Router
 			return rsBad()
 		}
 	}
-	if rawSt, ok := item["status"]; ok && !isNull(rawSt) {
-		var st string
-		if err := json.Unmarshal(rawSt, &st); err != nil || (st != "completed" && st != "incomplete") {
-			return rsBad()
-		}
+	var status string
+	if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &status) != nil || status != s.doneStatus {
+		return contradictory
 	}
 	rawContent, ok := item["content"]
 	if !ok || isNull(rawContent) {
@@ -255,11 +253,9 @@ func checkRawToolLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterErr
 	if rawC, ok := item["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || callID != s.callID {
 		return contradictory
 	}
-	if rawSt, ok := item["status"]; ok && !isNull(rawSt) {
-		var st string
-		if err := json.Unmarshal(rawSt, &st); err != nil || (st != "completed" && st != "incomplete") {
-			return rsBad()
-		}
+	var status string
+	if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &status) != nil || status != s.doneStatus {
+		return contradictory
 	}
 	var name string
 	if rawN, ok := item["name"]; !ok || json.Unmarshal(rawN, &name) != nil || name != s.name {

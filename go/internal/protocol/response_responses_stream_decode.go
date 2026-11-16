@@ -149,14 +149,15 @@ type responsesStreamSlot struct {
 	kind   string // "message" | "tool"
 
 	// message state (kind assigned at content_part.added)
-	partKind string // "" | "text" | "refusal"
-	textHash hash.Hash
-	textLen  int
-	textDone bool
-	doneHash [32]byte
-	doneLen  int
-	partDone bool
-	itemDone bool
+	partKind   string // "" | "text" | "refusal"
+	textHash   hash.Hash
+	textLen    int
+	textDone   bool
+	doneHash   [32]byte
+	doneLen    int
+	partDone   bool
+	itemDone   bool
+	doneStatus string
 
 	// tool state (identity complete at output_item.added)
 	callID   string

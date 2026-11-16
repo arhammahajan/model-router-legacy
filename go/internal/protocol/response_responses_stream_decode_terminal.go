@@ -142,6 +142,7 @@ func (d *ResponsesStreamDecoder) validateMessageDoneItem(rawItem json.RawMessage
 	if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
 		return rsBad()
 	}
+	s.doneStatus = st
 	var role string
 	if rawRole, ok := item["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
 		return rsBad()
@@ -308,6 +309,7 @@ func (d *ResponsesStreamDecoder) validateToolDoneItem(rawItem json.RawMessage, s
 	if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &st) != nil || (st != "completed" && st != "incomplete") {
 		return rsBad()
 	}
+	s.doneStatus = st
 	var name string
 	if rawN, ok := item["name"]; !ok || json.Unmarshal(rawN, &name) != nil || name != s.name {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
