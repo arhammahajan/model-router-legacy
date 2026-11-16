@@ -1,14 +1,14 @@
-# model-router-go (milestones 1–2 complete, milestone 3 native slice + Chat↔Anthropic + Chat↔Responses + Anthropic↔Responses + Chat↔Gemini bridges)
+# model-router-go (milestones 1–2 complete, milestone 3 partial: native slice + eight bridges)
 
 A separate Go executable alongside the pinned Python router. It implements
-**Chat↔Anthropic, Chat↔Responses, Anthropic↔Responses and Chat↔Gemini
-bidirectional translation** plus **all four
-native same-protocol paths**: OpenAI Chat, OpenAI Responses, Anthropic Messages
-and Gemini `generateContent`/`streamGenerateContent`, plus Anthropic
-`count_tokens` passthrough. Cross-dialect translation beyond those eight
-bridges, discovery, affinity, search and full operational parity are later
-milestones (see “Not implemented”). This is a development milestone, not a
-full-rewrite claim.
+**four native same-protocol paths** (OpenAI Chat, OpenAI Responses,
+Anthropic Messages, Gemini `generateContent`/`streamGenerateContent`, plus
+Anthropic `count_tokens` passthrough) and **eight cross-dialect bridges**:
+Chat↔Anthropic, Chat↔Responses, Anthropic↔Responses and Chat↔Gemini, each
+in both directions over HTTP. The remaining four pairs
+(Responses↔Gemini and Anthropic↔Gemini, both directions) return
+`unsupported_route` before any upstream I/O. Milestone 3 is not complete
+and Python remains the production baseline.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else
@@ -39,11 +39,11 @@ Never point this at a config holding real credentials for a quick test: use
 
 | Endpoint | Behavior |
 | --- | --- |
-| `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see dispatch below (native, →Anthropic, →Responses, →Gemini) |
-| `POST /v1/responses` (+ `/responses`) | Responses ingress; see dispatch below (native passthrough with stateful-field passthrough and no conversation store, →Chat, →Anthropic or →Gemini-refused); `/v1/responses/*` → 404 Responses shape |
-| `POST /v1/messages` (+ `/messages`) | Anthropic ingress; see dispatch below (native passthrough, →Chat, →Responses or →Gemini-refused); other `/v1/messages/*` → 404 Anthropic shape |
+| `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress: native, or →Anthropic / →Responses / →Gemini (see dispatch) |
+| `POST /v1/responses` (+ `/responses`) | Responses ingress: native passthrough with stateful-field passthrough and no conversation store, or →Chat / →Anthropic (`/v1/responses/*` → 404 Responses shape) |
+| `POST /v1/messages` (+ `/messages`) | Anthropic ingress: native passthrough, or →Chat / →Responses; other `/v1/messages/*` → 404 Anthropic shape |
 | `POST /v1/messages/count_tokens` (+ `/messages/count_tokens`) | Anthropic token-count passthrough (no generation slot; 64 KiB `{input_tokens}` validation; 400 `count_tokens_unsupported` unless declared/first-party) |
-| `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini passthrough or →Chat bridge (see dispatch below); model+method in URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; downstream framing follows the requested `alt` (`text/event-stream` for `alt=sse`, incremental JSON array otherwise); JSON-array and SSE streams preserve upstream content type natively |
+| `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini passthrough or →Chat bridge (see dispatch); model+method in the URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; downstream framing follows the requested `alt` (`text/event-stream` for `alt=sse`, incremental JSON array otherwise); JSON-array and SSE streams preserve upstream content type natively |
 | `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent) |
 | `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
 | `GET /readyz` | 200 when ≥1 model is configured, else 503 |
@@ -83,8 +83,8 @@ Ingress dispatch on the resolved route:
   Chat-destination loss plan, strict/lossy policy; commitment-aware SSE or
   incremental JSON-array downstream following the requested `alt`).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
-  ingress envelope **before any upstream I/O** (remaining: Gemini↔Anthropic
-  and Gemini↔Responses in both directions).
+  ingress envelope **before any upstream I/O** (remaining: Responses↔Gemini
+  and Anthropic↔Gemini in both directions).
 
 ## Supported configuration subset
 
@@ -101,13 +101,12 @@ attempts, backoff and full stream consumption; the clock starts at handler
 entry).
 
 `[providers.*]`: `dialect` (`openai-chat`, `openai-responses`, `anthropic`,
-`gemini` — all four execute natively; Chat↔Anthropic and Chat↔Responses both
-translate), `base_url`,
+`gemini` — all four execute natively), `base_url`,
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
 selects lossy), `auth_header`, `count_tokens` (anthropic only).
-`session_header`, `session_source_headers`, `session_prompt_cache_key` and
-`session_missing` are **rejected at startup**: session affinity is milestone 4.
+`session_header`, `session_source_headers` and `session_prompt_cache_key` are
+**rejected at startup**: session affinity is milestone 4.
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
 table, served on `GET /v1/models`). Per-route `dialect` overrides and
@@ -145,7 +144,7 @@ produces a success marker.
 ## Translation scope (Chat ↔ Responses)
 
 Typed IR only (`internal/protocol`); same no-`map[string]any` rule. Covered:
-ordered text messages, ordinary JSON-schema function tools (definitions,
+ordered text messages, ordinary function tools (definitions,
 `none`/`auto`/`required`/named choice, `parallel_tool_calls`, call/result
 identity in history and streamed output), `temperature`, `top_p`,
 `max_tokens`/`max_completion_tokens`, `stream`, `stream_options.include_usage`.
@@ -245,35 +244,64 @@ ordered text messages (system hoisted, same-role merged), ordinary
 JSON-schema function tools (definitions, `none`/`auto`/`any`/named choice,
 `parallel_tool_calls`, call/result identity in history and streamed output),
 `temperature`, `top_p`, `max_tokens`/`max_completion_tokens`,
-`stop` (≤5 entries), `stream`, `stream_options.include_usage`.
+`stop` (at most 5 entries — more is a diagnosed loss, never truncated),
+`stream`, `stream_options.include_usage`. The Gemini wire uses
+`parametersJsonSchema` (full JSON Schema, no OpenAPI-subset rewriting);
+`parameters` vs `parametersJsonSchema` together is a 400. Omitted or
+explicit-`false` Chat tool `strict` is exact (the Gemini wire carries no
+strict member); explicit `true` is a diagnosed loss. There are no reviewed
+`topK`, structured-output, or reasoning-effort controls: Anthropic-native
+`extra_body.top_k` is diagnosed, never forwarded. `n: 1` is accepted as an
+identity without a record. Stateless translation carries no `store` on the
+Gemini wire (explicit `false` matches exactly; explicit `true` is a diagnosed
+loss). The model and streaming mode ride the upstream URL only
+(`generateContent`, or `streamGenerateContent` with `?alt=sse` for streams);
+the wire body never carries `model`/`stream`.
 
-Bridge defaults: stateless translation carries no `store` on the Gemini wire
-(explicit `false` matches exactly; explicit `true` is a diagnosed loss);
-Gemini tools are encoded with `parametersJsonSchema` (full JSON Schema, no
-OpenAPI-subset rewriting; Gemini 2.5+); omitted/explicit-`false` Chat tool
-`strict` is exact, explicit `true` a diagnosed loss. The model and streaming
-mode ride the upstream URL only (`generateContent`, or
-`streamGenerateContent` with `?alt=sse` for streams); the wire body never
-carries `model`/`stream`. `stop` maps exactly onto `stopSequences`;
-Anthropic-native `extra_body.top_k` is diagnosed, never forwarded as
-Gemini `topK`. `n: 1` is accepted as an identity without a record.
-
-Genuine model-generated malformed Chat tool arguments map to a Gemini 200
-with `MALFORMED_FUNCTION_CALL` as the native failure marker (per the
-official finish contract, matching the Python baseline) — never an ordinary
-`STOP`, never an invalid function rendering. Parsing, envelope and bound
-failures remain 502 or post-commit aborts.
+Call identity (documented, per request): a supplied Gemini
+`functionCall`/`functionResponse` id is preserved exactly when it is a
+non-empty string within the size bound; empty or oversize supplied ids are
+400 in both modes (no character-grammar rewrite is applied to opaque ids —
+the `[A-Za-z0-9_-]{1,64}` grammar constrains function *names* only). Only a
+missing id mints a router-local compatibility identity (`gdec-N` on ingress
+decode, `g2c-call-n` on the complete response path). The complete path
+reserves every supplied id in the request before minting so a minted name
+never collides; the stream path skips seen and later-supplied ids and fails
+closed on collision. The router never invents provider-private signatures or
+opaque resource ids.
 
 Request direction notes: Gemini ingress decodes closed camelCase/snake_case
-spellings with collision refusal; Gemini functionCall ids are preserved when
-they satisfy the shared tool-identity charset and minted router-local
-(`gdec-N`) otherwise; unknown nested members and router-held state
-(`cachedContent`, `continuationToken`) are refused pre-I/O. Gemini response
-thought parts/signatures, opaque signatures, media, executable code, server
-tools, grounding/citation payloads, logprobs and nonzero reasoning/tool-use
-accounting fail closed with 502 in both modes. Gemini `usageMetadata`
-`promptTokenCount` already includes the cached share (never double-counted);
-Chat `reasoning_tokens` map to `thoughtsTokenCount`.
+spellings with collision refusal; unknown nested members and router-held
+state (`cachedContent`, `continuationToken`) are refused pre-I/O.
+`FunctionResponse.response` is a required object; Chat tool results map to it
+as the exact string form `response.output` (never parsed into structured
+fields). `FunctionResponsePart` accepts only `inlineData`
+(`FunctionResponseBlob`) or `fileData` (`FunctionResponseFileData`) with
+exactly one payload, plus the closed optional enum/string members;
+anything else is malformed 400 in both modes. The same malformed-vs-loss
+rule holds for part metadata: enum-typed members outside their contract
+(`scheduling`, media enums, mime types) and string-vs-part confusions
+(a string where a Part object is required) are 400 in both modes, never
+loss records. Gemini response thought parts/signatures, opaque signatures,
+media, executable code, server tools, grounding/citation payloads, logprobs
+and nonzero upstream `thoughtsTokenCount`/`toolUsePromptTokenCount` fail
+closed with 502 in both modes. The forward direction does carry Chat
+`reasoning_tokens` scalars into `thoughtsTokenCount` (scalar mapping only;
+no thought controls are claimed). Gemini `usageMetadata`
+`promptTokenCount` already includes the cached share (never double-counted).
+
+Response terminal rules: every terminal — JSON, SSE, and JSON-array — must
+carry its own usage; a finish without terminal usage is 502, never an
+underreported total. SSE returns promptly at the finish chunk without waiting
+for EOF; the JSON array requires its closing `]` with no trailing comma and
+waits for EOF. Chat downstream emits usage as a separate empty-choices chunk
+when `include_usage` is true (`"usage": null` on ordinary chunks); a terminal
+without usage fails instead of underreporting. Genuinely model-malformed
+Chat tool arguments map to a Gemini 200 with `MALFORMED_FUNCTION_CALL` as
+the native finish marker (per the documented finish contract) — never an
+ordinary `STOP`, never an invalid function rendering. Parsing, envelope, and
+bound failures (oversize frame/argument/aggregate, truncated or malformed
+envelopes) remain 502 or post-commit aborts.
 
 Streaming commitment mirrors the other bridges. Toward Chat (Gemini
 upstream): the framing decoder is selected from the reviewed upstream
@@ -294,8 +322,12 @@ the array ends at the finish element plus `]`); a valid terminal returns
 promptly without requiring EOF, the upstream body is closed on every exit
 path, the write deadline resets (including the fallback error path), the
 slot is reclaimed, and no raw write is attempted after the downstream
-failed. The JSON downstream body stays within the existing bounds too
-(MaxFrameBytes per frame/element). No goroutines, no dry-run encode.
+failed. Translated JSON bodies in both directions are additionally bounded by
+`max_body_bytes` after translation (escaping can expand a fitting upstream
+body past the bound; oversize translations fail closed pre-commit with a
+sanitized ingress-native 502). The JSON downstream body stays within the
+existing bounds too (MaxFrameBytes per frame/element, 1 MiB per argument
+field, 8 MiB aggregate, 1024 calls). No goroutines, no dry-run encode.
 
 ## Transport and security posture
 
@@ -336,7 +368,7 @@ failed. The JSON downstream body stays within the existing bounds too
   encoding stripped.
 - Admission: `max_connections` is enforced at two distinct layers with
   separate semaphores: raw-socket `LimitListener` admission at accept time
-  (f3fc9a9, HTTP/1 scope: each accepted TCP socket holds one slot until
+  (HTTP/1 scope: each accepted TCP socket holds one slot until
   Close, including idle keep-alive and partial-header connections; overload
   never queues — the extra socket gets a best-effort synchronous minimal
   503 with `Retry-After: 1` and is closed in the accept loop, write bounded by
@@ -358,8 +390,8 @@ failed. The JSON downstream body stays within the existing bounds too
 1. Truncated translated streams terminate **without** `finish_reason` or
    `[DONE]`; the Python router fabricates `finish_reason: stop` + `[DONE]`
    (verified against Python 0.3.0; the design forbids success markers).
-2. Translated responses restore the **public model name**; Python leaks the
-   upstream model ID.
+2. Translated responses carry the **public model name** as the downstream
+   `model`/`modelVersion`; Python leaks the upstream model ID.
 3. Native same-protocol bodies are forwarded **byte-identical** when no alias
    rewrite is needed; Python re-serializes JSON.
 4. Native upstream errors keep their **status and bytes** (Python: sanitized
@@ -381,6 +413,11 @@ failed. The JSON downstream body stays within the existing bounds too
    504): the Python router surfaces raw LiteLLM exceptions with HTTP 500,
    including tracebacks that echo upstream secrets (verified: audio payload
    bytes). Go never copies raw upstream bodies into translated errors.
+8. Case fixtures that changed during review pin the wire-commitment and
+   malformed-script behavior, not new product features: Gemini-tool-result
+   cases pin the exact string `response.output` form, and malformed-argument
+   cases pin the 200 + `MALFORMED_FUNCTION_CALL` finish for genuinely
+   model-malformed args vs 502 for envelope/bound/truncation failures.
 
 ## Limits remaining (not full milestones 1–4)
 
@@ -425,9 +462,11 @@ raw-listener admission are implemented. Remaining: 4 cross-dialect pairs
 milestones 4–6 (operational parity, tool expansion, cutover). Milestone 3 is
 not complete and Python remains the production baseline: the Gemini bridges
 cover ordinary JSON-schema function tools only (no media/reasoning variants,
-no provider-opaque IDs/signatures, no thought controls), native IDs are
-restored as the public model name, and only the reviewed harness paths are
-covered — no full-12-pair or production validation is claimed. Also deferred: discovery, catalogs and persistence;
+no provider-opaque ids or signatures beyond exact preservation of supplied
+call ids, no thought controls), translated responses carry the public model
+name as the downstream model identifier (not native ids), and only the
+reviewed harness paths are covered — no full-12-pair or production
+validation is claimed. Also deferred: discovery, catalogs and persistence;
 session affinity; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; diagnostics
 endpoint; full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
@@ -443,31 +482,14 @@ disables. Requests needing these get explicit
 ```bash
 go build -o /tmp/model-router-go ./cmd/model-router
 go vet ./... && gofmt -l internal cmd                    # must be empty
-go test -count=1 ./...                                    # unit + fake-upstream
-go test -race -count=1 ./...                              # concurrency checks
-python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 112 cases
-python3 conformance/test_run.py                          # 53 runner tests
+go test -count=1 ./...                                   # unit + fake-upstream
+go test -race -count=1 ./...                             # concurrency checks
+python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # 117 cases
+python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-Current verification: 108/112 Go conformance cases, 53 runner unit tests,
-fresh Go race tests, build, vet and formatting checks pass. The 4 remaining
-failures are case-vs-codec/brief conflicts owned outside the server bridge,
-not server defects (verified by the focused `TestChatToGemini*` /
-`TestGeminiToChat*` suites, which pass): `chat_to_gemini_malformed` expects
-`invalid_request` while the reviewed Chat→Gemini decoder reports
-`invalid_generation_parameter` for the unknown top-level field (pending
-codec worker a995ad7 source-validation); `chat_to_gemini_tools` expects the
-tool-result string parsed into `functionResponse.response.time`, while the
-reviewed codec pins the verbatim `response.output` string form (protocol
-test `TestChatGeminiDecodedToolResultPreserved`); `gemini_to_chat_text`
-expects the upstream model ID as `modelVersion`, while the bridge restores
-the public model name per the documented intentional change; and
-`gemini_to_chat_late_unsupported` expects 502 where the bridge (per the
-official finish contract) returns 200 with `MALFORMED_FUNCTION_CALL` for
-genuinely model-malformed arguments. All 19
-Anthropic↔Responses cases pass after codec review and fixture corrections.
-Tool argument assertions reassemble fragments before exact comparison, so
-chunk boundaries do not hide numeric precision errors. Reviewed coverage
+Current verification: 117/117 Go conformance cases, 78 runner unit tests,
+fresh Go race tests, build, vet and formatting checks pass. Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
