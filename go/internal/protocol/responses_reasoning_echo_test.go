@@ -72,6 +72,8 @@ func TestResponsesReasoningEchoHelperDirect(t *testing.T) {
 		`{"generate_summary":"detailed"}`,
 		`{"summary":"auto","generate_summary":"detailed","effort":"medium"}`,
 		`{"effort":"medium","future_null":null}`,
+		`{"effort":"max","context":"all_turns","mode":"pro"}`,
+		`{"context":"auto","mode":"provider-mode"}`,
 	}
 	for _, raw := range valid {
 		if rerr := validateResponsesReasoningEcho([]byte(raw)); rerr != nil {
@@ -86,7 +88,7 @@ func TestResponsesReasoningEchoHelperDirect(t *testing.T) {
 		`{"effort":5}`, `{"effort":[]}`, `{"effort":{}}`, `{"effort":true}`,
 		`{"summary":"auto","bogus":1}`,
 		`{"summary":"auto","bogus":"x"}`,
-		`{"context":"auto"}`,
+		`{"context":"unknown"}`, `{"context":17}`, `{"mode":[]}`, `{"effort":"turbo"}`,
 	}
 	for _, raw := range invalid {
 		rerr := validateResponsesReasoningEcho([]byte(raw))
@@ -114,10 +116,14 @@ func TestResponsesReasoningEchoJSON(t *testing.T) {
 		`{"generate_summary":"detailed"}`,
 		`{"effort":"medium","summary":"auto","generate_summary":"concise"}`,
 		`{"effort":"medium","future_null":null}`,
+		`{"effort":"max","context":"all_turns","mode":"pro"}`,
 	}
 	for _, frag := range valid {
 		rechoMustSucceedChat(t, frag)
 		rechoMustSucceedAnthropic(t, frag)
+		if _, rerr := TranslateResponsesJSONToGemini([]byte(rechoChatEnvelope(frag)), "public", DefaultLimits()); rerr != nil {
+			t.Fatalf("Gemini JSON reasoning %s must succeed: %v", frag, rerr)
+		}
 	}
 	invalid := []string{
 		`{"summary":[]}`,
@@ -133,6 +139,7 @@ func TestResponsesReasoningEchoJSON(t *testing.T) {
 		`{"effort":[]}`,
 		`{"effort":{}}`,
 		`{"summary":"auto","bogus":1}`,
+		`{"context":"unknown"}`, `{"context":17}`, `{"mode":[]}`, `{"effort":"turbo"}`,
 		`"auto"`,
 		`[]`,
 	}
@@ -144,6 +151,9 @@ func TestResponsesReasoningEchoJSON(t *testing.T) {
 		rerr = rechoMustFailAnthropic(t, frag)
 		if strings.Contains(rerr.Msg, "verbose") {
 			t.Fatalf("anthropic error must be value-free, got %q", rerr.Msg)
+		}
+		if _, rerr := TranslateResponsesJSONToGemini([]byte(rechoChatEnvelope(frag)), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("Gemini JSON reasoning %s must fail with 502: %v", frag, rerr)
 		}
 	}
 }
@@ -157,6 +167,36 @@ func TestResponsesReasoningEchoMutationGuard(t *testing.T) {
 	rechoMustSucceedAnthropic(t, `{"summary":"auto"}`)
 	rechoMustFailChat(t, `{"summary":[]}`)
 	rechoMustFailAnthropic(t, `{"summary":[]}`)
+}
+
+func TestResponsesReasoningEchoGeminiSSE(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{`{"summary":"auto"}`, true},
+		{`{"summary":"detailed","context":"all_turns","mode":"pro","effort":"max"}`, true},
+		{`{"summary":[]}`, false},
+		{`{"context":"unknown"}`, false},
+		{`{"effort":"turbo"}`, false},
+	} {
+		stream := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+			r2gDelta(3, 0, "msg_1", "hi") + r2gTextDone(4, 0, "msg_1", "hi") +
+			r2gPartDone(5, 0, "msg_1", "hi") + r2gItemDoneMsg(6, 0, "msg_1", "hi") +
+			r2gTerminal(7, "completed", `"completed"`, `null`,
+				`[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]`)
+		stream = strings.Replace(stream, `"model":"gpt-x"`, `"model":"gpt-x","reasoning":`+tc.raw, 1)
+		var out strings.Builder
+		tr := ResponsesToGeminiSSETranslator{PublicModel: "public", Limits: DefaultLimits()}
+		rerr := tr.Translate(strings.NewReader(stream), &out, nil)
+		if tc.valid {
+			if rerr != nil || !strings.Contains(out.String(), `"finishReason":"STOP"`) {
+				t.Fatalf("valid Gemini SSE echo %s rejected: %v", tc.raw, rerr)
+			}
+		} else if rerr == nil || rerr.Status != 502 || strings.Contains(out.String(), `"finishReason"`) {
+			t.Fatalf("invalid Gemini SSE echo %s succeeded: %v", tc.raw, rerr)
+		}
+	}
 }
 
 func TestResponsesReasoningEchoOutputItemsStillRejected(t *testing.T) {

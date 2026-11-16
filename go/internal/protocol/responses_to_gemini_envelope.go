@@ -65,87 +65,8 @@ func r2gValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessag
 				return nil, bad
 			}
 		case "reasoning":
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
-				return nil, bad
-			}
-			for rk, rv := range obj {
-				switch rk {
-				case "effort":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-					switch s {
-					case "none", "minimal", "low", "medium", "high", "xhigh", "max":
-					default:
-						return nil, bad
-					}
-				case "summary":
-					if isNull(rv) {
-						continue
-					}
-					// Top-level reasoning.summary is an echo of the request
-					// control (auto|concise|detailed), not the output
-					// reasoning-item summary array. See Responses create:
-					// https://developers.openai.com/api/reference/resources/responses/methods/create
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-					switch s {
-					case "auto", "concise", "detailed":
-					default:
-						return nil, bad
-					}
-				case "generate_summary":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-					switch s {
-					case "auto", "concise", "detailed":
-					default:
-						return nil, bad
-					}
-				case "context":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-					switch s {
-					case "auto", "current_turn", "all_turns":
-					default:
-						return nil, bad
-					}
-				case "mode":
-					if isNull(rv) {
-						continue
-					}
-					var s string
-					if err := json.Unmarshal(rv, &s); err != nil {
-						return nil, bad
-					}
-					switch s {
-					case "standard", "pro":
-					default:
-						return nil, bad
-					}
-				default:
-					if isNull(rv) {
-						continue
-					}
-					return nil, unrepresentable("response.reasoning." + rk)
-				}
+			if rerr := validateResponsesReasoningEcho(v); rerr != nil {
+				return nil, rerr
 			}
 		case "store":
 			var b bool
@@ -393,4 +314,3 @@ func r2gValidateStreamCore(resp map[string]json.RawMessage, what, expectedStatus
 	_ = what
 	return nil
 }
-

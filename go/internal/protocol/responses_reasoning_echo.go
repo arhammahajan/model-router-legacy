@@ -10,16 +10,14 @@
 // in the output decoders; this helper only validates the top-level echo and
 // never materializes chain-of-thought.
 //
-// Known members: effort/summary/generate_summary. `effort` keeps the existing
-// permissive string-type policy (any JSON string or null); no new enum
-// restriction is introduced here. `summary`/`generate_summary` must be one of
-// the documented enum strings or null. Unknown null members are accepted as
+// Known members: effort/summary/generate_summary/context/mode. Enum controls
+// must use their documented strings or null; mode also accepts arbitrary
+// strings per the create reference. Unknown null members are accepted as
 // newer defaults; unknown non-null members fail. All failures are 502
 // CodeUpstreamBad and value-free: they name the field path, never content.
 //
 // Destination-neutral: messages name `response.reasoning[.field]` with no
-// Chat/Anthropic framing, so Responses->Chat, Responses->Anthropic, and the
-// future Responses->Gemini envelope can share this one helper.
+// destination framing, so Chat, Anthropic and Gemini envelopes share it.
 package protocol
 
 import (
@@ -43,15 +41,15 @@ func validateResponsesReasoningEcho(raw json.RawMessage) *RouterError {
 	}
 	for k, v := range obj {
 		switch k {
-		case "effort":
+		case "mode":
 			if isNull(v) {
 				continue
 			}
 			var s string
 			if err := json.Unmarshal(v, &s); err != nil {
-				return invalid("response.reasoning.effort")
+				return invalid("response.reasoning.mode")
 			}
-		case "summary", "generate_summary":
+		case "effort", "summary", "generate_summary", "context":
 			if isNull(v) {
 				continue
 			}
@@ -59,9 +57,19 @@ func validateResponsesReasoningEcho(raw json.RawMessage) *RouterError {
 			if err := json.Unmarshal(v, &s); err != nil {
 				return invalid("response.reasoning." + k)
 			}
-			switch s {
-			case "auto", "concise", "detailed":
+			valid := false
+			switch k {
+			case "effort":
+				switch s {
+				case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+					valid = true
+				}
+			case "context":
+				valid = s == "auto" || s == "current_turn" || s == "all_turns"
 			default:
+				valid = s == "auto" || s == "concise" || s == "detailed"
+			}
+			if !valid {
 				return invalid("response.reasoning." + k)
 			}
 		default:
