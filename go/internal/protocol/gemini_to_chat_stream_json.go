@@ -34,8 +34,13 @@ func (t *GeminiToChatJSONArrayTranslator) Translate(r io.Reader, w io.Writer, fl
 		return rerr
 	}
 	_ = elem // first call validates/consumes `[`; elements follow below.
+	// allowBareClose distinguishes the empty array (`[]`, invalid but
+	// reported as truncation) from a trailing comma (`[elem,]`, invalid
+	// JSON). After a comma-terminated element the next frame must be an
+	// element, never a bare close.
+	allowBareClose := true
 	for {
-		data, closed, rerr := g2cNextArrayElement(br, t.Limits)
+		data, closed, rerr := g2cNextArrayElement(br, t.Limits, allowBareClose)
 		if rerr != nil {
 			return rerr
 		}
@@ -76,6 +81,10 @@ func (t *GeminiToChatJSONArrayTranslator) Translate(r io.Reader, w io.Writer, fl
 			// The next iteration requires `]` (or `,` then `]`); any
 			// further element fails in handleChunk via sawFinish.
 		}
+		// A comma-terminated element was consumed: the next frame must
+		// be another element, never a bare close (trailing commas are
+		// invalid JSON and never complete the stream).
+		allowBareClose = false
 	}
 }
 
@@ -93,9 +102,14 @@ func g2cReadArrayElement(br *bufio.Reader, lim Limits, first bool) ([]byte, *Rou
 // g2cNextArrayElement reads one array element plus its terminator. It
 // returns the element bytes and whether the array closed after it
 // (`,` => false, `]` => true). EOF anywhere before the close is truncation.
-func g2cNextArrayElement(br *bufio.Reader, lim Limits) ([]byte, bool, *RouterError) {
+// When allowBareClose is false (an element was already consumed and comma-
+// terminated), a bare `]` is a trailing comma: invalid JSON, never a valid
+// terminal.
+func g2cNextArrayElement(br *bufio.Reader, lim Limits, allowBareClose bool) ([]byte, bool, *RouterError) {
 	trunc := &RouterError{Status: 502, Code: CodeUpstreamBad,
 		Msg: "Upstream stream ended without completion"}
+	invalid := &RouterError{Status: 502, Code: CodeUpstreamBad,
+		Msg: "Upstream returned an invalid response"}
 	// Skip whitespace between elements.
 	for {
 		b, err := br.ReadByte()
@@ -107,7 +121,11 @@ func g2cNextArrayElement(br *bufio.Reader, lim Limits) ([]byte, bool, *RouterErr
 		}
 		if b == ']' {
 			// Bare close with no element: `[]`, or whitespace then `]`
-			// after a `,`-terminated element. The caller checks sawFinish.
+			// after a `,`-terminated element. The caller checks sawFinish;
+			// a post-comma close is a trailing comma and always invalid.
+			if !allowBareClose {
+				return nil, false, invalid
+			}
 			return nil, true, nil
 		}
 		if b == '{' {
@@ -140,8 +158,11 @@ func g2cNextArrayElement(br *bufio.Reader, lim Limits) ([]byte, bool, *RouterErr
 }
 
 // g2cReadObject accumulates one brace-balanced JSON object starting with
-// the already-consumed opening byte, bounded to MaxFrameBytes. Strings and
-// escapes are tracked so braces inside strings never affect depth.
+// the already-consumed opening byte, bounded to MaxFrameBytes (inclusive:
+// an element of exactly MaxFrameBytes succeeds). Strings and escapes are
+// tracked so braces inside strings never affect depth. The bound is
+// enforced after every append, before any semantic handling, so a closing
+// byte can never smuggle one byte past the bound.
 func g2cReadObject(br *bufio.Reader, lim Limits, open byte) ([]byte, *RouterError) {
 	buf := make([]byte, 0, 4096)
 	buf = append(buf, open)
@@ -149,15 +170,15 @@ func g2cReadObject(br *bufio.Reader, lim Limits, open byte) ([]byte, *RouterErro
 	inString := false
 	escaped := false
 	for {
-		if len(buf) > lim.MaxFrameBytes {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
-		}
 		b, err := br.ReadByte()
 		if err != nil {
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream ended without completion"}
 		}
 		buf = append(buf, b)
+		if len(buf) > lim.MaxFrameBytes {
+			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
+		}
 		if inString {
 			if escaped {
 				escaped = false

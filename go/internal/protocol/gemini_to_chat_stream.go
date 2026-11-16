@@ -102,6 +102,10 @@ type g2cStreamState struct {
 	candTokens   int
 	cacheRead    int
 	hasUsage     bool
+	// chunkUsage tracks whether the chunk currently being handled carried
+	// its own usageMetadata. Terminal chunks must carry authoritative
+	// usage; intermediate counts are never borrowed at the terminal.
+	chunkUsage bool
 
 	textHash hash.Hash
 	textLen  int
@@ -144,6 +148,12 @@ func (s *g2cStreamState) writeChunk(w io.Writer, flush func(), payload map[strin
 	}
 	buf.Write(data)
 	buf.WriteString("\n\n")
+	// Bound the full downstream frame before writing: JSON escaping and
+	// the Chat envelope can inflate a legal input frame, so the encoded
+	// bytes (including framing) are checked, not the input size.
+	if buf.Len() > s.limits.MaxFrameBytes {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
+	}
 	if _, err := w.Write(buf.Bytes()); err != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
 	}
@@ -189,6 +199,7 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream sent events after completion"}
 	}
+	s.chunkUsage = false
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil || top == nil {
 		return false, bad
@@ -228,6 +239,10 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 				return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream returned a contradictory blocked response"}
 			}
+			// Terminal usage is authoritative: this chunk must carry the
+			// final counts. Borrowing earlier intermediate counts would
+			// silently underreport the generation.
+			chunkUsage := false
 			if rawU, ok := top["usageMetadata"]; ok && !isNull(rawU) {
 				p, c, cache, rerr := g2cParseUsage(rawU)
 				if rerr != nil {
@@ -235,6 +250,10 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 				}
 				s.promptTokens, s.candTokens, s.cacheRead = p, c, cache
 				s.hasUsage = true
+				chunkUsage = true
+			}
+			if !chunkUsage {
+				return false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 			}
 			s.sawFinish = true
 			s.finish = "content_filter"
@@ -319,11 +338,20 @@ func (s *g2cStreamState) handleChunk(data []byte, w io.Writer, flush func()) (bo
 		}
 		s.promptTokens, s.candTokens, s.cacheRead = p, c, cache
 		s.hasUsage = true
+		s.chunkUsage = true
 	}
 	if finish != nil {
 		mapped, rerr := g2cFinishReason(*finish, len(s.slots) > 0)
 		if rerr != nil {
 			return false, rerr
+		}
+		// The terminal chunk carries the authoritative final counts.
+		// Intermediate chunks may carry running counts, but a terminal
+		// chunk without its own usageMetadata is incomplete: emitting
+		// stale counts (or zeros) would silently misreport the
+		// generation, so fail instead.
+		if !s.chunkUsage {
+			return false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 		}
 		if s.blocked && !g2cIsFilterFinish(*finish) {
 			return false, &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -405,6 +433,18 @@ func (s *g2cStreamState) handleParts(raw json.RawMessage, w io.Writer, flush fun
 		}, fmt.Sprintf("chunk.candidates[0].content.parts[%d]", pi))
 		if rerr != nil {
 			return rerr
+		}
+		// Part.data is a oneof union: at most one content payload may be
+		// set per part. Multiple payloads are malformed upstream data.
+		payloads := 0
+		for _, k := range []string{"text", "inlineData", "fileData", "functionCall",
+			"functionResponse", "executableCode", "codeExecutionResult"} {
+			if rawV, ok := part[k]; ok && !isNull(rawV) {
+				payloads++
+			}
+		}
+		if payloads > 1 {
+			return bad
 		}
 		if rawT, ok := part["thought"]; ok && !isNull(rawT) {
 			var b bool
@@ -497,13 +537,17 @@ func (s *g2cStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 		if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
 			return bad
 		}
-		if err := validateToolName(id); err != nil {
+		// Call IDs are opaque provider handles, never tool names:
+		// preserve any bounded nonempty string exactly.
+		if err := validateCallID(id, s.limits); err != nil {
 			return bad
 		}
 		key = "id:" + id
 	} else {
-		// Router-owned compatibility identity, scoped to this stream and
-		// unique within it; never claimed provider-issued.
+		// Router-owned compatibility identity, scoped to this stream.
+		// Future chunks are unpredictable, so later collisions with a
+		// supplied id fail closed at arrival; the suffix loop below
+		// only avoids ids already seen.
 		key = fmt.Sprintf("compat:%d", len(s.slotOrder))
 	}
 	args := "{}"
@@ -514,9 +558,12 @@ func (s *g2cStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 			return rerr
 		}
 		args = string(compacted)
-		if len(args) > s.limits.MaxArgsChars || s.totalArgs+len(args) > s.limits.MaxStreamArgsChars {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-		}
+	}
+	// Chat tool arguments must reassemble to a valid object, so the
+	// (possibly empty) object is always emitted exactly once below and
+	// its bytes always count toward the bounds — even "{}".
+	if len(args) > s.limits.MaxArgsChars || s.totalArgs+len(args) > s.limits.MaxStreamArgsChars {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 	}
 	slot, ok := s.slots[key]
 	if ok {
@@ -531,7 +578,9 @@ func (s *g2cStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 	chatID := strings.TrimPrefix(key, "id:")
 	if strings.HasPrefix(key, "compat:") {
 		chatID = fmt.Sprintf("g2c-call-%d", len(s.slotOrder))
-		// Keep minted ids collision-free against supplied ones.
+		// Avoid ids already seen in this stream. A later supplied id
+		// colliding with a minted one fails closed at arrival (the
+		// supplied branch above); no claim about future chunks is made.
 		for dup := true; dup; {
 			dup = false
 			for _, other := range s.slots {
@@ -573,17 +622,17 @@ func (s *g2cStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 		return rerr
 	}
 	slot.emitted = true
-	if args != "{}" {
-		slot.args = args
-		s.totalArgs += len(args)
-		tc := map[string]any{"index": slot.chatIdx, "function": map[string]any{"arguments": args}}
-		payload := s.baseChunk()
-		choices := payload["choices"].([]any)
-		choice := choices[0].(map[string]any)
-		choice["delta"] = map[string]any{"tool_calls": []any{tc}}
-		return s.writeChunk(w, flush, payload)
-	}
-	return nil
+	// The args object is emitted exactly once per call, even when it is
+	// the empty object: downstream Chat arguments must reassemble to a
+	// valid object, never to the empty string.
+	slot.args = args
+	s.totalArgs += len(args)
+	tc = map[string]any{"index": slot.chatIdx, "function": map[string]any{"arguments": args}}
+	payload = s.baseChunk()
+	choices = payload["choices"].([]any)
+	choice = choices[0].(map[string]any)
+	choice["delta"] = map[string]any{"tool_calls": []any{tc}}
+	return s.writeChunk(w, flush, payload)
 }
 
 // emitTerminal writes the Chat finish chunk (with usage when requested)

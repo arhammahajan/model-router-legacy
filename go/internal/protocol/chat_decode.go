@@ -998,11 +998,7 @@ func decodeChatToolCall(mi, ci int, c map[string]json.RawMessage, lim Limits) (*
 				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
 		}
 	}
-	if id == "" {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s' history entries require stable IDs", prefix)}
-	}
-	if err := validateToolName(id); err != nil {
+	if err := validateCallID(id, lim); err != nil {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: fmt.Sprintf("'%s.id' %s", prefix, err.Error())}
 	}
@@ -1066,6 +1062,23 @@ func validateToolName(name string) error {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
 			return fmt.Errorf("must match [A-Za-z0-9_-]{1,64}")
 		}
+	}
+	return nil
+}
+
+// validateCallID validates an opaque tool-call identity: any bounded
+// nonempty string. Call IDs are client- or provider-minted opaque handles
+// (the Chat completions contract requires a string id on every tool call
+// and tool result; Gemini FunctionCall id is an optional string), so the
+// tool-name grammar in validateToolName must never be imposed on them.
+// The bound reuses the existing per-argument cap so identities stay
+// inside framed budgets.
+func validateCallID(id string, lim Limits) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("must be a nonempty string")
+	}
+	if len(id) > lim.MaxArgsChars {
+		return fmt.Errorf("exceeds the size bound")
 	}
 	return nil
 }

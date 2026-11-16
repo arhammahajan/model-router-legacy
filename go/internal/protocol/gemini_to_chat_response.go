@@ -12,14 +12,14 @@
 // Errors are value-free: they name field paths, never content or secrets.
 //
 // Call identity policy: Gemini functionCall.id (optional, v1beta1 Gemini 3+)
-// is preserved exactly when supplied; every id must be a non-empty string
-// satisfying the shared tool-identity charset, unique within the response,
-// and unknown/duplicate/conflicting identities fail. When the provider
-// omits id for a call, the router mints a response-scoped compatibility id
-// `g2c-call-<n>` (first free suffix, never colliding with a supplied id).
-// Minted ids are router-owned, stable and unique only within this translated
-// response; they are never claimed to be provider-issued and never reuse an
-// opaque provider signature.
+// is preserved exactly when supplied; every id must be a bounded nonempty
+// string, unique within the response, and missing/duplicate/conflicting
+// identities fail. Tool-name grammar is never imposed on these opaque
+// handles. When the provider omits id for a call, the router mints a
+// response-scoped compatibility id `g2c-call-<n>` (first free suffix after
+// reserving all supplied ids, so minting never collides with a supplied
+// id). Minted ids are router-owned, stable and unique only within this
+// translated response; they are never claimed to be provider-issued.
 package protocol
 
 import (
@@ -282,19 +282,48 @@ func g2cDecodeContent(raw json.RawMessage, lim Limits) (string, []g2cToolCall, *
 	var sb strings.Builder
 	var calls []g2cToolCall
 	seenIDs := map[string]bool{}
+	// Reserve every provider-supplied id before minting compatibility
+	// ids, so a minted `g2c-call-n` never collides with a supplied one
+	// regardless of part order. Duplicates are still diagnosed in the
+	// main loop below; reservation only steers minting.
+	reserved := map[string]bool{}
+	for _, praw := range parts {
+		var peek map[string]json.RawMessage
+		if err := json.Unmarshal(praw, &peek); err != nil {
+			continue // The main loop reports malformed parts.
+		}
+		rawFC, ok := peek["functionCall"]
+		if !ok || isNull(rawFC) {
+			continue
+		}
+		var fcPeek map[string]json.RawMessage
+		if err := json.Unmarshal(rawFC, &fcPeek); err != nil {
+			continue
+		}
+		rawID, ok := fcPeek["id"]
+		if !ok || isNull(rawID) {
+			continue
+		}
+		var id string
+		if err := json.Unmarshal(rawID, &id); err != nil {
+			continue
+		}
+		reserved[id] = true
+	}
 	// Router-owned compatibility ids for calls the provider left
-	// unidentified. First free `g2c-call-<n>` suffix wins so minted ids
-	// never collide with provider-supplied ones.
+	// unidentified. First free `g2c-call-<n>` suffix wins, skipping both
+	// already-seen and reserved (later-supplied) ids.
 	nextCompat := 0
 	mintID := func() string {
 		for {
 			id := fmt.Sprintf("g2c-call-%d", nextCompat)
 			nextCompat++
-			if !seenIDs[id] {
+			if !seenIDs[id] && !reserved[id] {
 				return id
 			}
 		}
 	}
+	totalArgs := 0
 	for pi, praw := range parts {
 		part, rerr := strictObject(praw, map[string]bool{
 			"text": true, "functionCall": true, "functionResponse": true,
@@ -305,6 +334,18 @@ func g2cDecodeContent(raw json.RawMessage, lim Limits) (string, []g2cToolCall, *
 		}, fmt.Sprintf("response.candidates[0].content.parts[%d]", pi))
 		if rerr != nil {
 			return "", nil, rerr
+		}
+		// Part.data is a oneof union: at most one content payload may be
+		// set per part. Multiple payloads are malformed upstream data.
+		payloads := 0
+		for _, k := range []string{"text", "inlineData", "fileData", "functionCall",
+			"functionResponse", "executableCode", "codeExecutionResult"} {
+			if rawV, ok := part[k]; ok && !isNull(rawV) {
+				payloads++
+			}
+		}
+		if payloads > 1 {
+			return "", nil, bad
 		}
 		// Thought and opaque-signature semantics require a reviewed
 		// mapping; never stripped, never merged into ordinary text.
@@ -378,7 +419,9 @@ func g2cDecodeContent(raw json.RawMessage, lim Limits) (string, []g2cToolCall, *
 				if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
 					return "", nil, bad
 				}
-				if err := validateToolName(id); err != nil {
+				// Call IDs are opaque provider handles, never tool
+				// names: preserve any bounded nonempty string exactly.
+				if err := validateCallID(id, lim); err != nil {
 					return "", nil, bad
 				}
 			} else {
@@ -397,6 +440,10 @@ func g2cDecodeContent(raw json.RawMessage, lim Limits) (string, []g2cToolCall, *
 					return "", nil, rerr
 				}
 				args = compacted
+			}
+			totalArgs += len(args)
+			if totalArgs > lim.MaxStreamArgsChars {
+				return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
 			calls = append(calls, g2cToolCall{ID: id, Name: name, Arguments: args})
 		}
