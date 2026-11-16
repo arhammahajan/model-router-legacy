@@ -71,7 +71,7 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    go test -count=1 ./... && go test -race -count=1 ./...
    python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count
    ```
-   [done in this worktree; raw-listener admission integrated (f3fc9a9, HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; both Chat↔Anthropic bridges routed with protocol corrections 1b77537 integrated]
+   [done in this worktree; raw-listener admission integrated (f3fc9a9, HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; both Chat↔Anthropic bridges routed with protocol corrections 1b77537 integrated; reverse terminal fix d857118 integrated (valid finish + terminal usage + `[DONE]` ends the reverse stream without waiting for EOF, trailing bytes in the same response body ignored, upstream body closed)]
 
 ## Next ordered roadmap (not claimed done)
 
@@ -91,7 +91,10 @@ No live calls.
 15. **Anthropic→Chat reverse integration** — done in this worktree
     (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
     SSE with protocol corrections 1b77537 integrated: string tool_choice,
-    top_k drop, thinking loss, cache-subtraction/usage accounting).
+    top_k drop, thinking loss, cache-subtraction/usage accounting; reverse
+    terminal fix d857118 integrated: valid finish + terminal usage + `[DONE]`
+    ends the reverse stream without waiting for EOF, trailing bytes in the
+    same response body ignored, upstream body closed).
 16. **Anthropic→Responses**.
 17. **Anthropic→Gemini**.
 18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
@@ -117,10 +120,11 @@ binaries for declared platforms; documented rollback to Python; Python stays pro
 selected deployment's complete harness workflows pass). Acceptance: smoke checklist + release
 artifacts + rollback doc. No full-rewrite claims before then.
 
-## Notes for parallel agents
+## Notes
 
 - Raw listener admission is implemented here (f3fc9a9, HTTP/1 socket scope with distinct handler/gens semaphores; best-effort synchronous 500ms bounded 503 with empty shape before endpoint known). Handler-level 503 selects the ingress envelope by path.
 - Anthropic→Chat bridge is routed here (`anthropic_to_chat` disposition with
-  commitment-aware SSE; protocol corrections 1b77537 integrated). The
-  pending protocol terminal fix b0b74892 returns at valid DONE (no EOF
-  requirement claimed).
+  commitment-aware SSE; protocol corrections 1b77537 integrated; reverse
+  terminal fix d857118 integrated: valid finish + terminal usage + `[DONE]`
+  ends the reverse stream without waiting for EOF, trailing bytes in the same
+  response body ignored, upstream body closed).

@@ -219,16 +219,21 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   success marker on downstream flush failure.
 - Streaming usage limitation: Chat reports prompt tokens only in the terminal
   usage chunk (OpenAI sends `"usage": null` on every other chunk, and the
-  chunk may never arrive on interruption). Both SSE translators therefore
-  emit `message_start.usage: {input_tokens: 0, output_tokens: 0}` as an
-  explicit placeholder and stream incrementally without buffering the whole
-  generation; the corrected terminal `message_delta` carries the authoritative
-  cumulative totals (client compatibility limitation: only compliant
-  accumulators that apply the delta totals are covered). A stream ending
-  without terminal usage fails instead of emitting an underreported total.
-  The pending protocol terminal fix returns at valid DONE (no EOF requirement
-  claimed). Only the reviewed harness paths are covered; no all-harness,
-  full-12-pair or production validation is claimed.
+  chunk may never arrive on interruption). Only the Anthropic-ingress reverse
+  path (Chat upstream → Anthropic downstream) emits
+  `message_start.usage: {input_tokens: 0, output_tokens: 0}` as an explicit
+  placeholder, because input accounting is unknown until the terminal Chat
+  usage chunk; it streams incrementally without buffering the whole
+  generation, and the corrected terminal `message_delta` carries the
+  authoritative cumulative totals (only accumulators that apply the delta
+  totals are covered). The forward path (Chat ingress ← Anthropic upstream)
+  instead emits a Chat role chunk at start and carries the provider's actual
+  `message_start` input accounting forward. Either direction fails a stream
+  ending without terminal usage instead of emitting an underreported total.
+  Valid finish + terminal usage + `[DONE]` ends the reverse stream without
+  waiting for EOF; trailing bytes in the same response body are ignored and
+  the upstream body is closed for resource cleanup. Only the reviewed harness
+  paths are covered; no full-12-pair or production validation is claimed.
 
 ## Not implemented (later milestones)
 
@@ -239,8 +244,11 @@ expansion, cutover). Also deferred: discovery, catalogs and persistence;
 session affinity; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; diagnostics
 endpoint; full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
-startup rejection; `count_tokens` on arbitrary compatible providers stays
-400 (no local estimate). Requests needing these get explicit
+startup rejection; undeclared `count_tokens` on an Anthropic-compatible
+provider whose base is not exactly `https://api.anthropic.com` stays 400
+(no local estimate). Explicit `count_tokens = true` (any Anthropic base) or
+exact first-party automatic detection is supported; explicit `false`
+disables. Requests needing these get explicit
 400/404/501-class errors, never silent approximation.
 
 ## Verification
@@ -249,7 +257,7 @@ startup rejection; `count_tokens` on arbitrary compatible providers stays
 go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
 go test -count=1 ./...                                    # unit + fake-upstream
 go test -race -count=1 ./...                              # concurrency checks
-python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count; all green
+python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count (47 cases); all green
 ```
 
 Python remains the production baseline; the Go conformance set documents
