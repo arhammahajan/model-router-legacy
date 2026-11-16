@@ -53,9 +53,13 @@ Architecture correction (priority before further feature expansion):
   removed. Root fixed duplicate block stops, invalid initial-accounting fallback,
   and hard-coded Gemini source provenance. Full race suite and 234/234 external
   cases pass; runner units 78/78.
-- [ ] Independent Chat-source streaming cutover review is delegated.
-- [ ] Remaining streaming source rows: shared Responses decoder is delegated;
-  Anthropic/Gemini source migration and Chat target encoder remain pending.
+- [x] Independent Chat-source streaming cutover review accepted with no
+  findings; cross-target name policy, opaque IDs, and Abort-idempotency
+  regressions integrated and verified with race detection.
+- [ ] Remaining streaming source rows: Responses and Anthropic source decoders
+  and the reusable Chat target encoder are delegated in isolated worktrees.
+  Preserve real optional upstream metadata; no new runtime source row claimed.
+  Gemini source migration follows.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

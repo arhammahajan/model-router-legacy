@@ -545,3 +545,19 @@ Native paths and other source streaming rows are unchanged. Independent review
 of the combined Chat-source runtime cutovers is delegated; the shared Responses
 source stream decoder is staged separately. This is one streaming source row,
 not completion of all runtime event-IR migration.
+
+## Independent Chat-source stream review accepted
+
+The independent review reported no findings and confirmed the previous root
+fixes with executable probes. Its `84195d2` test artifact is integrated as
+`4c19883`; the cross-target name-policy, Responses opaque-ID stability, and
+failure-path Abort-idempotency regressions pass under race detection. Production
+code is unchanged from the verified 234/234 external, 78-runner, six-package race
+checkpoint.
+
+Next isolated units stage the Responses source decoder, Anthropic source decoder,
+and reusable Chat destination event encoder. The existing minimal Anthropic
+message_start compatibility case omits model metadata; source facts must retain
+that absence, never invent a provider model. Only narrowly justified semantic
+metadata guards may change, and complete-response wire validation must remain
+strict. No additional runtime streaming source row is claimed yet.
