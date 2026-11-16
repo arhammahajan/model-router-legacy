@@ -143,3 +143,37 @@ three target encoders, deleting the replaced pair semantic logic
 
 Dual APIs are forbidden: each migration step deletes the replaced
 pair translator the same step it lands.
+
+## 7. Unit 1 landed: Chat complete-response row
+
+`DecodeChatResponse` (`response_chat_decode.go`) validates the Chat
+source once; `EncodeAnthropicResponse` / `EncodeResponsesResponse` /
+`EncodeGeminiResponse` render without reparsing Chat bytes, each
+calling `CheckRepresentable` first. Server callers needed no change:
+the `TranslateChatJSONTo*` names remain as 4-line compatibility
+wrappers (decode+encode, no pair semantics) while tests use them.
+
+Deleted pair-owned JSON logic: the three `Translate*` bodies, the
+three message decoders (`decodeChatResponseMessage`,
+`decodeChatResponseMessageForResponses`, `c2gemResponseParts`), and
+the three usage parses (now thin target renderers over the shared
+`parseChatUsageBuckets`, still serving the untouched stream
+translators). Net: ~1100 lines removed from the three pair files;
+five new files, each under 700 lines.
+
+Preserved intentional divergences (proven against the old pair code,
+pinned by `response_chat_ir_test.go` cross-product tests): Gemini
+`MALFORMED_FUNCTION_CALL` vs Anthropic/Responses refusal (carried as
+`Response.MalformedTools`); Anthropic refusal-fold vs Responses
+refusal item vs Gemini refusal refusal; tool_calls-without-calls
+refusal only in Responses; grammar-invalid names passing Gemini but
+refusing elsewhere; Anthropic `input = prompt - cached` subtraction;
+Gemini/Responses reasoning-as-thoughts; text_tokens harmless only in
+Responses; Anthropic creation summing into the Gemini prompt.
+
+Two deliberate tightenings vs the old row (no test or case covers
+them): opaque response/call IDs bounded by `lim.MaxArgsChars` and
+whitespace-only rejected uniformly; the aggregate
+`MaxStreamArgsChars` tool-args cap now enforced at decode for all
+three targets (previously Gemini-only). Streams are untouched and
+migrate separately.

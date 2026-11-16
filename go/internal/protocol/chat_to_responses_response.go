@@ -81,156 +81,15 @@ func sortResponsesStrings(s []string) {
 	}
 }
 
-// TranslateChatJSONToResponses converts one Chat Completions response into
-// a Responses API response object for the public model name.
-func TranslateChatJSONToResponses(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var top map[string]json.RawMessage
-	if err := dec.Decode(&top); err != nil || top == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	obj, rerr := responsesStrictObject(raw, map[string]bool{
-		"id": true, "object": true, "created": true, "model": true,
-		"choices": true, "usage": true, "system_fingerprint": true,
-		"service_tier": true,
-	}, "response")
-	if rerr != nil {
-		return nil, rerr
-	}
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrepresentable := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
-	}
-	if _, rerr := responseString(obj, "id"); rerr != nil {
-		return nil, rerr
-	}
-	if _, rerr := responseString(obj, "model"); rerr != nil {
-		return nil, rerr
-	}
-	if rawObj, ok := obj["object"]; ok && !isNull(rawObj) {
-		var o string
-		if err := json.Unmarshal(rawObj, &o); err != nil || o != "chat.completion" {
-			return nil, bad
-		}
-	}
-	if rawCreated, ok := obj["created"]; ok && !isNull(rawCreated) {
-		if _, rerr := responseInt(rawCreated); rerr != nil {
-			return nil, bad
-		}
-	}
-	for _, k := range []string{"system_fingerprint", "service_tier"} {
-		if rawV, ok := obj[k]; ok && !isNull(rawV) {
-			var s string
-			if err := json.Unmarshal(rawV, &s); err != nil {
-				return nil, bad
-			}
-		}
-	}
-	rawChoices, ok := obj["choices"]
-	if !ok || isNull(rawChoices) {
-		return nil, bad
-	}
-	var choices []json.RawMessage
-	if err := json.Unmarshal(rawChoices, &choices); err != nil || len(choices) != 1 {
-		// Multiple output choices have no single-Response representation.
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream returned multiple choices with no Responses representation"}
-	}
-	choice, rerr := responsesStrictObject(choices[0], map[string]bool{
-		"index": true, "message": true, "finish_reason": true, "logprobs": true,
-	}, "response.choices[0]")
-	if rerr != nil {
-		return nil, rerr
-	}
-	if rawIdx, ok := choice["index"]; ok && !isNull(rawIdx) {
-		idx, rerr := responseInt(rawIdx)
-		if rerr != nil || idx != 0 {
-			return nil, bad
-		}
-	}
-	if rawLP, ok := choice["logprobs"]; ok && !isNull(rawLP) {
-		return nil, unrepresentable("response.choices[0].logprobs")
-	}
-	rawFinish, ok := choice["finish_reason"]
-	if !ok || isNull(rawFinish) {
-		return nil, bad
-	}
-	var finish string
-	if err := json.Unmarshal(rawFinish, &finish); err != nil {
-		return nil, bad
-	}
-	status, incompleteReason, rerr := responsesTerminalStatus(finish)
-	if rerr != nil {
-		return nil, rerr
-	}
-	rawMsg, ok := choice["message"]
-	if !ok || isNull(rawMsg) {
-		return nil, bad
-	}
-	text, refusal, calls, rerr := decodeChatResponseMessageForResponses(rawMsg, lim)
-	if rerr != nil {
-		return nil, rerr
-	}
-	if status == "completed" && (finish == "tool_calls") && len(calls) == 0 {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream returned a tool finish with no tool calls"}
-	}
-	if len(calls) > 0 && status == "completed" && finish == "stop" {
-		// Tool calls were returned; a stop marker is still complete.
-	}
-	rawUsage, ok := obj["usage"]
-	if !ok || isNull(rawUsage) {
-		return nil, bad
-	}
-	usage, rerr := parseChatUsageForResponses(rawUsage)
-	if rerr != nil {
-		return nil, rerr
-	}
-	itemStatus := "completed"
-	if status == "incomplete" {
-		itemStatus = "incomplete"
-	}
-	output := make([]any, 0, 1+len(calls))
-	var content []any
-	if text != "" {
-		content = append(content, map[string]any{
-			"type": "output_text", "text": text,
-			"annotations": []any{}, "logprobs": []any{},
-		})
-	}
-	if refusal != "" {
-		content = append(content, map[string]any{"type": "refusal", "refusal": refusal})
-	}
-	if len(content) > 0 || len(calls) == 0 {
-		if content == nil {
-			content = []any{}
-		}
-		output = append(output, map[string]any{
-			"type": "message", "id": newResponsesID("msg"),
-			"status": itemStatus, "role": "assistant", "content": content,
-		})
-	}
-	for _, c := range calls {
-		output = append(output, map[string]any{
-			"type": "function_call", "id": newResponsesID("fc"),
-			"call_id": c.ID, "name": c.Name,
-			"arguments": string(c.Arguments), "status": itemStatus,
-		})
-	}
-	data, rerr := renderResponsesResponse(publicModel, responsesNowUnix(), status, incompleteReason, output, usage)
-	if rerr != nil {
-		return nil, rerr
-	}
-	return data, nil
-}
-
 // responsesTerminalStatus maps a Chat finish reason onto the Responses
 // status contract. Length truncates to incomplete/max_output_tokens;
 // content_filter is an explicit incomplete/content_filter refusal marker,
 // never a fabricated completed message. The deprecated function_call
 // finish carries no call ID and has no representation.
+//
+// Shared by the complete encoder path (via responsesResponseStatus on
+// the canonical Finish) and the Chat stream translator below, which
+// works on raw finish strings.
 func responsesTerminalStatus(finish string) (status, incompleteReason string, rerr *RouterError) {
 	switch finish {
 	case "stop", "tool_calls":
@@ -245,266 +104,45 @@ func responsesTerminalStatus(finish string) (status, incompleteReason string, re
 	}
 }
 
-// decodeChatResponseMessageForResponses validates one Chat assistant message
-// and splits it into ordered text, refusal and tool-call payloads.
-func decodeChatResponseMessageForResponses(raw json.RawMessage, lim Limits) (string, string, []ToolCall, *RouterError) {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrepresentable := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
-	}
-	msg, rerr := responsesStrictObject(raw, map[string]bool{
-		"role": true, "content": true, "tool_calls": true, "refusal": true,
-		"audio": true, "function_call": true, "annotations": true, "name": true,
-	}, "response.choices[0].message")
-	if rerr != nil {
-		return "", "", nil, rerr
-	}
-	var role string
-	if rawRole, ok := msg["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
-		return "", "", nil, bad
-	}
-	if rawName, ok := msg["name"]; ok && !isNull(rawName) {
-		var name string
-		if err := json.Unmarshal(rawName, &name); err != nil || name != "" {
-			return "", "", nil, unrepresentable("response.choices[0].message.name")
-		}
-	}
-	if rawAudio, ok := msg["audio"]; ok && !isNull(rawAudio) {
-		return "", "", nil, unrepresentable("response.choices[0].message.audio")
-	}
-	if rawFn, ok := msg["function_call"]; ok && !isNull(rawFn) {
-		return "", "", nil, unrepresentable("response.choices[0].message.function_call")
-	}
-	if rawAnn, ok := msg["annotations"]; ok && !isNull(rawAnn) {
-		var anns []json.RawMessage
-		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
-			return "", "", nil, unrepresentable("response.choices[0].message.annotations")
-		}
-	}
-	text := ""
-	if rawC, ok := msg["content"]; ok && !isNull(rawC) {
-		var s string
-		if err := json.Unmarshal(rawC, &s); err != nil {
-			return "", "", nil, bad
-		}
-		text = s
-	}
-	refusal := ""
-	if rawRef, ok := msg["refusal"]; ok && !isNull(rawRef) {
-		var r string
-		if err := json.Unmarshal(rawRef, &r); err != nil {
-			return "", "", nil, bad
-		}
-		refusal = r
-	}
-	var calls []ToolCall
-	if rawTC, ok := msg["tool_calls"]; ok && !isNull(rawTC) {
-		var arr []json.RawMessage
-		if err := json.Unmarshal(rawTC, &arr); err != nil {
-			return "", "", nil, bad
-		}
-		seen := map[string]bool{}
-		for ti, traw := range arr {
-			tc, rerr := responsesStrictObject(traw, map[string]bool{
-				"id": true, "type": true, "function": true,
-			}, fmt.Sprintf("response.choices[0].message.tool_calls[%d]", ti))
-			if rerr != nil {
-				return "", "", nil, rerr
-			}
-			var id, typ string
-			if rawID, ok := tc["id"]; !ok || json.Unmarshal(rawID, &id) != nil || strings.TrimSpace(id) == "" {
-				return "", "", nil, bad
-			}
-			if rawT, ok := tc["type"]; ok && !isNull(rawT) {
-				if err := json.Unmarshal(rawT, &typ); err != nil {
-					return "", "", nil, bad
-				}
-			}
-			if typ != "" && typ != "function" {
-				return "", "", nil, unrepresentable(fmt.Sprintf("response.choices[0].message.tool_calls[%d].type", ti))
-			}
-			if err := validateCallID(id, lim); err != nil {
-				return "", "", nil, bad
-			}
-			if seen[id] {
-				return "", "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream returned conflicting tool call identities"}
-			}
-			seen[id] = true
-			rawFn, ok := tc["function"]
-			if !ok || isNull(rawFn) {
-				return "", "", nil, bad
-			}
-			fn, rerr := responsesStrictObject(rawFn, map[string]bool{
-				"name": true, "arguments": true,
-			}, fmt.Sprintf("response.choices[0].message.tool_calls[%d].function", ti))
-			if rerr != nil {
-				return "", "", nil, rerr
-			}
-			var name string
-			if rawN, ok := fn["name"]; !ok || json.Unmarshal(rawN, &name) != nil || strings.TrimSpace(name) == "" {
-				return "", "", nil, bad
-			}
-			if err := validateToolName(name); err != nil {
-				return "", "", nil, bad
-			}
-			args := json.RawMessage("{}")
-			if rawArgs, ok := fn["arguments"]; ok && !isNull(rawArgs) {
-				var s string
-				if err := json.Unmarshal(rawArgs, &s); err != nil {
-					return "", "", nil, bad
-				}
-				if strings.TrimSpace(s) != "" {
-					compacted, rerr := compactChatArgs(
-						fmt.Sprintf("response.choices[0].message.tool_calls[%d].function.arguments", ti), s, lim)
-					if rerr != nil {
-						return "", "", nil, rerr
-					}
-					args = compacted
-				}
-			}
-			calls = append(calls, ToolCall{ID: id, Name: name, Arguments: args})
-		}
-		if len(calls) > lim.MaxToolCalls {
-			return "", "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
-		}
-	}
-	return text, refusal, calls, nil
-}
-
 // parseChatUsageForResponses validates one Chat usage object and renders
 // the Responses usage contract. Unlike the Anthropic bridge (which
 // excludes the cached bucket from input_tokens), the Responses contract
 // reports input_tokens as the full prompt total and breaks cached tokens
 // out in input_tokens_details, so input = prompt with no subtraction and
 // total must equal prompt+completion exactly. Reasoning tokens have a
-// native Responses bucket and are carried over; any other nonzero
-// accounting detail (audio, image, prediction tokens) has no Responses
-// representation and fails closed. Unknown members fail closed.
+// native Responses bucket and are carried over; text_tokens is
+// harmless-subsumed (the totals already carry it, and Responses has no
+// text bucket). Any other nonzero accounting detail (audio, image,
+// prediction tokens) has no Responses representation and fails closed.
+// Unknown members fail closed.
+//
+// Source validation lives in parseChatUsageBuckets (shared with the
+// complete decoder and the other Chat streams); only the Responses
+// rendering stays here, so the stream path keeps its reviewed behavior
+// without a second copy of the parse.
 func parseChatUsageForResponses(raw json.RawMessage) (map[string]any, *RouterError) {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrepresentable := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what)}
-	}
-	obj, rerr := responsesStrictObject(raw, map[string]bool{
-		"prompt_tokens": true, "completion_tokens": true, "total_tokens": true,
-		"prompt_tokens_details": true, "completion_tokens_details": true,
-	}, "response.usage")
+	b, rerr := parseChatUsageBuckets(raw)
 	if rerr != nil {
 		return nil, rerr
 	}
-	var prompt, completion, total int
-	for _, k := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
-		rawN, ok := obj[k]
-		if !ok || isNull(rawN) {
-			return nil, bad
-		}
-		n, rerr := responseInt(rawN)
-		if rerr != nil {
-			return nil, rerr
-		}
-		switch k {
-		case "prompt_tokens":
-			prompt = n
-		case "completion_tokens":
-			completion = n
-		case "total_tokens":
-			total = n
-		}
-	}
 	cached, cacheWrite, reasoning := 0, 0, 0
-	if rawDet, ok := obj["prompt_tokens_details"]; ok && !isNull(rawDet) {
-		det, rerr := responsesStrictObject(rawDet, map[string]bool{
-			"cached_tokens": true, "audio_tokens": true, "image_tokens": true,
-			"text_tokens": true, "cache_write_tokens": true,
-		}, "response.usage.prompt_tokens_details")
-		if rerr != nil {
-			return nil, rerr
-		}
-		for k, v := range det {
-			if isNull(v) {
-				continue
-			}
-			n, rerr := responseInt(v)
-			if rerr != nil {
-				return nil, bad
-			}
-			switch k {
-			case "cached_tokens":
-				cached = n
-			case "cache_write_tokens":
-				cacheWrite = n
-			case "text_tokens":
-				// Harmless accounting detail: the prompt total already
-				// carries it, and Responses has no text-token bucket.
-				continue
-			default:
-				if n != 0 {
-					return nil, unrepresentable("response.usage.prompt_tokens_details." + k)
-				}
-			}
-		}
+	if b.cached != nil {
+		cached = *b.cached
 	}
-	if rawDet, ok := obj["completion_tokens_details"]; ok && !isNull(rawDet) {
-		det, rerr := responsesStrictObject(rawDet, map[string]bool{
-			"accepted_prediction_tokens": true, "audio_tokens": true,
-			"reasoning_tokens": true, "rejected_prediction_tokens": true,
-			"text_tokens": true,
-		}, "response.usage.completion_tokens_details")
-		if rerr != nil {
-			return nil, rerr
-		}
-		for k, v := range det {
-			if isNull(v) {
-				continue
-			}
-			n, rerr := responseInt(v)
-			if rerr != nil {
-				return nil, bad
-			}
-			switch k {
-			case "reasoning_tokens":
-				reasoning = n
-			case "text_tokens":
-				// Harmless accounting detail: subsumed in the output total.
-				continue
-			default:
-				if n != 0 {
-					return nil, unrepresentable("response.usage.completion_tokens_details." + k)
-				}
-			}
-		}
+	if b.cacheWrite != nil {
+		cacheWrite = *b.cacheWrite
 	}
-	if cached < 0 || cached > prompt {
-		return nil, bad
-	}
-	// Exact counter relationships from the Chat usage contract: cached and
-	// written prompt buckets are subsets of the prompt total, reasoning is
-	// a subset of the completion total. responseInt already rejects
-	// negative, fractional, quoted and overflowing literals.
-	if cacheWrite < 0 || cacheWrite > prompt {
-		return nil, bad
-	}
-	if reasoning < 0 || reasoning > completion {
-		return nil, bad
-	}
-	sum := prompt + completion
-	if sum < prompt || sum < completion {
-		return nil, bad
-	}
-	if total != sum {
-		return nil, bad
+	if b.reasoning != nil {
+		reasoning = *b.reasoning
 	}
 	return map[string]any{
-		"input_tokens": prompt,
+		"input_tokens": b.prompt,
 		"input_tokens_details": map[string]any{
 			"cached_tokens": cached, "cache_write_tokens": cacheWrite,
 		},
-		"output_tokens":         completion,
+		"output_tokens":         b.completion,
 		"output_tokens_details": map[string]any{"reasoning_tokens": reasoning},
-		"total_tokens":          total,
+		"total_tokens":          b.total,
 	}, nil
 }
 
