@@ -131,18 +131,35 @@ func TestChatToGeminiStreamToolReconstruction(t *testing.T) {
 	if !strings.Contains(out, "9007199254740993") {
 		t.Fatalf("args not exact: %q", out)
 	}
+	// Chat tool blocks close only at [DONE]; the encoder releases the
+	// complete call as its own frame immediately before the terminal
+	// (allowed equivalent grouping). The call must appear exactly once
+	// across the stream with authoritative terminal accounting.
 	frames := geminiFrames(t, out)
-	if len(frames) != 1 {
-		t.Fatalf("tool fragments must emit once at terminal, got %d: %q", len(frames), out)
+	if len(frames) != 2 {
+		t.Fatalf("want tool frame + terminal, got %d: %q", len(frames), out)
 	}
-	c0 := frames[0]["candidates"].([]any)[0].(map[string]any)
+	var calls []map[string]any
+	for _, f := range frames {
+		for _, p := range f["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any) {
+			if fc, ok := p.(map[string]any)["functionCall"]; ok {
+				calls = append(calls, fc.(map[string]any))
+			}
+		}
+	}
+	if len(calls) != 1 {
+		t.Fatalf("call must appear exactly once, got %v in %q", calls, out)
+	}
+	fc := calls[0]
+	if fc["name"] != "f" || fc["id"] != "call_1" {
+		t.Fatalf("call identity wrong: %v", fc)
+	}
+	c0 := frames[1]["candidates"].([]any)[0].(map[string]any)
 	if c0["finishReason"] != "STOP" {
 		t.Fatalf("finish wrong: %v", c0)
 	}
-	parts := c0["content"].(map[string]any)["parts"].([]any)
-	fc := parts[0].(map[string]any)["functionCall"].(map[string]any)
-	if fc["name"] != "f" || fc["id"] != "call_1" {
-		t.Fatalf("call identity wrong: %v", fc)
+	if parts := c0["content"].(map[string]any)["parts"].([]any); len(parts) != 0 {
+		t.Fatalf("terminal must not duplicate the released call: %q", out)
 	}
 }
 

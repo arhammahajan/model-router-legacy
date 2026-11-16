@@ -263,9 +263,10 @@ func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpe
 		if v.Call != "" || v.Name != "" {
 			return chatEncodeSemantic("Upstream text block carries a tool identity")
 		}
-		if v.SourceIndex != nil {
-			return chatEncodeSemantic("Upstream text block carries a tool identity")
-		}
+		// SourceIndex is typed provenance only and never a tool
+		// identity: indexed text/refusal from Anthropic or Responses
+		// sources is valid here (Chat indices stay dense arrival
+		// order, never sorted by source index).
 		e.blocks[v.Item] = &chatEventBlock{kind: v.Kind}
 		e.order = append(e.order, v.Item)
 	case BlockTool:

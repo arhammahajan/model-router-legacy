@@ -110,7 +110,7 @@ func (d *ResponsesStreamDecoder) onPartAdded(body map[string]json.RawMessage) ([
 	} else {
 		s.partKind = "refusal"
 	}
-	open, rerr := NewBlockOpen(ItemID(s.itemID), kind, "", "")
+	open, rerr := NewIndexedBlockOpen(ItemID(s.itemID), kind, "", "", outIdx)
 	if rerr != nil {
 		return nil, rerr
 	}

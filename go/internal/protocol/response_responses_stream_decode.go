@@ -118,11 +118,11 @@
 //
 // Ordering report (no silent reordering; schema limits stated, not
 // widened): canonical order is arrival order of output_item.added.
-// output_index travels as SourceIndex on tool blocks only; text blocks
-// cannot carry it under the current BlockOpen contract, so a (theoretical,
-// never observed on official servers which emit added events in output
-// order) out-of-order-index arrival is refused as unrepresentable order
-// at the offending added frame, before success: no guessed sorting, no
+// output_index travels as SourceIndex on all block kinds (tool and
+// single-part text/refusal), so a (theoretical, never observed on
+// official servers which emit added events in output order)
+// out-of-order-index arrival is refused as unrepresentable order at
+// the offending added frame, before success: no guessed sorting, no
 // silent normalization. Ordered arrival is the positive case; a reordered
 // negative is pinned in the review tests. No hidden ID conventions are
 // invented: ItemIDs stay opaque source handles and SourceIndex stays an

@@ -102,42 +102,63 @@ func cgmCandidate(t *testing.T, frame map[string]any) map[string]any {
 }
 
 // cgmWireArgsN extracts the raw "n" literal from the get_time call's args
-// object on the wire, decoding with UseNumber so the test reader cannot
-// blur the literal through float64.
+// object anywhere on the wire (early tool frames or terminal), decoding
+// with UseNumber so the test reader cannot blur the literal through
+// float64. Early release means the call no longer lives in the terminal.
 func cgmWireArgsN(t *testing.T, out string, isArray bool) string {
 	t.Helper()
-	raw := cgmTerminalRaw(t, out, isArray)
-	var frame struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					FunctionCall *struct {
-						Name string          `json:"name"`
-						Args json.RawMessage `json:"args"`
-					} `json:"functionCall"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
+	var raws []string
+	if !isArray {
+		for _, part := range strings.Split(out, "data: ") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				raws = append(raws, part)
+			}
+		}
+	} else {
+		dec := json.NewDecoder(strings.NewReader(out))
+		dec.UseNumber()
+		var arr []json.RawMessage
+		if err := dec.Decode(&arr); err != nil || len(arr) == 0 {
+			t.Fatalf("array not valid JSON: %v %q", err, out)
+		}
+		for _, m := range arr {
+			raws = append(raws, string(m))
+		}
 	}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&frame); err != nil {
-		t.Fatalf("terminal not JSON: %v in %q", err, out)
-	}
-	for _, c := range frame.Candidates {
-		for _, p := range c.Content.Parts {
-			if p.FunctionCall != nil && p.FunctionCall.Name == "get_time" {
-				var args map[string]any
-				dec2 := json.NewDecoder(strings.NewReader(string(p.FunctionCall.Args)))
-				dec2.UseNumber()
-				if err := dec2.Decode(&args); err != nil {
-					t.Fatalf("args not an object: %v", err)
+	for _, raw := range raws {
+		var frame struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						FunctionCall *struct {
+							Name string          `json:"name"`
+							Args json.RawMessage `json:"args"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&frame); err != nil {
+			t.Fatalf("frame not JSON: %v in %q", err, out)
+		}
+		for _, c := range frame.Candidates {
+			for _, p := range c.Content.Parts {
+				if p.FunctionCall != nil && p.FunctionCall.Name == "get_time" {
+					var args map[string]any
+					dec2 := json.NewDecoder(strings.NewReader(string(p.FunctionCall.Args)))
+					dec2.UseNumber()
+					if err := dec2.Decode(&args); err != nil {
+						t.Fatalf("args not an object: %v", err)
+					}
+					n, ok := args["n"].(json.Number)
+					if !ok {
+						t.Fatalf("n not a number literal: %v", args)
+					}
+					return string(n)
 				}
-				n, ok := args["n"].(json.Number)
-				if !ok {
-					t.Fatalf("n not a number literal: %v", args)
-				}
-				return string(n)
 			}
 		}
 	}
@@ -245,6 +266,13 @@ func TestGeminiEventToolsExactSparseOrdered(t *testing.T) {
 	var sb strings.Builder
 	// Sparse, out-of-order arrival: logical order is the typed
 	// SourceIndex, never arrival order, never reparsed ItemIDs.
+	// NOTE (early-release revision): Chat tool blocks close only at
+	// [DONE], so all closes arrive together; the encoder releases each
+	// complete call promptly as its own frame in logical order before
+	// the terminal, instead of batching both calls into the terminal.
+	// The terminal therefore carries finish only. Assertions below pin
+	// exactly-once identity/order across the whole stream, not
+	// incidental batching.
 	sb.WriteString(cgmChunk(cgmID, cgmModel,
 		`{"role":"assistant","tool_calls":[{"index":5,"id":"call: five","type":"function","function":{"name":"get_time","arguments":"{\"tz\":\"UTC\",\"n\":90071992547"}}]}`, ""))
 	sb.WriteString(cgmChunk(cgmID, cgmModel,
@@ -270,27 +298,64 @@ func TestGeminiEventToolsExactSparseOrdered(t *testing.T) {
 		if !strings.Contains(out, "9007199254740993") {
 			t.Fatalf("array=%v args not exact: %q", isArray, out)
 		}
-		term := cgmTerminal(t, out, isArray)
-		c0 := cgmCandidate(t, term)
-		if c0["finishReason"] != "STOP" {
-			t.Fatalf("array=%v finish wrong: %v", isArray, c0)
+		// Collect every functionCall part across the whole stream:
+		// each call must appear exactly once, in logical index order,
+		// with no terminal duplication.
+		var calls []map[string]any
+		var terms []map[string]any
+		if isArray {
+			var arr []map[string]any
+			if err := json.Unmarshal([]byte(out), &arr); err != nil {
+				t.Fatalf("array=%v not JSON: %v", isArray, err)
+			}
+			for _, f := range arr {
+				c := cgmCandidate(t, f)
+				if _, hasFinish := c["finishReason"]; hasFinish {
+					terms = append(terms, c)
+				}
+				for _, p := range c["content"].(map[string]any)["parts"].([]any) {
+					if fc, ok := p.(map[string]any)["functionCall"]; ok {
+						calls = append(calls, fc.(map[string]any))
+					}
+				}
+			}
+		} else {
+			frames := cgmFrames(t, out)
+			for _, f := range frames {
+				c := cgmCandidate(t, f)
+				if _, hasFinish := c["finishReason"]; hasFinish {
+					terms = append(terms, c)
+				}
+				for _, p := range c["content"].(map[string]any)["parts"].([]any) {
+					if fc, ok := p.(map[string]any)["functionCall"]; ok {
+						calls = append(calls, fc.(map[string]any))
+					}
+				}
+			}
 		}
-		parts := c0["content"].(map[string]any)["parts"].([]any)
-		if len(parts) != 2 {
-			t.Fatalf("array=%v want 2 calls in terminal: %v", isArray, parts)
+		if len(terms) != 1 {
+			t.Fatalf("array=%v want exactly one terminal, got %d: %q", isArray, len(terms), out)
+		}
+		if terms[0]["finishReason"] != "STOP" {
+			t.Fatalf("array=%v finish wrong: %v", isArray, terms[0])
+		}
+		if len(calls) != 2 {
+			t.Fatalf("array=%v want 2 calls exactly once across stream, got %v in %q", isArray, calls, out)
 		}
 		// Logical order: index 2 first, index 5 second.
-		fc0 := parts[0].(map[string]any)["functionCall"].(map[string]any)
-		if fc0["name"] != "get_weather" || fc0["id"] != "call two" {
-			t.Fatalf("array=%v first call wrong (want index order): %v", isArray, fc0)
+		if calls[0]["name"] != "get_weather" || calls[0]["id"] != "call two" {
+			t.Fatalf("array=%v first call wrong (want index order): %v", isArray, calls[0])
 		}
-		raw0, _ := json.Marshal(fc0["args"])
+		raw0, _ := json.Marshal(calls[0]["args"])
 		if string(raw0) != "{}" {
 			t.Fatalf("array=%v empty args not exact {}: %s", isArray, raw0)
 		}
-		fc1 := parts[1].(map[string]any)["functionCall"].(map[string]any)
-		if fc1["name"] != "get_time" || fc1["id"] != "call: five" {
-			t.Fatalf("array=%v opaque call identity lost: %v", isArray, fc1)
+		if calls[1]["name"] != "get_time" || calls[1]["id"] != "call: five" {
+			t.Fatalf("array=%v opaque call identity lost: %v", isArray, calls[1])
+		}
+		// Terminal must not repeat released calls.
+		if parts := terms[0]["content"].(map[string]any)["parts"].([]any); len(parts) != 0 {
+			t.Fatalf("array=%v terminal must not duplicate released calls: %v", isArray, parts)
 		}
 		// Structural bigint check against the raw wire (plain map decode
 		// would blur the literal through float64): the args object must
@@ -414,14 +479,27 @@ func TestGeminiEventMalformedLateNoStop(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("mixed translate: %v", rerr.Msg)
 	}
+	// NOTE (early-release revision): the valid peer releases promptly
+	// at its BlockClose, so it appears once in an early frame; the
+	// terminal carries MALFORMED finish with no duplicated parts.
 	mframes := cgmFrames(t, mout)
 	mc0 := cgmCandidate(t, mframes[len(mframes)-1])
 	if mc0["finishReason"] != "MALFORMED_FUNCTION_CALL" {
 		t.Fatalf("mixed terminal must be MALFORMED: %v", mc0)
 	}
-	parts := mc0["content"].(map[string]any)["parts"].([]any)
-	if len(parts) != 1 || parts[0].(map[string]any)["functionCall"].(map[string]any)["name"] != "ok" {
-		t.Fatalf("valid peer must be kept exactly once: %v", parts)
+	if parts := mc0["content"].(map[string]any)["parts"].([]any); len(parts) != 0 {
+		t.Fatalf("mixed terminal must not duplicate the released peer: %v", parts)
+	}
+	var kept []string
+	for _, f := range mframes {
+		for _, p := range cgmCandidate(t, f)["content"].(map[string]any)["parts"].([]any) {
+			if fc, ok := p.(map[string]any)["functionCall"]; ok {
+				kept = append(kept, fc.(map[string]any)["name"].(string))
+			}
+		}
+	}
+	if len(kept) != 1 || kept[0] != "ok" {
+		t.Fatalf("valid peer must be kept exactly once across stream, got %v in %q", kept, mout)
 	}
 }
 
@@ -537,24 +615,30 @@ func TestGeminiEventNoEOFReadPastTerminal(t *testing.T) {
 // --- Downstream bound prewrite -------------------------------------------------
 
 func TestGeminiEventDownstreamBound(t *testing.T) {
+	// NOTE (early-release revision): tools release as individual frames,
+	// so eight small calls no longer batch into one oversize terminal.
+	// The per-frame bound is pinned with a single call whose early frame
+	// alone exceeds MaxFrameBytes.
 	lim := DefaultLimits()
 	lim.MaxFrameBytes = 512
-	var sb strings.Builder
-	for i := 0; i < 8; i++ {
-		sb.WriteString(cgmChunk(cgmID, cgmModel,
-			`{"tool_calls":[{"index":`+itoa(i)+`,"id":"call_`+itoa(i)+`","type":"function","function":{"name":"fn_`+itoa(i)+`","arguments":"{\"k\":\"v`+itoa(i)+`\"}"}}]}`, ""))
-	}
-	sb.WriteString(cgmChunk(cgmID, cgmModel, `{}`, `"tool_calls"`))
-	sb.WriteString(cgmUsageChunk(cgmID, cgmModel, cgmUsage(2, 5)))
-	sb.WriteString("data: [DONE]\n\n")
+	bigArgs := `{"k":"` + strings.Repeat("v", 600) + `"}`
+	escaped, _ := json.Marshal(bigArgs)
+	_ = escaped
+	// Build the chunk with the raw args string embedded as a JSON string.
+	frag := strings.ReplaceAll(bigArgs, `"`, `\"`)
+	input := cgmChunk(cgmID, cgmModel,
+		`{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"fn_0","arguments":"`+frag+`"}}]}`, "") +
+		cgmChunk(cgmID, cgmModel, `{}`, `"tool_calls"`) +
+		cgmUsageChunk(cgmID, cgmModel, cgmUsage(2, 5)) +
+		"data: [DONE]\n\n"
 	var buf bytes.Buffer
 	tr := &ChatToGeminiSSETranslator{PublicModel: "p", Limits: lim}
-	if rerr := tr.Translate(strings.NewReader(sb.String()), &buf, nil); rerr == nil || rerr.Status != 502 {
+	if rerr := tr.Translate(strings.NewReader(input), &buf, nil); rerr == nil || rerr.Status != 502 {
 		t.Fatalf("expected downstream bound 502, got %v", rerr)
 	}
 	var buf2 bytes.Buffer
 	atr := &ChatToGeminiJSONArrayTranslator{PublicModel: "p", Limits: lim}
-	if rerr := atr.Translate(strings.NewReader(sb.String()), &buf2, nil); rerr == nil || rerr.Status != 502 {
+	if rerr := atr.Translate(strings.NewReader(input), &buf2, nil); rerr == nil || rerr.Status != 502 {
 		t.Fatalf("expected array bound 502, got %v", rerr)
 	}
 	if strings.HasSuffix(strings.TrimSpace(buf2.String()), "]") {
@@ -681,13 +765,35 @@ func TestGeminiEventFirstTextBeforeTerminal(t *testing.T) {
 	if early < 0 || term < 0 || early > term {
 		t.Fatalf("first text must flush before the terminal: %q", out)
 	}
+	// NOTE (early-release revision): the tool releases at its BlockClose
+	// (all Chat closes arrive at [DONE]) as its own frame, so the stream
+	// is text + tool + terminal with the call exactly once and no
+	// terminal duplication.
+	frames := cgmFrames(t, out)
+	if len(frames) != 3 {
+		t.Fatalf("want text + tool + terminal frames, got %d: %q", len(frames), out)
+	}
+	var toolCount int
+	for _, f := range frames {
+		for _, p := range cgmCandidate(t, f)["content"].(map[string]any)["parts"].([]any) {
+			if _, ok := p.(map[string]any)["functionCall"]; ok {
+				toolCount++
+			}
+		}
+	}
+	if toolCount != 1 {
+		t.Fatalf("tool call must appear exactly once, got %d in %q", toolCount, out)
+	}
+	if parts := cgmCandidate(t, frames[2])["content"].(map[string]any)["parts"].([]any); len(parts) != 0 {
+		t.Fatalf("terminal must not duplicate the released call: %q", out)
+	}
 	aout, rerr := cgmRunArray(t, input)
 	if rerr != nil {
 		t.Fatalf("array translate: %v", rerr.Msg)
 	}
 	var arr []map[string]any
-	if err := json.Unmarshal([]byte(aout), &arr); err != nil || len(arr) != 2 {
-		t.Fatalf("want text + terminal elements: %v %q", err, aout)
+	if err := json.Unmarshal([]byte(aout), &arr); err != nil || len(arr) != 3 {
+		t.Fatalf("want text + tool + terminal elements: %v %q", err, aout)
 	}
 	tp := arr[0]["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
 	if tp[0].(map[string]any)["text"] != "early" {

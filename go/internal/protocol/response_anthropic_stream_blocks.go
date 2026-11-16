@@ -105,7 +105,7 @@ func (d *AnthropicStreamDecoder) openTextBlock(cb map[string]json.RawMessage, id
 		}
 	}
 	item := d.nextItemID()
-	open, rerr := NewBlockOpen(item, BlockText, "", "")
+	open, rerr := NewIndexedBlockOpen(item, BlockText, "", "", idx)
 	if rerr != nil {
 		return nil, rerr
 	}

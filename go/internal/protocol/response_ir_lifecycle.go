@@ -40,8 +40,9 @@ type lifeBlock struct {
 	name      string
 	closed    bool
 	malformed bool
-	// index/hasIndex retain the source-dialect logical tool position
-	// for the summary; only tool blocks carry one.
+	// index/hasIndex retain the source-dialect logical position
+	// for the summary; any block kind from an indexed source may
+	// carry one.
 	index     int
 	hasIndex  bool
 	textBytes int64
@@ -260,7 +261,13 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 		if e.SourceIndex != nil {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
+			if *e.SourceIndex < 0 {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if l.indices[*e.SourceIndex] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+			}
+			l.indices[*e.SourceIndex] = true
 		}
 	case BlockTool:
 		if !opaqueBounded(string(e.Call), l.lim) || strings.TrimSpace(e.Name) == "" || len(e.Name) > l.lim.MaxArgsChars {
@@ -502,10 +509,11 @@ type BlockSummary struct {
 	Kind BlockKind
 	Call CallID
 	Name string
-	// SourceIndex retains the source-dialect logical tool
-	// position (Chat tool_calls[].index) so targets order by typed
-	// provenance instead of reparsing the opaque ItemID. Only tool
-	// blocks from indexed sources carry one.
+	// SourceIndex retains the source-dialect logical position
+	// (Chat tool index, Anthropic content index, Responses
+	// output_index) so targets order by typed provenance instead of
+	// reparsing the opaque ItemID. Any block kind from an indexed
+	// source may carry one; Chat text never does.
 	SourceIndex *int
 	// Malformed marks a tool block whose argument bytes never formed a
 	// valid JSON object (typed source classification for the target

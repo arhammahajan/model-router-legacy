@@ -397,19 +397,25 @@ func (ResponseModelEvent) responseEvent() {}
 // decode, so by the time a block opens its identity is final); a text
 // or refusal block carries Item only.
 //
-// Tool blocks from indexed sources (Chat tool_calls[].index) additionally
-// carry the source-dialect logical position in SourceIndex so targets
-// can apply reviewed logical ordering WITHOUT reparsing the opaque
-// ItemID: ItemIDs stay opaque handles, never index encodings. Text and
-// refusal blocks never carry an index.
+// Tool blocks from indexed sources (Chat tool_calls[].index, Anthropic
+// content index, Responses output_index) additionally carry the
+// source-dialect logical position in SourceIndex so targets can apply
+// reviewed logical ordering WITHOUT reparsing the opaque ItemID:
+// ItemIDs stay opaque handles, never index encodings. Text and refusal
+// blocks from indexed sources (Anthropic content index, Responses
+// output_index for single-part text/refusal) carry the same logical
+// position; Chat text stays unindexed and Chat tools keep their
+// tool-index namespace.
 type BlockOpen struct {
 	Item ItemID
 	Kind BlockKind
 	Call CallID // tool blocks only
 	Name string // tool blocks only
-	// SourceIndex is the optional source-dialect logical tool position.
+	// SourceIndex is the optional source-dialect logical position.
 	// Nil means absent; a non-nil zero is an explicit index zero.
-	// Only tool blocks may carry a source index.
+	// Any block kind may carry one when its source numbers content
+	// (Anthropic content index, Responses output_index, Chat tool
+	// index for tools). Chat text never carries one.
 	SourceIndex *int
 }
 
@@ -440,21 +446,31 @@ func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockO
 	return BlockOpen{Item: item, Kind: kind, Call: call, Name: name}, nil
 }
 
+// NewIndexedBlockOpen validates a block opening with its source-dialect
+// logical position for any block kind. Identity rules match NewBlockOpen
+// (tools require call/name, text/refusal forbid them); index must be
+// nonnegative and is retained in the lifecycle summary so targets order
+// by typed provenance instead of reparsing the opaque ItemID. Sources
+// without logical indices keep using NewBlockOpen (index absent).
+func NewIndexedBlockOpen(item ItemID, kind BlockKind, call CallID, name string, index int) (BlockOpen, *RouterError) {
+	if index < 0 {
+		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	open, rerr := NewBlockOpen(item, kind, call, name)
+	if rerr != nil {
+		return BlockOpen{}, rerr
+	}
+	open.SourceIndex = intPtr(index)
+	return open, nil
+}
+
 // NewToolBlockOpen validates a tool block opening with its source-dialect
 // logical position. Identity rules match NewBlockOpen; index must be
 // nonnegative and is retained in the lifecycle summary so targets order
 // by typed provenance instead of reparsing the opaque ItemID. Sources
 // without logical indices keep using NewBlockOpen (index absent).
 func NewToolBlockOpen(item ItemID, call CallID, name string, index int) (BlockOpen, *RouterError) {
-	if index < 0 {
-		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	open, rerr := NewBlockOpen(item, BlockTool, call, name)
-	if rerr != nil {
-		return BlockOpen{}, rerr
-	}
-	open.SourceIndex = intPtr(index)
-	return open, nil
+	return NewIndexedBlockOpen(item, BlockTool, call, name, index)
 }
 
 // TextFragment appends text to an open text block. Empty fragments are

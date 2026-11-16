@@ -162,8 +162,11 @@ func TestAnthropicStreamOfficialFullTrace(t *testing.T) {
 		t.Fatalf("absent shares fabricated: %+v", iu)
 	}
 	bo, ok := evs[1].(BlockOpen)
-	if !ok || bo.Kind != BlockText || string(bo.Item) != "b0" || bo.SourceIndex != nil {
+	if !ok || bo.Kind != BlockText || string(bo.Item) != "b0" {
 		t.Fatalf("text open wrong: %#v", evs[1])
+	}
+	if bo.SourceIndex == nil || *bo.SourceIndex != 0 {
+		t.Fatalf("text SourceIndex wrong (want content index 0): %#v", evs[1])
 	}
 	tf, ok := evs[2].(TextFragment)
 	if !ok || string(tf.Item) != "b0" || tf.Text != "hey" {
@@ -224,8 +227,8 @@ func TestAnthropicStreamOfficialLifecycle(t *testing.T) {
 	if len(res.Blocks) != 2 || res.Blocks[0].Kind != BlockText || res.Blocks[1].Kind != BlockTool {
 		t.Fatalf("blocks wrong: %+v", res.Blocks)
 	}
-	if res.Blocks[0].SourceIndex != nil {
-		t.Fatalf("text must not carry an index: %+v", res.Blocks[0])
+	if res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 0 {
+		t.Fatalf("text index lost: %+v", res.Blocks[0])
 	}
 	if res.Blocks[1].SourceIndex == nil || *res.Blocks[1].SourceIndex != 1 {
 		t.Fatalf("tool index lost: %+v", res.Blocks[1])

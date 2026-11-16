@@ -167,10 +167,36 @@ func TestChatStreamIRSourceIndexValidation(t *testing.T) {
 	} else if rerr.Status != 502 {
 		t.Fatalf("negative index: status=%d, want 502", rerr.Status)
 	}
-	// Text blocks never carry a logical index.
+	// Text blocks from indexed sources carry their logical position;
+	// Chat text stays unindexed by its decoder, but the lifecycle
+	// accepts indexed text for Anthropic/Responses provenance.
 	life2 := start()
-	if rerr := life2.Observe(BlockOpen{Item: "t0", Kind: BlockText, SourceIndex: intPtr(0)}); rerr == nil {
-		t.Fatal("indexed text block accepted")
+	indexedText, rerr := NewIndexedBlockOpen("t0", BlockText, "", "", 0)
+	if rerr != nil {
+		t.Fatalf("indexed text construct: %v", rerr)
+	}
+	if rerr := life2.Observe(indexedText); rerr != nil {
+		t.Fatalf("indexed text block refused: %v", rerr)
+	}
+	// Cross-kind duplicate logical indices conflict.
+	lifeX := start()
+	toolX, rerr := NewToolBlockOpen("c0", "call-a", "f", 0)
+	if rerr != nil {
+		t.Fatalf("tool open: %v", rerr)
+	}
+	if rerr := lifeX.Observe(toolX); rerr != nil {
+		t.Fatalf("tool open observe: %v", rerr)
+	}
+	dupText, rerr := NewIndexedBlockOpen("t0", BlockText, "", "", 0)
+	if rerr != nil {
+		t.Fatalf("dup text construct: %v", rerr)
+	}
+	if rerr := lifeX.Observe(dupText); rerr == nil {
+		t.Fatal("cross-kind duplicate index accepted")
+	}
+	// Wrong Call/Name on text still refuses at construction.
+	if _, rerr := NewBlockOpen("t9", BlockText, "c", ""); rerr == nil {
+		t.Fatal("call-on-text accepted")
 	}
 	// Malformed classification needs an open tool block, exactly once.
 	life3 := start()

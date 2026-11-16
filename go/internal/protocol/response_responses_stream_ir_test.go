@@ -354,8 +354,8 @@ func TestResponsesStreamIRTextTrace(t *testing.T) {
 	if !ok || open.Item != "msg_1" || open.Kind != BlockText {
 		t.Fatalf("ev[1] = %#v, want text BlockOpen msg_1", evs[1])
 	}
-	if open.SourceIndex != nil {
-		t.Fatalf("text BlockOpen carries SourceIndex: %+v", open)
+	if open.SourceIndex == nil || *open.SourceIndex != 0 {
+		t.Fatalf("text BlockOpen must carry output_index 0: %+v", open)
 	}
 	if frag, ok := evs[2].(TextFragment); !ok || frag.Item != "msg_1" || frag.Text != "hello" {
 		t.Fatalf("ev[2] = %#v, want TextFragment hello", evs[2])
@@ -388,8 +388,8 @@ func TestResponsesStreamIRTextTrace(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("lifecycle Result: %v", rerr)
 	}
-	if len(res.Blocks) != 1 || res.Blocks[0].Kind != BlockText || res.Blocks[0].SourceIndex != nil {
-		t.Fatalf("blocks = %+v, want one index-free text block", res.Blocks)
+	if len(res.Blocks) != 1 || res.Blocks[0].Kind != BlockText || res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 0 {
+		t.Fatalf("blocks = %+v, want one text block with output_index 0", res.Blocks)
 	}
 }
 

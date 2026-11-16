@@ -82,14 +82,16 @@ func TestGeminiStreamCallOrderStable(t *testing.T) {
 }
 
 func TestGeminiStreamDownstreamBound(t *testing.T) {
+	// Tools release as individual frames, so the per-frame bound is
+	// pinned with a single call whose early frame alone exceeds
+	// MaxFrameBytes (not a batched terminal).
 	lim := DefaultLimits()
 	lim.MaxFrameBytes = 512
+	frag := strings.ReplaceAll(`{"k":"`+strings.Repeat("v", 600)+`"}`, `"`, `\"`)
 	var sb strings.Builder
-	for i := 0; i < 8; i++ {
-		sb.WriteString(g2cChunk(fmt.Sprintf(
-			`{"tool_calls":[{"index":%d,"id":"call_%d","function":{"name":"fn_%d","arguments":"{\"k\":\"v%d\"}"}}]}`,
-			i, i, i, i), "", ""))
-	}
+	sb.WriteString(g2cChunk(fmt.Sprintf(
+		`{"tool_calls":[{"index":0,"id":"call_0","function":{"name":"fn_0","arguments":"%s"}}]}`,
+		frag), "", ""))
 	sb.WriteString(g2cChunk(`{}`, `"tool_calls"`, ""))
 	sb.WriteString(g2cSSEData(`{"id":"chatcmpl-s","object":"chat.completion.chunk","created":1,"model":"up","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":5,"total_tokens":7}}`))
 	sb.WriteString("data: [DONE]\n\n")

@@ -38,7 +38,7 @@
 //     emitted only at a valid message_stop.
 //   - Blocks open in arrival order under unique nonnegative source indices;
 //     text and tool blocks share one ordinal ItemID series ("b0", "b1",
-//     ...) while tool blocks additionally carry their source-dialect
+//     ...) while each block additionally carries its source-dialect
 //     logical position in SourceIndex so targets order by typed provenance
 //     instead of parsing the opaque ItemID. Call IDs are opaque
 //     (validOpaqueID + MaxArgsChars, never the tool-name grammar) and
