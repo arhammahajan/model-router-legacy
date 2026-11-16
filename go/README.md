@@ -1,10 +1,11 @@
-# model-router-go (milestones 1–2 complete, milestone 3 native slice + Chat↔Anthropic + Chat↔Responses bridges)
+# model-router-go (milestones 1–2 complete, milestone 3 native slice + Chat↔Anthropic + Chat↔Responses + Anthropic↔Responses bridges)
 
 A separate Go executable alongside the pinned Python router. It implements
-**Chat↔Anthropic and Chat↔Responses bidirectional translation** plus **all four
+**Chat↔Anthropic, Chat↔Responses and Anthropic↔Responses bidirectional
+translation** plus **all four
 native same-protocol paths**: OpenAI Chat, OpenAI Responses, Anthropic Messages
 and Gemini `generateContent`/`streamGenerateContent`, plus Anthropic
-`count_tokens` passthrough. Cross-dialect translation beyond those four
+`count_tokens` passthrough. Cross-dialect translation beyond those six
 bridges, discovery, affinity, search and full operational parity are later
 milestones (see “Not implemented”). This is a development milestone, not a
 full-rewrite claim.
@@ -39,8 +40,8 @@ Never point this at a config holding real credentials for a quick test: use
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see dispatch below (native, →Anthropic, →Responses) |
-| `POST /v1/responses` (+ `/responses`) | Responses ingress; see dispatch below (native passthrough with stateful-field passthrough and no conversation store, or →Chat bridge); `/v1/responses/*` → 404 Responses shape |
-| `POST /v1/messages` (+ `/messages`) | Anthropic native passthrough; other `/v1/messages/*` → 404 Anthropic shape |
+| `POST /v1/responses` (+ `/responses`) | Responses ingress; see dispatch below (native passthrough with stateful-field passthrough and no conversation store, →Chat or →Anthropic bridge); `/v1/responses/*` → 404 Responses shape |
+| `POST /v1/messages` (+ `/messages`) | Anthropic ingress; see dispatch below (native passthrough, →Chat or →Responses bridge); other `/v1/messages/*` → 404 Anthropic shape |
 | `POST /v1/messages/count_tokens` (+ `/messages/count_tokens`) | Anthropic token-count passthrough (no generation slot; 64 KiB `{input_tokens}` validation; 400 `count_tokens_unsupported` unless declared/first-party) |
 | `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini native passthrough; model+method in URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; JSON-array and SSE streams preserve upstream content type |
 | `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent) |
@@ -59,15 +60,21 @@ Ingress dispatch on the resolved route:
   traversal/query encodings cannot escape the route. The public name maps to
   the upstream model path segment with traversal/query escaping.
 - Chat ingress + `anthropic` route → **translated** (typed IR, strict/lossy
-  policy; one of the two bridged pairs in this build).
+  policy; commitment-aware SSE).
 - Anthropic ingress + `openai-chat` route → **translated** (typed IR,
-  strict/lossy policy; the reverse bridged pair; commitment-aware SSE).
+  strict/lossy policy; commitment-aware SSE).
 - Chat ingress + `openai-responses` route → **translated** (typed IR,
   Responses-destination loss plan, strict/lossy policy; commitment-aware SSE
   into Chat chunks; `store:false` forced on the wire).
 - Responses ingress + `openai-chat` route → **translated** (typed IR,
   Chat-destination loss plan, strict/lossy policy; commitment-aware SSE into
   Responses events; stateful references refused pre-I/O).
+- Responses ingress + `anthropic` route → **translated** (typed IR,
+  Anthropic-destination loss plan, strict/lossy policy; commitment-aware SSE
+  into Responses events; stateful references refused pre-I/O).
+- Anthropic ingress + `openai-responses` route → **translated** (typed IR,
+  Responses-destination loss plan, strict/lossy policy; commitment-aware SSE
+  into Anthropic events).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
   ingress envelope **before any upstream I/O**.
 
@@ -174,6 +181,56 @@ per stream (`MaxStreamArgsChars` — not total stream bytes, which are bounded
 by `max_body_bytes` for non-streams and the absolute deadline for streams);
 1024 tool calls.
 
+## Translation scope (Anthropic ↔ Responses)
+
+Typed IR only (`internal/protocol`); same no-`map[string]any` rule. Covered:
+ordered text messages, ordinary function tools (definitions, choice, call
+identity in history and streamed output), `temperature`, `top_p`,
+`max_tokens`/`max_output_tokens`, `stream`.
+
+Destination-specific loss plans, enforced against the provider compatibility
+only (the client cannot select lossy):
+
+- Responses → Anthropic: source `temperature` above 1 is diagnosed and
+  dropped (never clamped), so strict policy refuses it; the Responses
+  implicit-strict normalization has no Anthropic equivalent (omitted/null is
+  diagnosed), explicit `false` is exact, and explicit `true` is conservatively
+  refused because Anthropic strict guarantees are not reviewed. Anthropic
+  requires `max_tokens`; an absent Responses cap is sent as `max_tokens: 4096`
+  (documented, not a loss record). Stateful references
+  (`previous_response_id`, `conversation`, `prompt`, `background`) are refused
+  with HTTP 400 `unsupported_responses_state` before upstream I/O.
+- Anthropic → Responses: `top_k` and `stop_sequences` have no reviewed
+  Responses mapping (well-formed values are diagnosed losses, never
+  forwarded); explicit tool `strict` true/false is carried exactly, while an
+  omitted tool strict is currently diagnosed as a loss under strict policy
+  (pending protocol correction: omitted Anthropic strict must map exact
+  `false`; the server enforces the plan as given).
+
+Response translation fails closed with HTTP 502 in both strict and lossy
+modes for unrepresentable upstream features (thinking blocks, server tools,
+citations/annotations, refusal content, logprobs, reasoning accounting,
+unknown stop reasons/members, conflicting call or response identities) —
+never a silent drop and never a success marker.
+
+Streaming commitment mirrors the Chat bridges with dialect-native failure
+events. Toward Responses (Anthropic upstream): deltas flush downstream
+immediately and the terminal reconstruction is bounded by the existing caps
+(one SSE frame 8 MiB, one tool-argument field 1 MiB, 8 MiB total accumulated
+arguments, 1024 tool calls); pre-commit invalid/truncated streams are
+ordinary HTTP 502 (typed deadline expiry 504), post-commit keeps HTTP 200
+with one `response.failed` carrying the validated tools/tool_choice echo, and
+no fabricated `completed` or duplicate error frame. Toward Anthropic
+(Responses upstream): prompt accounting arrives only at the terminal, so
+`message_start` carries zeros as an explicit placeholder and the terminal
+`message_delta` carries the authoritative totals — clients must apply the
+final totals, never sum the placeholder. Only a framed `event:` line counts
+as an event: model text containing `event: error` inside a data payload is
+payload, never framing. Downstream write/flush failure closes the upstream
+body immediately and releases the generation slot; the write deadline resets
+on every exit path. No goroutines, no whole-generation buffering, no
+dry-run encode.
+
 ## Transport and security posture
 
 - Client auth: `Authorization: Bearer`, `x-api-key`, `api-key`,
@@ -188,9 +245,8 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   applied, so provider statics cannot leave a second credential.
 - Native requests forward reviewed inbound headers (Gemini: none are
   destination opt-ins, so all reviewed inbound headers pass); bridged
-  Chat→Anthropic requests forward only `anthropic-version`/`anthropic-beta`;
-  bridged Anthropic→Chat requests forward only `openai-beta`. Bridged
-  Chat↔Responses requests forward the shared OpenAI ingress opt-ins only.
+  requests forward only destination-dialect opt-ins (`anthropic-version` /
+  `anthropic-beta` toward Anthropic; `openai-beta` toward Chat or Responses).
   In all paths Connection-nominated headers, session
   identities (no session policy in this build), idempotency keys, auth,
   cookies, quota/billing attribution and representation headers are dropped.
@@ -296,10 +352,10 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 
 ## Not implemented (later milestones)
 
-Native four paths plus the four-bridge Chat↔Anthropic / Chat↔Responses matrix
-are done; count_tokens passthrough and raw-listener admission are
-implemented. Remaining: 8 cross-dialect pairs (Responses↔Anthropic,
-Responses↔Gemini, Chat↔Gemini, Anthropic↔Gemini in both directions), then
+Native four paths plus the six-bridge Chat↔Anthropic / Chat↔Responses /
+Anthropic↔Responses matrix are done; count_tokens passthrough and
+raw-listener admission are implemented. Remaining: 6 cross-dialect pairs
+(Responses↔Gemini, Chat↔Gemini, Anthropic↔Gemini in both directions), then
 milestones 4–6 (operational parity, tool expansion, cutover). Also deferred: discovery, catalogs and persistence;
 session affinity; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; diagnostics
@@ -317,18 +373,24 @@ disables. Requests needing these get explicit
 go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
 go test -count=1 ./...                                    # unit + fake-upstream
 go test -race -count=1 ./...                              # concurrency checks
-python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count (73 cases)
-python3 ../go/conformance/test_run.py                     # runner unit checks (23 tests)
+python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # runner is source of count (92 cases)
+python3 ../go/conformance/test_run.py                     # runner unit checks (28 tests)
 ```
 
-Current verification: all 73 Go conformance cases, 23 runner unit tests,
-fresh Go race tests, build, vet and formatting checks pass. Reviewed coverage
+Current verification: 90 of 92 Go conformance cases, 28 runner unit tests,
+fresh Go race tests, build, vet and formatting checks pass. The 2 remaining
+cases (`anthropic_to_responses_tools`, `anthropic_to_responses_sse_tools`)
+are codec-owned, not server defects: both fail strict policy on the
+`tools[0].strict` loss because the protocol decoder diagnoses an omitted
+Anthropic tool strict as a loss, while pending protocol correction 830ea361
+requires it to map exact `false`. The server enforces the plan as given; the
+cases are preserved as-is for the codec worker, not weakened. Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
 arrays and reasoning-token accounting are supported; translated stateful
 requests retain `unsupported_responses_state`. Tool-result content is checked
-for exact preservation across both Chat translation destinations.
+for exact preservation across all six translation destinations.
 
 Recorded Python baseline divergences (Go is correct per the design, see
 “Intentional behavior changes” 6–7): `chat_to_responses_text` — Python

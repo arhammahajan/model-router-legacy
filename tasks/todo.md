@@ -42,9 +42,13 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
 - [x] Native Anthropic Messages ingress (passthrough, alias RawMessage rewrite, cross-dialect 400 pre-I/O)
 - [x] Native Gemini ingress (model+method URL routing/escaping, alt=sse allowlist + key auth-only, body model/stream rejection, 404/501 methods, JSON-array + SSE opaque streams)
 - [x] count_tokens passthrough (Anthropic-only: explicit `true` or exact first-party automatic supported, explicit `false` disables, undeclared non-first-party 400; no generation slot, 64KiB input_tokens validation, no estimate)
-- [x] Shared dispatch routes Chat↔Anthropic and Chat↔Responses (four bridges)
+- [x] Shared dispatch routes Chat↔Anthropic, Chat↔Responses and
+  Anthropic↔Responses (six bridges; this worktree adds the last two via
+  `dispatchNativeOrTranslated` + `serveResponsesToAnthropic` /
+  `serveAnthropicToResponses`, reusing the shared downstream committers,
+  echo and error helpers with no duplicated committer types)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
-- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count, 73 cases; see `go/conformance/run.py --list`)
+- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count, 92 cases — 90 pass, 2 codec-owned pending correction 830ea361; see `go/conformance/run.py --list`)
 - [x] Raw listener admission integrated (f3fc9a9): HTTP/1 socket scope,
   distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
   synchronous minimal 503 with 500ms bounded write documented as limitation
@@ -63,8 +67,9 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + conformance green (runner is source of count, 73 cases).
-- [ ] Milestone-3 remaining 8 cross pairs, then milestones 4-6 per plan.md roadmap
-  (native four paths + four-bridge Chat↔Anthropic / Chat↔Responses matrix done;
+- [ ] Milestone-3 remaining 6 Gemini cross pairs, then milestones 4-6 per plan.md roadmap
+  (native four paths + six-bridge Chat↔Anthropic / Chat↔Responses /
+  Anthropic↔Responses matrix done;
   count_tokens + raw admission implemented; reverse terminal fix d857118
   integrated as above).
 
@@ -73,6 +78,20 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
   Exact Chat tool-result content is preserved across both translation
   destinations; the regression covers empty and Unicode content.
 
-Four native paths and four cross-dialect directions are implemented.
-Eight cross-dialect directions, operational parity, expanded tools and cutover
+Four native paths and six cross-dialect directions are implemented.
+Six Gemini cross-dialect directions, operational parity, expanded tools and cutover
 remain unfinished; see plan.md. Python remains the production option.
+
+- [x] Anthropic↔Responses integration verified: 90 of 92 Go conformance cases,
+  28 runner unit tests, fresh race tests, build, vet and formatting pass.
+  17 of 19 new `anthropic_to_responses_*` / `responses_to_anthropic_*` cases
+  pass; the 2 failures (`anthropic_to_responses_tools`,
+  `anthropic_to_responses_sse_tools`) are codec-owned pending correction
+  830ea361 (omitted Anthropic tool strict must map exact `false`; current
+  codec incorrectly diagnoses a loss, server enforces the plan as given).
+  Focused server tests cover wire JSON/SSE text/tools/cache/large-integer and
+  exact tool-result content, strict refusal with 0 requests, lossy header,
+  malformed/state refusal, credential and header isolation, typed pre-commit
+  504, early-invalid 502, post-commit truncation/mid-stream failure framing
+  with model-text framing guards, valid-terminal prompt return, flush-failure
+  cancel with slot reclaim, and no duplicate failure frames.

@@ -76,8 +76,9 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
 ## Next ordered roadmap (not claimed done)
 
 Milestone 3 is NOT complete: 4/4 natives + Chat↔Anthropic (two reviewed
-bridges) + Chat↔Responses (two reviewed bridges, this worktree) are done; the
-remaining **8 cross-dialect translation pairs**
+bridges) + Chat↔Responses (two reviewed bridges) + Anthropic↔Responses (two
+reviewed bridges, this worktree) are done; the remaining **6 cross-dialect
+translation pairs**
 need one decoder/encoder/loss-plan each plus stream event codecs. Each item
 below ships with wire/runtime tests and new `go/conformance/cases/*.json`
 cases; the acceptance block above must stay green (runner is source of count).
@@ -92,7 +93,16 @@ No live calls.
     reusing the committed ID + next sequence, no fabricated `completed`).
     Wire/runtime cases `responses_to_chat_*` pass; 2 Python divergences
     recorded (fabricated `completed`, raw 500+traceback+secret).
-11. **Responses→Anthropic**.
+11. **Responses→Anthropic** — done in this worktree (server
+    `responses_to_anthropic` disposition in
+    `go/internal/server/responses_to_anthropic.go`: decode via
+    `DecodeResponsesForAnthropic`, policy via provider compatibility only,
+    encode once via `EncodeAnthropicRequest`; JSON via
+    `TranslateAnthropicJSONToResponses`; commitment-aware SSE via
+    `AnthropicToResponsesSSETranslator` with the shared Responses lazy
+    committer, validated tools/tool_choice echo and typed pre-commit 502/504,
+    post-commit single `response.failed` reusing the committed ID + next
+    sequence, no fabricated `completed`).
 12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
 13. **Chat→Responses** — done in this worktree (server `chat_to_responses`
     disposition in `go/internal/server/chat_to_responses.go`: decode via
@@ -122,7 +132,15 @@ No live calls.
     terminal fix d857118 integrated: valid finish + terminal usage + `[DONE]`
     ends the reverse stream without waiting for EOF, trailing bytes in the
     same response body ignored, upstream body closed).
-16. **Anthropic→Responses**.
+16. **Anthropic→Responses** — done in this worktree (server
+    `anthropic_to_responses` disposition in
+    `go/internal/server/anthropic_to_responses.go`: decode via
+    `DecodeAnthropicForResponses`, policy via provider compatibility only,
+    encode once via `EncodeResponsesRequest` with forced `store:false`;
+    JSON via `TranslateResponsesJSONToAnthropic`; commitment-aware SSE via
+    `ResponsesToAnthropicSSETranslator` with the shared Anthropic lazy
+    committer, typed pre-commit 502/504, post-commit single error event with
+    no fabricated `message_stop`).
 17. **Anthropic→Gemini**.
 18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
 19. **Gemini→Responses**.
