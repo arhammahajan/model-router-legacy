@@ -368,6 +368,7 @@ type AnthropicToResponsesSSETranslator struct {
 	nextIdx     int
 	blocks      map[int]*a2rStreamBlock
 	seenIdx     map[int]bool
+	seenToolIDs map[string]bool
 	outOrder    []int
 	byOut       map[int]*a2rStreamBlock
 	toolCount   int
@@ -404,6 +405,7 @@ func (t *AnthropicToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, 
 	t.createdAt = responsesNowUnix()
 	t.blocks = map[int]*a2rStreamBlock{}
 	t.seenIdx = map[int]bool{}
+	t.seenToolIDs = map[string]bool{}
 	t.byOut = map[int]*a2rStreamBlock{}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var eventName string
@@ -573,12 +575,11 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleEvent(ev sseEvent, w io.Wri
 	case "message_delta":
 		return t.a2rHandleMessageDelta(ev)
 	case "message_stop":
-		return t.a2rHandleMessageStop(w, flush)
+		return t.a2rHandleMessageStop(ev, w, flush)
 	case "ping":
-		return nil
+		return t.a2rHandlePing(ev)
 	case "error":
-		t.a2rFailAfterCommit(w, flush)
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream reported an error"}
+		return t.a2rHandleUpstreamError(ev, w, flush)
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream stream event %q has no Responses representation", ev.name)}
@@ -591,6 +592,62 @@ func (t *AnthropicToResponsesSSETranslator) a2rRequireStarted() *RouterError {
 			Msg: "Upstream stream sent content before message_start"}
 	}
 	return nil
+}
+
+// a2rCheckEnvelopeType enforces the streaming contract that every event
+// body is a JSON object whose nonempty "type" equals the SSE event name
+// (https://platform.claude.com/en/docs/en/build-with-claude/streaming).
+// A missing, mismatched, or empty type is a contradiction and fails closed
+// with a value-free 502; model, text, and error bytes are never echoed.
+func a2rCheckEnvelopeType(body map[string]json.RawMessage, want string) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	rawT, ok := body["type"]
+	if !ok || isNull(rawT) {
+		return bad
+	}
+	var typ string
+	if err := json.Unmarshal(rawT, &typ); err != nil || typ == "" || typ != want {
+		return bad
+	}
+	return nil
+}
+
+func (t *AnthropicToResponsesSSETranslator) a2rHandlePing(ev sseEvent) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if strings.TrimSpace(ev.data) == "" {
+		return nil
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true}, "ping"); rerr != nil {
+		return rerr
+	}
+	return a2rCheckEnvelopeType(body, "ping")
+}
+
+func (t *AnthropicToResponsesSSETranslator) a2rHandleUpstreamError(ev sseEvent, w io.Writer, flush func()) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if strings.TrimSpace(ev.data) == "" {
+		t.a2rFailAfterCommit(w, flush)
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream reported an error"}
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		t.a2rFailAfterCommit(w, flush)
+		return bad
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "error": true}, "error"); rerr != nil {
+		t.a2rFailAfterCommit(w, flush)
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "error"); rerr != nil {
+		t.a2rFailAfterCommit(w, flush)
+		return rerr
+	}
+	t.a2rFailAfterCommit(w, flush)
+	return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream reported an error"}
 }
 
 func (t *AnthropicToResponsesSSETranslator) a2rHandleStart(ev sseEvent, w io.Writer, flush func()) *RouterError {
@@ -607,6 +664,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleStart(ev sseEvent, w io.Wri
 		return bad
 	}
 	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "message": true}, "message_start"); rerr != nil {
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "message_start"); rerr != nil {
 		return rerr
 	}
 	rawMsg, ok := body["message"]
@@ -694,6 +754,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStart(ev sseEvent, w i
 		return bad
 	}
 	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true, "content_block": true}, "content_block_start"); rerr != nil {
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "content_block_start"); rerr != nil {
 		return rerr
 	}
 	rawIdx, ok := body["index"]
@@ -799,11 +862,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStart(ev sseEvent, w i
 		if err := validateToolName(toolName); err != nil {
 			return bad
 		}
-		for _, b := range t.blocks {
-			if b.kind == "tool_use" && b.toolID == toolID {
-				return &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream returned conflicting tool call identities"}
-			}
+		if t.seenToolIDs[toolID] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream returned conflicting tool call identities"}
 		}
 		outIdx, rerr := t.a2rAllocIndex()
 		if rerr != nil {
@@ -836,6 +897,7 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStart(ev sseEvent, w i
 		if t.toolCount > t.Limits.MaxToolCalls {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 		}
+		t.seenToolIDs[toolID] = true
 		t.seenIdx[idx] = true
 		t.blocks[idx] = blk
 		if rerr := t.a2rEnsureStarted(w, flush); rerr != nil {
@@ -883,6 +945,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockDelta(ev sseEvent, w i
 		return bad
 	}
 	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true, "delta": true}, "content_block_delta"); rerr != nil {
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "content_block_delta"); rerr != nil {
 		return rerr
 	}
 	rawIdx, ok := body["index"]
@@ -988,6 +1053,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleBlockStop(ev sseEvent) *Rou
 	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "index": true}, "content_block_stop"); rerr != nil {
 		return rerr
 	}
+	if rerr := a2rCheckEnvelopeType(body, "content_block_stop"); rerr != nil {
+		return rerr
+	}
 	rawIdx, ok := body["index"]
 	if !ok {
 		return bad
@@ -1029,6 +1097,9 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleMessageDelta(ev sseEvent) *
 		return bad
 	}
 	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true, "delta": true, "usage": true}, "message_delta"); rerr != nil {
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "message_delta"); rerr != nil {
 		return rerr
 	}
 	rawDelta, ok := body["delta"]
@@ -1083,8 +1154,28 @@ func (t *AnthropicToResponsesSSETranslator) a2rHandleMessageDelta(ev sseEvent) *
 	return nil
 }
 
-func (t *AnthropicToResponsesSSETranslator) a2rHandleMessageStop(w io.Writer, flush func()) *RouterError {
+func (t *AnthropicToResponsesSSETranslator) a2rHandleMessageStop(ev sseEvent, w io.Writer, flush func()) *RouterError {
 	if rerr := t.a2rRequireStarted(); rerr != nil {
+		return rerr
+	}
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	failTerminal := func() *RouterError {
+		t.a2rFailAfterCommit(w, flush)
+		return bad
+	}
+	if strings.TrimSpace(ev.data) == "" {
+		return failTerminal()
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.data), &body); err != nil || body == nil {
+		return failTerminal()
+	}
+	if _, rerr := strictObject(mustRaw(body), map[string]bool{"type": true}, "message_stop"); rerr != nil {
+		t.a2rFailAfterCommit(w, flush)
+		return rerr
+	}
+	if rerr := a2rCheckEnvelopeType(body, "message_stop"); rerr != nil {
+		t.a2rFailAfterCommit(w, flush)
 		return rerr
 	}
 	// Terminal success requires the full accounting: a start with usage, a
