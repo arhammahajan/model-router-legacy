@@ -1,0 +1,70 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/transport"
+)
+
+// handleMessages serves POST /v1/messages (and the /messages alias) by
+// natively forwarding to an anthropic upstream. A future Anthropic->Chat
+// reverse codec is not routed here: cross-dialect routes are refused before
+// upstream I/O via dispatchNativeOrTranslated.
+func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	status := 0
+	defer func() {
+		log.Printf("route=anthropic status=%d duration_ms=%d", status, time.Since(start).Milliseconds())
+	}()
+	p, code := s.startPreamble(w, r, config.DialectAnthropic, true)
+	if p == nil {
+		status = code
+		return
+	}
+	defer p.cancel()
+	r = r.WithContext(p.ctx)
+
+	mode, rerr := dispatchNativeOrTranslated(config.DialectAnthropic, p.provider.Dialect)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectAnthropic, *rerr)
+		return
+	}
+	if mode != "native" {
+		status = 400
+		s.writeIngressError(w, config.DialectAnthropic, protocol.RouterError{Status: 400,
+			Code: "unsupported_route",
+			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", p.provider.Dialect)})
+		return
+	}
+	upstreamBody, rerr := rewriteModelAlias(p.body, p.model.Upstream)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectAnthropic, *rerr)
+		return
+	}
+	var probe map[string]json.RawMessage
+	_ = json.Unmarshal(p.body, &probe)
+	var wantStream bool
+	_ = json.Unmarshal(probe["stream"], &wantStream)
+	url, rerr := transport.UpstreamURL(p.provider.BaseURL, p.provider.Dialect)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectAnthropic, *rerr)
+		return
+	}
+	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectAnthropic)
+}
+
+// handleMessagesSubresource answers paths under /v1/messages/* (other than
+// the exact count_tokens routes, which win by longest mux match) with an
+// explicit Anthropic-shape 404.
+func (s *Server) handleMessagesSubresource(w http.ResponseWriter, r *http.Request) {
+	s.writeAnthropicError(w, 404, "not_found_error", "Not implemented in this build")
+}

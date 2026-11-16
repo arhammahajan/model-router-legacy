@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -80,8 +81,15 @@ var translationOptIns = map[string]map[string]bool{
 
 // ingressDialect maps the server ingress label to its dialect.
 func ingressDialect(ingress string) string {
-	if ingress == "chat" {
+	switch ingress {
+	case "chat":
 		return config.DialectOpenAIChat
+	case "responses":
+		return config.DialectOpenAIResponses
+	case "messages", "count_tokens":
+		return config.DialectAnthropic
+	case "gemini":
+		return config.DialectGemini
 	}
 	return ingress
 }
@@ -124,10 +132,111 @@ func UpstreamURL(baseURL, dialect string) (string, *protocol.RouterError) {
 			return base, nil
 		}
 		return base + "/chat/completions", nil
+	case config.DialectOpenAIResponses:
+		if strings.HasSuffix(base, "/responses") {
+			return base, nil
+		}
+		return base + "/responses", nil
+	case config.DialectGemini:
+		if strings.HasSuffix(base, "/v1beta") || strings.HasSuffix(base, "/v1") {
+			return base, nil
+		}
+		return base + "/v1beta", nil
 	default:
 		return "", &protocol.RouterError{Status: 500, Code: "internal",
 			Msg: fmt.Sprintf("unsupported upstream dialect %q in this build", dialect)}
 	}
+}
+
+// CountTokensURL derives the Anthropic token-count endpoint from the same
+// suffix-tolerant base rules as generation: <messages>/count_tokens.
+func CountTokensURL(baseURL string) (string, *protocol.RouterError) {
+	messages, rerr := UpstreamURL(baseURL, config.DialectAnthropic)
+	if rerr != nil {
+		return "", rerr
+	}
+	return messages + "/count_tokens", nil
+}
+
+// CountTokensEnabled mirrors the Python baseline: only an Anthropic-protocol
+// provider known or declared to implement the endpoint. An explicit
+// count_tokens setting wins; absent, only the exact first-party host
+// https://api.anthropic.com qualifies (userinfo, ports and look-alikes fail).
+func CountTokensEnabled(p *config.Provider) bool {
+	if p.Dialect != config.DialectAnthropic {
+		return false
+	}
+	if p.CountTokens != nil {
+		return *p.CountTokens
+	}
+	u, err := url.Parse(strings.TrimSpace(p.BaseURL))
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	return strings.ToLower(u.Host) == "api.anthropic.com"
+}
+
+// GeminiURL builds the upstream generateContent URL for a resolved model.
+// The model is client-influenced on dynamic provider/model routes and lives
+// in the URL path, so it is validated against traversal/query injection and
+// percent-encoded preserving only "/" and ":" (mirroring the Python router's
+// quote(name, safe="/:")). Only alt="sse" is forwarded as a query; every
+// other client query (including any ?key= credential) is never forwarded.
+func GeminiURL(baseURL, upstreamModel, method, alt string) (string, *protocol.RouterError) {
+	if method != "generateContent" && method != "streamGenerateContent" {
+		return "", &protocol.RouterError{Status: 404, Code: "unknown_route",
+			Msg: fmt.Sprintf("Unknown Gemini method %q", method)}
+	}
+	name := upstreamModel
+	if !strings.HasPrefix(name, "models/") && !strings.HasPrefix(name, "tunedModels/") {
+		name = "models/" + name
+	}
+	if strings.ContainsAny(name, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f?#%\\&") {
+		return "", &protocol.RouterError{Status: 400, Code: "invalid_model",
+			Msg: "The upstream model name cannot be used in a Gemini request path"}
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", &protocol.RouterError{Status: 400, Code: "invalid_model",
+				Msg: "The upstream model name cannot be used in a Gemini request path"}
+		}
+	}
+	if len(strings.Split(name, "/")) < 2 {
+		return "", &protocol.RouterError{Status: 400, Code: "invalid_model",
+			Msg: "The upstream model name cannot be used in a Gemini request path"}
+	}
+	base, rerr := UpstreamURL(baseURL, config.DialectGemini)
+	if rerr != nil {
+		return "", rerr
+	}
+	u := base + "/" + escapeGeminiName(name) + ":" + method
+	if alt == "sse" {
+		u += "?alt=sse"
+	}
+	return u, nil
+}
+
+// escapeGeminiName percent-encodes a validated model resource name,
+// preserving "/" and ":" like the Python router's quote(name, safe="/:").
+func escapeGeminiName(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '/' || c == ':' ||
+			(c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
 }
 
 // AuthHeaders returns the upstream credential headers. The key always comes
@@ -142,6 +251,9 @@ func AuthHeaders(p *config.Provider) map[string]string {
 	}
 	if p.Dialect == config.DialectAnthropic {
 		return map[string]string{"x-api-key": key}
+	}
+	if p.Dialect == config.DialectGemini {
+		return map[string]string{"x-goog-api-key": key}
 	}
 	return map[string]string{"Authorization": "Bearer " + key}
 }

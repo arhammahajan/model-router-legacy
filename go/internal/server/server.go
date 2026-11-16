@@ -48,6 +48,7 @@ func New(cfg *config.Config) *Server {
 	s.mux.HandleFunc("/healthz", s.handleLive)
 	s.mux.HandleFunc("/readyz", s.handleReady)
 	s.mux.HandleFunc("/", s.handleNotFound)
+	s.registerNativeRoutes()
 	if len(cfg.Models) > 0 {
 		s.ready.Store(true)
 	}
@@ -117,7 +118,12 @@ func clientKey(h http.Header) string {
 		}
 		return ""
 	}
+	// Shared scheme mirrors the Python baseline: Bearer plus x-api-key,
+	// api-key and x-goog-api-key header credentials.
 	if v := h.Get("X-Api-Key"); v != "" {
+		return strings.TrimSpace(v)
+	}
+	if v := h.Get("X-Goog-Api-Key"); v != "" {
 		return strings.TrimSpace(v)
 	}
 	return strings.TrimSpace(h.Get("Api-Key"))
@@ -289,8 +295,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	if s.nativeNotFound(w, r) {
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/messages") || r.URL.Path == "/messages" {
-		s.writeAnthropicError(w, 404, "not_found", "Not implemented in this build (milestone 2: Chat ingress only)")
+		s.writeAnthropicError(w, 404, "not_found", "Not implemented in this build")
 		return
 	}
 	s.writeChatError(w, protocol.RouterError{Status: 404, Code: "not_found",

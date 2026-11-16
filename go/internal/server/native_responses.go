@@ -1,0 +1,72 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/transport"
+)
+
+// handleResponses serves POST /v1/responses (and the /responses alias) by
+// natively forwarding to an openai-responses upstream. Stateful generation
+// fields (previous_response_id, conversation, background, store, ...) pass
+// through untouched: the router keeps no conversation store. Cross-dialect
+// routes without a codec are refused before upstream I/O.
+func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	status := 0
+	defer func() {
+		log.Printf("route=responses status=%d duration_ms=%d", status, time.Since(start).Milliseconds())
+	}()
+	p, code := s.startPreamble(w, r, config.DialectOpenAIResponses, true)
+	if p == nil {
+		status = code
+		return
+	}
+	defer p.cancel()
+	r = r.WithContext(p.ctx)
+
+	mode, rerr := dispatchNativeOrTranslated(config.DialectOpenAIResponses, p.provider.Dialect)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+		return
+	}
+	if mode != "native" {
+		status = 400
+		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,
+			Code: "unsupported_route",
+			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", p.provider.Dialect)})
+		return
+	}
+	upstreamBody, rerr := rewriteModelAlias(p.body, p.model.Upstream)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+		return
+	}
+	var probe map[string]json.RawMessage
+	_ = json.Unmarshal(p.body, &probe)
+	var wantStream bool
+	_ = json.Unmarshal(probe["stream"], &wantStream)
+	url, rerr := transport.UpstreamURL(p.provider.BaseURL, p.provider.Dialect)
+	if rerr != nil {
+		status = rerr.Status
+		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+		return
+	}
+	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectOpenAIResponses)
+}
+
+// handleResponsesSubresource answers any verb under /v1/responses/* with an
+// explicit Responses-shape 404. There is no conversation store and no
+// subresource verbs in this build.
+func (s *Server) handleResponsesSubresource(w http.ResponseWriter, r *http.Request) {
+	s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 404,
+		Code: "not_found", Msg: "Not implemented in this build: no Responses subresources"})
+}
