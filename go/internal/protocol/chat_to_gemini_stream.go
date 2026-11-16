@@ -626,11 +626,11 @@ func (s *c2gemStream) handleDone() (map[string]any, *RouterError) {
 		if raw == "" {
 			raw = "{}"
 		}
+		if len(raw) > s.lim.MaxArgsChars {
+			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+		}
 		compacted, rerr := c2gemCompactArgs("chunk.choices[0].delta.tool_calls", raw, s.lim)
 		if rerr != nil {
-			if strings.Contains(rerr.Msg, "exceeds the size bound") {
-				return nil, rerr
-			}
 			s.malformed = true
 			continue
 		}

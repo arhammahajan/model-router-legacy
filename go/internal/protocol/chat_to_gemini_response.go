@@ -316,21 +316,21 @@ func c2gemResponseParts(raw json.RawMessage, lim Limits) ([]any, bool, *RouterEr
 					continue
 				}
 				if strings.TrimSpace(s) != "" {
+					if len(s) > lim.MaxArgsChars {
+						return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+					}
 					compacted, rerr := c2gemCompactArgs(
 						fmt.Sprintf("response.choices[0].message.tool_calls[%d].function.arguments", ti), s, lim)
 					if rerr != nil {
-						if strings.Contains(rerr.Msg, "exceeds the size bound") {
-							return nil, false, rerr
-						}
 						malformed = true
 						continue
 					}
-					totalArgs += len(compacted)
-					if totalArgs > lim.MaxStreamArgsChars {
-						return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-					}
 					args = compacted
 				}
+			}
+			totalArgs += len(args)
+			if len(args) > lim.MaxArgsChars || totalArgs > lim.MaxStreamArgsChars {
+				return nil, false, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
 			call := map[string]any{"name": name, "args": json.RawMessage(args)}
 			if id != "" {
