@@ -5,6 +5,12 @@ decisions below take precedence over the proposed APIs later in this document.
 Scope: first runnable M4 slice. Python remains production; Go behavior below
 is proposed unless marked implemented.
 
+Implemented: the reviewed first slice is integrated through `925c895`, with
+all 173 prior external cases and the six-package race suite passing.
+Independent M4.1 external contracts remain pending. The inventory and original
+API proposals below describe baseline `5a5c975`; the reviewed
+decision and actual `internal/router/Snapshot` implementation supersede them.
+
 ## Reviewed first-slice decision
 
 Implement the static registry boundary, `enabled=false` enforcement,
