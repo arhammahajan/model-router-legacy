@@ -197,7 +197,7 @@ func (e *ChatEventEncoder) encodeStart(v ResponseStart) *EncodeError {
 	if v.Source == "" || string(v.ID) == "" {
 		return chatEncodeSemantic("Upstream returned an invalid response")
 	}
-	if v.Source != DialectGemini && v.Model == "" {
+	if v.Source != DialectGemini && v.Source != DialectAnthropic && v.Model == "" {
 		return chatEncodeSemantic("Upstream returned an invalid response")
 	}
 	e.source = v.Source
