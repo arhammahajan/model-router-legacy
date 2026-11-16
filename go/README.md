@@ -1,12 +1,13 @@
-# model-router-go (milestones 1–2, partial)
+# model-router-go (milestones 1–2 complete, milestone 3 native slice)
 
 A separate Go executable alongside the pinned Python router. It implements
-**one route shape**: OpenAI Chat ingress (`POST /v1/chat/completions`) to an
-**Anthropic** upstream, plus a native Chat→Chat passthrough scaffold. This is a
-development milestone, not a rewrite claim and not a full milestones-1–2
-cutover: other dialect pairs, discovery, affinity, token counting and full
-operational parity are later milestones, and several contracts below remain
-partial (see “Limits remaining” and “Not implemented”).
+**Chat→Anthropic translation** plus **all four native same-protocol paths**:
+OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini
+`generateContent`/`streamGenerateContent`, plus Anthropic `count_tokens`
+passthrough. Cross-dialect translation beyond Chat→Anthropic, discovery,
+affinity, search and full operational parity are later milestones (see
+“Not implemented”). This is a development milestone, not a full-rewrite
+claim.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else
@@ -37,19 +38,28 @@ Never point this at a config holding real credentials for a quick test: use
 
 | Endpoint | Behavior |
 | --- | --- |
-| `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see below |
+| `POST /v1/chat/completions` (+ `/chat/completions`) | Chat ingress; see dispatch below |
+| `POST /v1/responses` (+ `/responses`) | Responses native passthrough (stateful fields pass through; no conversation store); `/v1/responses/*` → 404 Responses shape |
+| `POST /v1/messages` (+ `/messages`) | Anthropic native passthrough; other `/v1/messages/*` → 404 Anthropic shape |
+| `POST /v1/messages/count_tokens` (+ `/messages/count_tokens`) | Anthropic token-count passthrough (no generation slot; 64 KiB `{input_tokens}` validation; 400 `count_tokens_unsupported` unless declared/first-party) |
+| `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini native passthrough; model+method in URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; JSON-array and SSE streams preserve upstream content type |
 | `GET /v1/models` | Public list of configured models (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent) |
 | `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
 | `GET /readyz` | 200 when ≥1 model is configured, else 503 |
-| anything else | 404 (`/v1/messages*` uses the Anthropic error shape) |
+| anything else | 404 in the closest ingress shape (Gemini-like paths use the `google.rpc.Status` shape) |
 
-Chat ingress dispatches on the resolved route:
+Ingress dispatch on the resolved route:
 
-- route dialect `openai-chat` → **native passthrough** (byte-identical unless
-  the public model alias differs from the upstream ID, in which case only the
-  `model` field is rewritten).
-- route dialect `anthropic` → **translated** (typed IR, strict/lossy policy).
-- any other upstream dialect → HTTP 400 `unsupported_route`.
+- same dialect → **native passthrough** (byte-identical unless the public
+  model alias differs from the upstream ID, in which case only the top-level
+  `model` field is rewritten via bounded `RawMessage`; large integers never
+  pass through float64). Gemini also maps the public name to the upstream
+  model path segment with traversal/query escaping.
+- Chat ingress + `anthropic` route → **translated** (typed IR, strict/lossy
+  policy; the one bridged pair in this build).
+- any other cross-dialect pair → HTTP 400 `unsupported_route` in the
+  ingress envelope **before any upstream I/O** (the Anthropic→Chat reverse
+  codec is not routed until the parent integrates it).
 
 ## Supported configuration subset
 
@@ -66,8 +76,8 @@ attempts, backoff and full stream consumption; the clock starts at handler
 entry).
 
 `[providers.*]`: `dialect` (`openai-chat`, `openai-responses`, `anthropic`,
-`gemini` — only `openai-chat` (native) and `anthropic` (translated) execute
-in this build), `base_url`,
+`gemini` — all four execute natively; only Chat→Anthropic translates),
+`base_url`,
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
 selects lossy), `auth_header`, `count_tokens` (anthropic only).
@@ -115,16 +125,20 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 
 ## Transport and security posture
 
-- Client auth: `Authorization: Bearer`, `x-api-key`, `api-key` (constant-time
-  compare) or `auth_mode = "none"`. Client credentials are never forwarded.
+- Client auth: `Authorization: Bearer`, `x-api-key`, `api-key`,
+  `x-goog-api-key` (constant-time compare) or `auth_mode = "none"`, plus
+  Gemini-only `?key=` query auth. Client credentials are never forwarded
+  (query keys are auth-only and stripped; only `?alt=sse` is ever forwarded).
 - Upstream credential is always the provider config (stripped); empty keys
   send the `model-router-no-auth` placeholder. Anthropic default
-  `x-api-key`, OpenAI default Bearer; `auth_header` overrides. All other
+  `x-api-key`, Gemini default `x-goog-api-key`, OpenAI default Bearer;
+  `auth_header` overrides. All other
   credential header names are scrubbed before the selected credential is
   applied, so provider statics cannot leave a second credential.
-- Native requests forward reviewed inbound headers; bridged (Chat→Anthropic)
-  requests forward only destination-dialect opt-ins (`anthropic-version`,
-  `anthropic-beta`). In both paths Connection-nominated headers, session
+- Native requests forward reviewed inbound headers (Gemini: none are
+  destination opt-ins, so all reviewed inbound headers pass); bridged
+  (Chat→Anthropic) requests forward only destination-dialect opt-ins
+  (`anthropic-version`, `anthropic-beta`). In both paths Connection-nominated headers, session
   identities (no session policy in this build), idempotency keys, auth,
   cookies, quota/billing attribution and representation headers are dropped.
   Provider statics override inbound opt-ins; auth wins last; framing
@@ -167,13 +181,17 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
    upstream model ID.
 3. Native same-protocol bodies are forwarded **byte-identical** when no alias
    rewrite is needed; Python re-serializes JSON.
-4. Native upstream errors keep their **status** (Python: LiteLLM-mapped 500s
-   in some paths, e.g. redirects surface as 500 `APIConnectionError` here vs
-   Go's 502 refusal).
+4. Native upstream errors keep their **status and bytes** (Python: sanitized
+   envelopes in some paths, e.g. Gemini/count errors are redacted there vs
+   Go's opaque native preservation; count_tokens errors stay sanitized in
+   both, with only retry hints forwarded).
+5. Gemini `?key=` authenticates but is never forwarded; any other client
+   query besides `alt=sse|json` is a 400 before upstream I/O (Python ignores
+   unknown Gemini query parameters).
 5. Transport errors after dispatch are never retried; only refused
    connections/DNS failures (pre-send) and configured statuses replay.
 
-## Limits remaining (not full milestones 1–2)
+## Limits remaining (not full milestones 1–4)
 
 - Raw listener-level connection admission is unimplemented; `max_connections`
   bounds handlers after headers. Bearer `bearer_session_compat=true` is
@@ -187,20 +205,23 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 
 ## Not implemented (later milestones)
 
-Other ingress/upstream dialect pairs and all cross-protocol directions except
-Chat→Anthropic; Gemini/Responses/Anthropic ingress; discovery, catalogs and
-`localStorage`-style persistence; session affinity; token counting; reasoning
-and media/tool variants beyond ordinary function tools; search replacement
-and the harness-native tool matrix; diagnostics endpoint; full CLI parity.
-Requests needing these get explicit 400/404/501-class errors, never silent
-approximation.
+All cross-protocol directions except Chat→Anthropic (11 remaining pairs;
+the Anthropic→Chat reverse codec is developed out-of-band and is not routed
+until the parent integrates it); discovery, catalogs and persistence; session
+affinity; reasoning and media/tool variants beyond ordinary function tools;
+search replacement and the harness-native tool matrix; diagnostics endpoint;
+full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
+startup rejection; `count_tokens` on arbitrary compatible providers stays
+400 (no local estimate). Requests needing these get explicit
+400/404/501-class errors, never silent approximation.
 
 ## Verification
 
 ```bash
-go build ./... && go vet ./... && go test ./...          # unit + fake-upstream
-go test -race ./...                                       # concurrency checks
-python3 conformance/run.py --backend go --go-bin ./model-router-go
+go build ./... && go vet ./... && gofmt -l internal cmd  # must be empty
+go test -count=1 ./...                                    # unit + fake-upstream
+go test -race -count=1 ./...                              # concurrency checks
+python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30 (18 baseline green)
 ```
 
 Python remains the production baseline; the Go conformance set documents

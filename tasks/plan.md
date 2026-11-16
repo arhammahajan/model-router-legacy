@@ -1,49 +1,122 @@
-# Go Rewrite — Tasks Plan (Milestones 1 & 2)
+# Go Rewrite — Tasks Plan (Milestones 1–3 native slice)
 
 Source: `docs/rewrite-system-design.md`, `docs/rewrite-vision.md`.
-Scope: milestones 1 (contract extraction) and 2 (first Go route: Chat ingress → Anthropic upstream).
+Scope: milestones 1 (contract extraction) and 2 (first Go route: Chat ingress → Anthropic upstream),
+plus the milestone-3 **native slice**: all four same-protocol paths (Chat, Responses, Anthropic
+Messages, Gemini generateContent/streamGenerateContent) and Anthropic `count_tokens` passthrough.
 Go baseline: **Go 1.24.6** (local toolchain at `~/sdk/go`; no network/toolchain install in repo).
 Source location decision: **`go/`** directory in this repo, module `github.com/model-router/model-router-go`
-(stdlib only: `net/http`, `encoding/json`; TOML parsed by a small built-in subset parser — no external deps).
-No `map[string]any` IR: typed IR in `internal/protocol`.
+(TOML via `github.com/pelletier/go-toml/v2`; everything else stdlib `net/http`, `encoding/json`).
+No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites use bounded
+`json.RawMessage` only where the public name differs from the upstream ID.
 
-## Ordered slices
+## Ordered slices (completed history kept)
 
 1. **Scaffold** — `go/` module, `cmd/model-router` (serve, `--validate-config`, `--check-readiness`, `--help`),
-   `GET /livez`, `GET /readyz`, stub route table. Acceptance: `go build ./...`, `go vet ./...` clean.
+   `GET /livez`, `GET /readyz`, stub route table. Acceptance: `go build ./...`, `go vet ./...` clean. [done]
 2. **Config subset** — TOML subset parser covering `config.example.toml` shape used by M1/M2:
    `[server]` (auth, limits, timeouts), `[retry]`, `[providers.*]` (dialect, base_url, credentials,
    headers, timeout, compatibility/lossy, count_tokens rejected on non-anthropic, session fields accepted
    but only enforced for the M2 path), `[[models]]` (name/provider/model/aliases). Unknown/unsupported
    keys → explicit startup error with migration hint, never silent ignore. Acceptance: example config
-   validates; unsupported `litellm_kwargs` rejected with message.
+   validates; unsupported `litellm_kwargs` rejected with message. [done]
 3. **Typed IR + Chat→Anthropic request translation** — typed messages/content blocks, ordinary function
    tools (definitions, choice, call identity, history, results), generation controls in scope
    (temperature/top_p/max_tokens/stream/stream_options/stop...). Strict rejects unknown/unmappable fields
    with `translation_loss` 400; lossy drops/approximates with `x-model-router-loss` header contract
-   (`field/reason/action`, no values). Acceptance: Go unit tests for text + tools + strict/lossy.
+   (`field/reason/action`, no values). Acceptance: Go unit tests for text + tools + strict/lossy. [done]
 4. **Anthropic response translation (JSON + SSE)** — typed stream state machine; upstream JSON →
    Chat JSON; upstream SSE → Chat SSE; bounded buffers; truncated stream without success marker → failure;
-   usage passthrough. Acceptance: unit tests incl. truncated stream, oversized frame rejection.
+   usage passthrough. Acceptance: unit tests incl. truncated stream, oversized frame rejection. [done]
 5. **Native scaffold** — Chat ingress → `openai-chat` upstream raw-body passthrough preserving unknown
    fields (byte-preserving except model-alias rewrite path); native response passthrough. Acceptance:
-   unknown-field round-trip test.
+   unknown-field round-trip test. [done; extended to all four dialects in slice 9]
 6. **Transport + server hardening** — client auth (Bearer/x-api-key/api-key, `none`/`required`),
    upstream credential isolation (config key only, never client key; placeholder `model-router-no-auth`
    when empty), absolute upstream deadline covering attempts+backoff+stream, bounded bodies/frames,
    no redirects (`follow_redirects=false` equivalent), single-attempt default + configured status retries
    only before send/commit, `Retry-After` within deadline, capacity (`max_connections`/`max_generations`,
    no queue → 503), cleanup on every exit path, downstream commit error handling, ingress error envelopes.
-   Acceptance: fake-upstream tests for auth isolation, deadline, 503 overload, redirect refusal.
+   Acceptance: fake-upstream tests for auth isolation, deadline, 503 overload, redirect refusal. [done]
 7. **Conformance runner** — portable external runner (Python, stdlib only) that launches Python or Go
    backend + fake upstream, asserts upstream wire requests and client-visible output. Initial cases run
    against Python baseline (native Chat passthrough + translated Chat→Anthropic text/tools strict/lossy,
-   JSON/SSE). Acceptance: runner passes vs Python; same cases pass vs Go.
+   JSON/SSE). Acceptance: runner passes vs Python; same cases pass vs Go. [done: 18 baseline cases]
 8. **Docs** — `go/README.md`: commands, supported config subset, behavior changes vs Python, unsupported
    features (other dialect pairs, discovery/catalog/affinity/token-counting/full operational parity/search).
-   No full-rewrite claims.
+   No full-rewrite claims. [done; updated for the native slice]
+9. **Milestone-3 native slice (this task)** — Responses/Anthropic/Gemini native ingress plus
+   `count_tokens` passthrough, sharing transport safety and JSON numeric fidelity:
+   - ingress routes preserve documented endpoint shapes/aliases; Chat/Responses/Anthropic model
+     aliases rewritten via bounded RawMessage only when needed; Gemini model+method URL routing with
+     escaped public/upstream IDs, version paths, allowlisted `?alt=sse` only (auth-only `?key=`
+     stripped; all other query rejected before upstream I/O); unknown/unsupported Gemini methods
+     404/501; Responses subresources explicit 404, no conversation store;
+   - Gemini JSON-array and SSE streams forwarded opaquely with filtered headers (never forcing
+     `text/event-stream`); stateful Responses fields pass through natively;
+   - cross-dialect routes without a codec return ingress-native 400 before upstream I/O
+     (Chat→Anthropic stays supported; Anthropic→Chat reverse codec developed out-of-band, NOT
+     routed until the parent integrates it);
+   - modest endpoint/native dispatch seam (`dispatchNativeOrTranslated`), no unnecessary
+     exported surface, no codec implementation here;
+   - ingress-specific errors incl. Gemini `google.rpc.Status` names; shared client auth
+     (headers + Gemini-only `?key=`), Gemini upstream default `x-goog-api-key`, destination
+     allowlist preserved, no auth leaks/redirects; absolute deadline/body/generation cleanup on
+     all native handlers (count_tokens holds no generation slot);
+   - `count_tokens`: Anthropic-only, declared-true or exact `https://api.anthropic.com` auto-detect
+     (userinfo/ports/look-alikes rejected), suffix-tolerant endpoint, bounded 64 KiB
+     `{input_tokens: non-negative int}` validation, no estimate, no generation endpoint.
+   Acceptance:
+   ```bash
+   go build ./... && go vet ./... && gofmt -l internal cmd  # empty
+   go test -count=1 ./... && go test -race -count=1 ./...
+   python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30, baseline 18 green
+   ```
+   [done in this worktree; raw-listener admission stays handler-level, like M2]
 
-## Remaining milestones (later, not this task)
+## Next ordered roadmap (not claimed done)
 
-3. Protocol coverage (all native + 12 cross-dialect directions). 4. Operational parity. 5. Tool expansion.
-6. Cutover. Other dialects, discovery/affinity/token counting/search are explicitly out of scope here.
+Milestone 3 is NOT complete: 4/4 natives + Chat→Anthropic are done; the remaining **11 cross-dialect
+translation pairs** need one decoder/encoder/loss-plan each plus stream event codecs. Each item below
+ships with wire/runtime tests and new `go/conformance/cases/*.json` cases; the acceptance block above
+must stay green (30 baseline + new cases). No live calls.
+
+10. **Responses→Chat** (decode Responses incl. `input` items, plan, encode Chat; translated
+    state `previous_response_id`/`conversation`/`prompt`/`background` refused 400 like the baseline).
+11. **Responses→Anthropic**.
+12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
+13. **Chat→Responses** (encode `input`; state/store/background diagnostics under strict/lossy).
+14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
+15. **Anthropic→Chat reverse codec** — developed out-of-band; route ONLY after parent integration
+    (this worktree keeps the explicit 400 seam; do not mark complete on codec files alone).
+16. **Anthropic→Responses**.
+17. **Anthropic→Gemini**.
+18. **Gemini→Chat** (decode contents/systemInstruction/tools/safety as losses or refusals).
+19. **Gemini→Responses**.
+20. **Gemini→Anthropic**.
+    Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named
+    conformance cases `chat_to_responses_*`, `responses_to_*`, `anthropic_to_*`, `gemini_to_*`
+    (JSON + SSE + truncation + loss strict/lossy + error sanitization).
+
+Milestone 4 — operational parity (explicit routes > llama_cpp discovery > catalog; stale-route
+policy; affinity via reviewed headers only, never prompt sniffing; full `count_tokens` policy incl.
+`false` disable; limits/auth/retry/deadline; config migration incl. `litellm_kwargs` subset and
+rejections; `/diagnostics`; `--validate-config`/`--check-readiness` parity; bounded drain/shutdown).
+Acceptance: discovery/catalog/affinity conformance + `go test -race` + readiness/drain checks.
+
+Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
+one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
+IDs, mixed ownership, loop exhaustion, size limits, cancellation, cumulative/citation usage).
+Acceptance: matrix cases + search continuation/streaming/failure checks, all offline.
+
+Milestone 6 — cutover (harness smoke checks for pi/Muse/Cline/Antigravity flows; installable
+binaries for declared platforms; documented rollback to Python; Python stays production until a
+selected deployment's complete harness workflows pass). Acceptance: smoke checklist + release
+artifacts + rollback doc. No full-rewrite claims before then.
+
+## Notes for parallel agents
+
+- Raw listener-level connection admission (agent 1) stays unimplemented here; `max_connections`
+  remains a handler-level bound — mark integration pending, not complete.
+- Reverse Anthropic→Chat codec (agent 3 wave) is NOT routed in this worktree even if its files
+  exist side-by-side; routing happens only after parent review/integration.

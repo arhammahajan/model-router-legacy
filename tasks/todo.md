@@ -34,4 +34,19 @@
   (handler-level `max_connections` only). Not a full rewrite claim:
   milestones 3–6 still later work.
 
-Milestones 3–6: not started (later work).
+Milestones 3–6: native slice in progress here (see below); remainder later work.
+
+Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
+
+- [x] Native Responses ingress (passthrough incl. stateful fields, subresource 404s, alias RawMessage rewrite)
+- [x] Native Anthropic Messages ingress (passthrough, alias RawMessage rewrite, cross-dialect 400 pre-I/O)
+- [x] Native Gemini ingress (model+method URL routing/escaping, alt=sse allowlist + key auth-only, body model/stream rejection, 404/501 methods, JSON-array + SSE opaque streams)
+- [x] count_tokens passthrough (Anthropic-only declared/first-party gating, no generation slot, 64KiB input_tokens validation, no estimate)
+- [x] Shared seam dispatchNativeOrTranslated (Chat->Anthropic only bridge; reverse codec NOT routed pending parent)
+- [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
+- [x] Wire/runtime tests (server + transport incl. race) + 12 new conformance cases (30/30 vs Go; baseline 18 green)
+- [ ] Raw listener admission integration (agent 1 concurrent; pending, not complete here)
+- [ ] Reverse Anthropic->Chat codec routing (agent 3 wave; NOT routed until parent integrates)
+- [ ] Milestone-3 remaining 11 cross-dialect pairs, then milestones 4-6 per plan.md roadmap (not claimed)
+
+Milestones 3–6: native slice done; 11 cross pairs + operational parity + tools + cutover remain (see plan.md).
