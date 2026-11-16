@@ -34,8 +34,12 @@ Architecture correction (priority before further feature expansion):
   executable cross-product probes integrated; root fixed the Chat unknown-finish
   diagnostic leak and deleted unused complete-only Gemini types. Reviewed
   Responses-to-Anthropic filter and empty-output mappings are accepted.
-- [ ] Runtime streaming through the shared event IR: source Chat event decoder
-  and immediate JSON-array framing are delegated; no stream cutover claimed.
+- [x] Shared JSON-array framing delivers each complete object immediately,
+  with a separate bare close frame gating terminal success. Bounds, truncation,
+  separator checks, and no-overread regressions pass; six-package race suite green.
+- [ ] Runtime streaming through the shared event IR: source Chat decoder
+  corrections and independent cross-target contracts are delegated; no stream
+  cutover claimed.
   Initial Chat source artifact is held outside main: review reproduced a raw
   finish-value error leak and uncounted empty tool arguments. Correction also
   carries malformed-tool and logical-index facts explicitly for target policy.

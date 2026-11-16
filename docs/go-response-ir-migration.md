@@ -439,3 +439,18 @@ leak with a regression that failed before the fix and passes through all three
 target wrappers afterwards. It also deletes two unused Gemini complete-only
 types. These are complete-response changes only; staged stream corrections
 remain a separate gate before runtime streaming migration.
+
+## Shared JSON-array framing accepted
+
+`f858e1b` integrates immediate object delivery from `876c0ec`. An object frame
+returns before its separator arrives. The next framing call validates the
+separator or emits an explicit bare `Frame{Closed:true}` for `]`; only that
+closure can permit successful source completion. EOF before closure and trailing
+commas fail. SSE framing is unchanged.
+
+Root follow-up `10bf426` updates the old pipeline probe to this contract and
+shares its test helpers with the new delivery regressions. Tests prove gated
+and stalled delivery, exact frame bounds, valid closure without EOF reads, and
+truncated arrays without success (one abort after commitment). Build/vet/format
+and the full six-package race suite pass. The framing remains unwired to runtime
+streams; Chat source corrections and cross-target stream contracts are pending.
