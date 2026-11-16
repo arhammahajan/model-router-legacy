@@ -477,6 +477,17 @@ func TestResponsesIRUsageFacts(t *testing.T) {
 	respIRMustFail(t, respIRRaw("completed",
 		`[{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}]`,
 		`{"input_tokens":5,"input_tokens_details":{"text_tokens":1},"output_tokens":2,"total_tokens":7}`, ""))
+	// Unknown nulls inside usage sub-objects are newer defaults (matches
+	// the pre-cutover r2c/r2a contract); unknown non-nulls fail closed.
+	respIRDecode(t, respIRRaw("completed",
+		`[{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}]`,
+		`{"input_tokens":5,"input_tokens_details":{"cached_tokens":null,"future_detail":null},"output_tokens":2,"output_tokens_details":null,"total_tokens":7,"future_usage":null}`, ""))
+	rerr = respIRMustFail(t, respIRRaw("completed",
+		`[{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}]`,
+		`{"input_tokens":5,"input_tokens_details":{"future_detail":1},"output_tokens":2,"total_tokens":7}`, ""))
+	if !strings.Contains(rerr.Msg, "response.usage.input_tokens_details.future_detail") {
+		t.Fatalf("usage detail refusal must name path, got %q", rerr.Msg)
+	}
 }
 
 // --- Shared validation fails identically --------------------------------------
