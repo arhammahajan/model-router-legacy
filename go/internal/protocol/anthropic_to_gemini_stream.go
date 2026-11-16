@@ -51,21 +51,18 @@
 package protocol
 
 import (
-	"bufio"
-	"bytes"
-	"encoding/json"
 	"io"
-	"strings"
 )
 
 // AnthropicToGeminiSSETranslator converts an Anthropic SSE stream into
-// Gemini SSE `data:` frames with no [DONE] terminator, enforcing the typed
-// stream state machine and all buffer bounds documented above.
+// Gemini SSE `data:` frames with no [DONE] terminator via the shared
+// pipeline (SSE framing, Anthropic source stream decoder, shared
+// lifecycle, Gemini target event encoder). It retains no parsing state:
+// every Translate call builds fresh pipeline objects, so one translator
+// value is reusable across generations.
 type AnthropicToGeminiSSETranslator struct {
 	PublicModel string
 	Limits      Limits
-
-	core a2gemStream
 }
 
 // Translate reads Anthropic SSE from r and writes Gemini SSE frames to w,
@@ -75,223 +72,8 @@ type AnthropicToGeminiSSETranslator struct {
 // arguments, duplicate preterminal markers, or unrepresentable event is an
 // error with no success marker.
 func (t *AnthropicToGeminiSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
-	t.core.reset(t.PublicModel, t.Limits)
-	emit := func(payload map[string]any) *RouterError {
-		return t.writeFrame(w, flush, payload)
-	}
-	return t.core.run(r, emit, func() *RouterError { return nil })
-}
-
-func (t *AnthropicToGeminiSSETranslator) writeFrame(w io.Writer, flush func(), payload map[string]any) *RouterError {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}
-	}
-	framed := len("data: ") + len(data) + len("\n\n")
-	if framed > t.core.lim.MaxFrameBytes {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
-	}
-	var buf bytes.Buffer
-	buf.WriteString("data: ")
-	buf.Write(data)
-	buf.WriteString("\n\n")
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
-	}
-	if flush != nil {
-		flush()
-	}
-	return nil
-}
-
-// --- shared upstream state machine (also used by the JSON-array path) ---
-
-// a2gemBlock accumulates one Anthropic content block. Text blocks stream
-// out immediately and keep no payload; tool blocks buffer fragments until
-// content_block_stop validates them as one complete functionCall.
-type a2gemBlock struct {
-	kind     string // "text" | "tool"
-	toolID   string
-	toolName string
-	args     strings.Builder
-	argsLen  int
-}
-
-// a2gemCompleted is one closed, validated tool call awaiting ordered
-// release downstream.
-type a2gemCompleted struct {
-	id   string
-	name string
-	args json.RawMessage
-}
-
-// a2gemEvent is one parsed SSE event: the event name and its data payload.
-type a2gemEvent struct {
-	name string
-	data string
-}
-
-// a2gemStream is the shared Anthropic-upstream parse state. Text is never
-// retained: handlers emit it immediately. Tool fragments buffer here until
-// their block stop validates and releases them in logical index order.
-type a2gemStream struct {
-	publicModel string
-	lim         Limits
-	responseID  string
-	hasID       bool
-	sawStart    bool
-	sawDelta    bool
-	stopReason  string
-	inputBase   int
-	creation    int
-	read        int
-	output      int
-	hasInput    bool
-	hasOutput   bool
-	seenIdx     map[int]bool
-	open        map[int]*a2gemBlock
-	pending     map[int]a2gemCompleted
-	seenToolIDs map[string]bool
-	toolCount   int
-	totalArgs   int
-	frameBytes  int
-	done        bool
-	maxEmitted  int
-	hasEmitted  bool
-}
-
-func (s *a2gemStream) reset(publicModel string, lim Limits) {
-	*s = a2gemStream{
-		publicModel: publicModel,
-		lim:         lim,
-		seenIdx:     map[int]bool{},
-		open:        map[int]*a2gemBlock{},
-		pending:     map[int]a2gemCompleted{},
-		seenToolIDs: map[string]bool{},
-	}
-}
-
-func (s *a2gemStream) markEmitted(idx int) {
-	if !s.hasEmitted || idx > s.maxEmitted {
-		s.maxEmitted = idx
-		s.hasEmitted = true
-	}
-}
-
-func (s *a2gemStream) lowerBlocksText(idx int) bool {
-	for oidx := range s.open {
-		if oidx < idx {
-			return true
-		}
-	}
-	for pidx := range s.pending {
-		if pidx < idx {
-			return true
-		}
-	}
-	return false
-}
-
-// frame renders one non-terminal Gemini GenerateContentResponse object.
-func (s *a2gemStream) frame(parts []any) map[string]any {
-	if parts == nil {
-		parts = []any{}
-	}
-	candidate := map[string]any{
-		"content": map[string]any{"role": "model", "parts": parts},
-		"index":   0,
-	}
-	out := map[string]any{
-		"candidates":   []any{candidate},
-		"modelVersion": s.publicModel,
-	}
-	if s.hasID {
-		out["responseId"] = s.responseID
-	}
-	return out
-}
-
-// terminal renders the final object: finishReason plus the authoritative
-// usage, with no content parts (text streamed earlier; tools released at
-// their block stops; nothing is duplicated here).
-func (s *a2gemStream) terminal(finish string, usage map[string]any) map[string]any {
-	out := s.frame([]any{})
-	out["candidates"].([]any)[0].(map[string]any)["finishReason"] = finish
-	out["usageMetadata"] = usage
-	return out
-}
-
-// run reads Anthropic SSE from r, dispatching complete events to the core
-// state machine. emit renders one downstream object; finalize closes the
-// downstream framing after the terminal object (a no-op for SSE, `]` for
-// the JSON array). It returns nil promptly after the terminal
-// message_stop; truncation is an error with no success marker, and a
-// downstream write failure stops upstream reads immediately.
-func (s *a2gemStream) run(r io.Reader, emit func(map[string]any) *RouterError, finalize func() *RouterError) *RouterError {
-	br := bufio.NewReaderSize(r, 64*1024)
-	var eventName string
-	var dataLines []string
-	dispatch := func() (bool, *RouterError) {
-		ev := a2gemEvent{name: eventName, data: strings.Join(dataLines, "\n")}
-		eventName = ""
-		dataLines = nil
-		s.frameBytes = 0
-		return s.handleEvent(ev, emit)
-	}
-	for {
-		line, err := readLineBounded(br, s.lim.MaxFrameBytes)
-		if err != nil {
-			if err == io.EOF {
-				if len(dataLines) > 0 || eventName != "" {
-					done, rerr := dispatch()
-					if rerr != nil {
-						return rerr
-					}
-					if done {
-						return finalize()
-					}
-				}
-				if s.done {
-					return nil
-				}
-				return &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream stream ended without completion"}
-			}
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: err.Error()}
-		}
-		s.frameBytes += len(line) + 1
-		if s.frameBytes > s.lim.MaxFrameBytes {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream SSE frame exceeds the size bound"}
-		}
-		if line == "" {
-			if eventName == "" && len(dataLines) == 0 {
-				// A blank, comment-only or leading frame carries no event:
-				// drop it and restart frame accounting so keepalives never
-				// accumulate toward the frame bound.
-				s.frameBytes = 0
-				continue
-			}
-			done, rerr := dispatch()
-			if rerr != nil {
-				return rerr
-			}
-			if done {
-				return finalize()
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue // SSE comment / keepalive
-		}
-		name, value, _ := strings.Cut(line, ":")
-		value = strings.TrimPrefix(value, " ")
-		switch name {
-		case "event":
-			eventName = value
-		case "data":
-			dataLines = append(dataLines, value)
-		default:
-			// Unknown SSE field names are framing, not semantics; ignore.
-		}
-	}
+	frames := NewSSEFrameReader(r, t.Limits)
+	dec := NewAnthropicStreamDecoder(t.Limits)
+	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, true)
+	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }

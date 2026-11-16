@@ -15,23 +15,18 @@
 package protocol
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
 )
 
 // AnthropicToGeminiJSONArrayTranslator converts an Anthropic SSE stream
-// into a Gemini streamGenerateContent JSON array, written incrementally.
-// It enforces the same typed stream state machine and buffer bounds as the
-// SSE translator: terminal output only after message_stop with the stop
-// reason and authoritative usage; text deltas flush immediately; complete
-// functionCalls release once in logical index order.
+// into a Gemini streamGenerateContent JSON array via the shared pipeline
+// (SSE framing, Anthropic source stream decoder, shared lifecycle, Gemini
+// target event encoder with array framing). It retains no parsing state:
+// every Translate call builds fresh pipeline objects, so one translator
+// value is reusable across generations.
 type AnthropicToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
-
-	core     a2gemStream
-	wroteAny bool
 }
 
 // Translate reads Anthropic SSE from r and writes the incremental JSON
@@ -41,54 +36,8 @@ type AnthropicToGeminiJSONArrayTranslator struct {
 // unfinished tool identity, invalid tool arguments, duplicate preterminal
 // markers, or unrepresentable event is an error with no success marker.
 func (t *AnthropicToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
-	t.core.reset(t.PublicModel, t.Limits)
-	t.wroteAny = false
-	emit := func(payload map[string]any) *RouterError {
-		return t.writeObject(w, flush, payload)
-	}
-	finalize := func() *RouterError {
-		var buf bytes.Buffer
-		buf.WriteByte(']')
-		if _, err := w.Write(buf.Bytes()); err != nil {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
-		}
-		if flush != nil {
-			flush()
-		}
-		return nil
-	}
-	return t.core.run(r, emit, finalize)
-}
-
-// writeObject appends one array element with incremental framing: `[` on
-// the first object, `,\r\n` before later ones. The encoded element plus its
-// framing prefix must fit MaxFrameBytes; oversize elements fail before any
-// write, so a failed array never closes with `]`.
-func (t *AnthropicToGeminiJSONArrayTranslator) writeObject(w io.Writer, flush func(), payload map[string]any) *RouterError {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream event"}
-	}
-	prefix := 1
-	if t.wroteAny {
-		prefix = len(",\r\n")
-	}
-	if prefix+len(data) > t.core.lim.MaxFrameBytes {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream frame exceeds the size bound"}
-	}
-	var buf bytes.Buffer
-	if !t.wroteAny {
-		buf.WriteByte('[')
-		t.wroteAny = true
-	} else {
-		buf.WriteString(",\r\n")
-	}
-	buf.Write(data)
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Downstream write failed"}
-	}
-	if flush != nil {
-		flush()
-	}
-	return nil
+	frames := NewSSEFrameReader(r, t.Limits)
+	dec := NewAnthropicStreamDecoder(t.Limits)
+	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, false)
+	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }
