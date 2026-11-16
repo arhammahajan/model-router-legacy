@@ -660,6 +660,15 @@ func parseRetryAfter(v string) time.Duration {
 			return time.Duration(1<<63 - 1)
 		}
 		return time.Duration(secs) * time.Second
+	} else {
+		// A syntactically valid decimal beyond uint64 range reports
+		// ErrRange (not ErrSyntax): it must also saturate so the wait
+		// is unaffordable, never an ignored hint. Malformed values
+		// stay ignored (0) via the date parse below.
+		var numErr *strconv.NumError
+		if errors.As(err, &numErr) && numErr.Err == strconv.ErrRange {
+			return time.Duration(1<<63 - 1)
+		}
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := time.Until(t); d > 0 {

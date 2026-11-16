@@ -177,9 +177,11 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 
 - Raw listener-level connection admission is unimplemented; `max_connections`
   bounds handlers after headers. Bearer `bearer_session_compat=true` is
-  rejected at startup until affinity lands (milestone 4); tool-history
-  numeric fidelity on translated paths is owned by the protocol worker.
-- Standard SSE `usage` framing fix is pending with the protocol worker; the
+  rejected at startup until affinity lands (milestone 4).
+- Usage accounting is implemented: ordinary tool JSON numbers stay exact (no
+  float64 round-trip); standard Anthropic `usage` input/output/cache scalars
+  are validated with cumulative accounting (terminal `message_delta` output
+  count authoritative); non-null unmapped usage members are refused. The
   server boundary already cancels upstream work and terminates without a
   success marker on downstream flush failure.
 

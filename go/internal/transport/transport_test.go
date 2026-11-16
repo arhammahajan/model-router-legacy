@@ -369,6 +369,53 @@ func TestGzipRawBytesBounded(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterBeyondUint64Saturates(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Duration
+	}{
+		{"9999999999999999999999999999999999999999", time.Duration(1<<63 - 1)},
+		{"18446744073709551615", time.Duration(1<<63 - 1)}, // math.MaxUint64
+		{"10000000000", time.Duration(1<<63 - 1)},          // fits uint64, overflows int64 nanos
+		{"120", 120 * time.Second},
+		{"0", 0},
+		{"", 0},
+		{"   ", 0},
+		{"abc", 0},
+		{"12a", 0},
+		{"12.5", 0},
+		{"-5", 0},
+	}
+	for _, tc := range cases {
+		if got := parseRetryAfter(tc.in); got != tc.want {
+			t.Fatalf("parseRetryAfter(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestHugeUint64OverflowRetryAfterIs504NoReplay(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "9999999999999999999999999999999999999999")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`busy`))
+	}))
+	defer up.Close()
+	p := testProvider(config.DialectOpenAIChat, up.URL)
+	c := NewClient()
+	retry := testRetry()
+	retry.MaxAttempts = 2
+	retry.Statuses = []int{429}
+	retry.Deadline = 5
+	res, rerr := c.Do(context.Background(), p, retry, up.URL, map[string]string{}, []byte(`{}`), false, 1<<20)
+	if rerr == nil || rerr.Status != 504 {
+		t.Fatalf("huge Retry-After must be unaffordable 504, got res=%v err=%v", res, rerr)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("huge Retry-After must not replay, got %d calls", calls.Load())
+	}
+}
 func TestParseRetryAfterOverflowSaturates(t *testing.T) {
 	// 10**10 seconds overflows int64 nanoseconds (wraps negative with a
 	// naive multiply); it must saturate positive so the wait is

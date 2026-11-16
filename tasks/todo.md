@@ -27,6 +27,9 @@
   per-route dialect overrides and `enabled = false` rejected/documented;
   runner subprocesses hermetic per-case HOME/XDG_CONFIG_HOME (concurrent-safe,
   shared nothing); README counts de-hardcoded (runner is source of truth).
+- [x] Standard Anthropic usage regression reviewed/verified (6086653):
+  start/complete/delta input/output/cache scalars, cumulative output
+  authority, unmapped-member refusal, `chat_sse_standard_usage` case.
   Raw listener-level connection admission remains unimplemented
   (handler-level `max_connections` only). Not a full rewrite claim:
   milestones 3–6 still later work.
