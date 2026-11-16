@@ -31,7 +31,7 @@ type g2rOrderedBlock struct {
 }
 
 // g2rCheckRole rejects any content role other than missing or "model".
-func g2rCheckRole(content map[string]json.RawMessage, what string) *RouterError {
+func g2rCheckRole(content map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	rawRole, ok := content["role"]
 	if !ok || isNull(rawRole) {
@@ -39,7 +39,6 @@ func g2rCheckRole(content map[string]json.RawMessage, what string) *RouterError 
 	}
 	var role string
 	if err := json.Unmarshal(rawRole, &role); err != nil || role != "model" {
-		_ = what
 		return bad
 	}
 	return nil

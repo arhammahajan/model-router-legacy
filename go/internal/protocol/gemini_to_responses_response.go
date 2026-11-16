@@ -232,7 +232,7 @@ func g2rDecodeContent(raw json.RawMessage, lim Limits) ([]g2rOrderedBlock, *Rout
 	if rerr != nil {
 		return nil, rerr
 	}
-	if rerr := g2rCheckRole(content, "response.candidates[0].content"); rerr != nil {
+	if rerr := g2rCheckRole(content); rerr != nil {
 		return nil, rerr
 	}
 	rawParts, ok := content["parts"]

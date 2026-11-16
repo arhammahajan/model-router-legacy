@@ -70,10 +70,9 @@ import (
 // [message, function_call, message] instead of collapsing to
 // text-before-call.
 type g2rStreamMsg struct {
-	id      string
-	outIdx  int
-	text    strings.Builder
-	textLen int
+	id     string
+	outIdx int
+	text   strings.Builder
 }
 
 // g2rOrderEntry preserves upstream part order across text and calls.
@@ -91,22 +90,22 @@ type g2rStreamState struct {
 	publicModel string
 	limits      Limits
 
-	respID    string
-	createdAt int64
-	seq       int
-	started   bool
+	respID      string
+	createdAt   int64
+	seq         int
+	started     bool
 	writeFailed bool
-	sawFinish bool
-	status    string
-	inGateway string
-	done      bool
-	failed    bool
+	sawFinish   bool
+	status      string
+	inGateway   string
+	done        bool
+	failed      bool
 
 	nextIdx int
 
-	order   []g2rOrderEntry
-	curMsg  *g2rStreamMsg
-	slots   map[string]*g2rStreamCall
+	order     []g2rOrderEntry
+	curMsg    *g2rStreamMsg
+	slots     map[string]*g2rStreamCall
 	totalArgs int
 	textTotal int
 
@@ -120,9 +119,9 @@ type g2rStreamState struct {
 	// usage; intermediate counts are never borrowed at the terminal.
 	chunkUsage bool
 
-	response string
+	response     string
 	modelVersion string
-	blocked  bool
+	blocked      bool
 }
 
 // g2rStreamCall is one in-flight Gemini functionCall mapped onto a

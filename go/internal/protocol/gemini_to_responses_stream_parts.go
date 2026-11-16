@@ -20,7 +20,7 @@ func (s *g2rStreamState) handleParts(raw json.RawMessage, w io.Writer, flush fun
 	if rerr != nil {
 		return rerr
 	}
-	if rerr := g2rCheckRole(content, "chunk.candidates[0].content"); rerr != nil {
+	if rerr := g2rCheckRole(content); rerr != nil {
 		return rerr
 	}
 	rawParts, ok := content["parts"]
@@ -125,7 +125,6 @@ func (s *g2rStreamState) emitText(t string, w io.Writer, flush func()) *RouterEr
 		s.order = append(s.order, g2rOrderEntry{msg: msg})
 	}
 	s.curMsg.text.WriteString(t)
-	s.curMsg.textLen += len(t)
 	s.textTotal += len(t)
 	return s.writeEvent(w, flush, "response.output_text.delta", map[string]any{
 		"item_id": s.curMsg.id, "output_index": s.curMsg.outIdx, "content_index": 0,
@@ -146,7 +145,7 @@ func (s *g2rStreamState) handleStreamCall(raw json.RawMessage, pi int, w io.Writ
 	// The args object is always emitted exactly once below (even the empty
 	// object, so downstream arguments reassemble to valid JSON), and its
 	// bytes always count toward the bounds — even "{}".
-	if len(args) > s.limits.MaxArgsChars || s.totalArgs+len(args) > s.limits.MaxStreamArgsChars {
+	if len(args) > s.limits.MaxArgsChars || s.textTotal+s.totalArgs+len(args) > s.limits.MaxStreamArgsChars {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 	}
 	if !hasID {

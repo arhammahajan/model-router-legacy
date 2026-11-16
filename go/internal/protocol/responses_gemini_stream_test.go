@@ -10,6 +10,32 @@ import (
 	"testing"
 )
 
+func TestGeminiToResponsesCombinedTextAndArgsBound(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxStreamArgsChars = 16
+	first := g2rTextChunk("0123456789", "", "")
+	last := g2rPartsChunk([]string{`{"functionCall":{"id":"call1","name":"f","args":{"x":1}}}`}, "STOP", g2rUsageJSON(1, 1))
+	for _, framing := range []string{"sse", "array"} {
+		t.Run(framing, func(t *testing.T) {
+			var out strings.Builder
+			var rerr *RouterError
+			if framing == "sse" {
+				tr := GeminiToResponsesSSETranslator{PublicModel: "m", Limits: lim}
+				rerr = tr.Translate(strings.NewReader(g2rSSEUpstream(first, last)), &out, nil)
+			} else {
+				tr := GeminiToResponsesJSONArrayTranslator{PublicModel: "m", Limits: lim}
+				rerr = tr.Translate(strings.NewReader("["+first+","+last+"]"), &out, nil)
+			}
+			if rerr == nil || rerr.Status != 502 {
+				t.Fatalf("combined 10-byte text and 7-byte args must exceed 16-byte retention bound: %v", rerr)
+			}
+			if strings.Contains(out.String(), "event: response.completed\n") || strings.Contains(out.String(), "event: response.incomplete\n") {
+				t.Fatal("oversize retained output emitted a success marker")
+			}
+		})
+	}
+}
+
 type g2rEvent struct {
 	name string
 	data map[string]any
