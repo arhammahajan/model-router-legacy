@@ -114,7 +114,7 @@ Ingress dispatch on the resolved route:
 `allow_dynamic_routes`, `max_body_bytes`, `max_connections`,
 `max_generations`, `header_read_timeout`, `body_read_timeout`,
 `write_timeout`, `bearer_session_compat` (setting `true` is a **startup rejection**: session
-affinity is a later milestone — see below). `MODEL_ROUTER_API_KEY(S)` env
+compatibility helpers remain deferred — see below). `MODEL_ROUTER_API_KEY(S)` env
 fallback mirrors Python.
 
 `[retry]`: `max_attempts` (1–20), `statuses` (only 429/5xx), `connect_errors`,
@@ -127,8 +127,19 @@ entry).
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
 selects lossy), `auth_header`, `count_tokens` (anthropic only).
-`session_header`, `session_source_headers`, `session_prompt_cache_key` and `session_missing` are
-**rejected at startup**: session affinity is milestone 4.
+`session_header`, `session_source_headers`, `session_prompt_cache_key` and
+`session_missing` configure provider-scoped affinity on generation requests.
+The configured destination header wins, followed by ordered reviewed native
+sources, then the optional body fallback. An explicit empty source list disables
+native selection. All reviewed native values still validate, including losing
+ones; duplicate or invalid identities return 400 before upstream I/O.
+Missing identity is omitted or rejected per policy. Exactly one selected identity
+is emitted upstream. With no policy, Go continues to strip native session
+headers (Python currently forwards them on native routes).
+Native bodies retain `prompt_cache_key`; translated bodies consume it only
+when fallback is enabled. Token counting does not perform affinity selection.
+No session store or generated identities are introduced; bearer compatibility
+remains separate and rejected when enabled.
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
 table, served on `GET /v1/models`), `enabled` (boolean, defaults true).
@@ -523,7 +534,7 @@ override inbound opt-ins and auth wins last.
   requests forward only destination-dialect opt-ins (`anthropic-version` /
   `anthropic-beta` toward Anthropic; `openai-beta` toward Chat or Responses).
   In all paths Connection-nominated headers, session
-  identities (no session policy in this build), idempotency keys, auth,
+  identities other than the configured validated selection, idempotency keys, auth,
   cookies, quota/billing attribution and representation headers are dropped.
   Provider statics override inbound opt-ins; auth wins last; framing
   (`Content-Type: application/json`, `Accept-Encoding: identity`) is enforced.
@@ -604,7 +615,7 @@ override inbound opt-ins and auth wins last.
   handler-level 503 selects the Anthropic / Gemini / OpenAI envelope by path.
   The synchronous 500ms bounded write is the documented limitation (best
   effort, not a full non-blocking contract). Bearer
-  `bearer_session_compat=true` is rejected at startup until affinity lands
+  `bearer_session_compat=true` is rejected until its harness helpers are implemented
   (milestone 4).
 - Usage accounting is implemented: ordinary tool JSON numbers stay exact (no
   float64 round-trip); standard Anthropic `usage` input/output/cache scalars
@@ -645,14 +656,15 @@ call ids, no thought controls), translated responses carry the public model
 name as the downstream model identifier (not native ids), and only the
 reviewed harness paths are covered — no full-feature-matrix or production
 validation is claimed. Also deferred: discovery, catalogs and persistence;
-session affinity; reasoning and media/tool variants beyond ordinary function
+bearer-session harness compatibility; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; full CLI
 parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
 and usable readiness rule shared with the offline CLI are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
 Diagnostics stays deferred to preserve the Python schema, with no refresh
-workers, discovery, or affinity in this build. CLI readiness still uses
+workers or discovery in this build. Provider session affinity is integrated;
+its independent acceptance is being verified. CLI readiness still uses
 the current exit codes 0/1 rather than Python's full 0/3/4 contract.
 `count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; undeclared `count_tokens` on an Anthropic-compatible

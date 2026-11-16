@@ -178,8 +178,9 @@ integrated and independently accepted.
   disabled-route, metadata-isolation and listing-auth regressions.
 - [x] Independent external M4.1 acceptance: all 15 new cases pass; full
   external suite 188/188, runner units 78/78, six-package race suite green.
-- [ ] M4.2 provider session affinity: implementation and independent
-  `m4_session_*` contracts in separate worktrees. Preserve reviewed header
+- [ ] M4.2 provider session affinity: implementation and 22 independent
+  `m4_session_*` contracts integrated; acceptance verification in progress.
+  Snapshot copying preserves explicit empty native-source lists. Preserve reviewed header
   precedence, duplicate/value validation, single upstream identity, and
   native-preserved/translated-consumed prompt-cache fallback. Bearer-session
   compatibility remains a separate deferred feature.
