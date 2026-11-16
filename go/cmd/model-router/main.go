@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/server"
 )
 
@@ -68,11 +69,12 @@ func run(args []string) int {
 		return 0
 	}
 	if *checkReady {
-		if len(cfg.Models) == 0 {
+		usable := router.New(cfg).UsableCount()
+		if usable == 0 {
 			fmt.Fprintf(os.Stderr, "model-router: not ready: no models configured\n")
 			return 1
 		}
-		fmt.Printf("ready (%d models)\n", len(cfg.Models))
+		fmt.Printf("ready (%d models)\n", usable)
 		return 0
 	}
 	srv := server.New(cfg)
