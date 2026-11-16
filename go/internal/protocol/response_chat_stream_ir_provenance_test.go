@@ -106,10 +106,10 @@ func TestChatStreamIRSourceIndexProvenance(t *testing.T) {
 	// Arrival order (5 before 2), opaque identities untouched, logical
 	// indices typed: the misleading call-id text ("idx-2" on index 5)
 	// proves no inference from id text.
-	if opens[0].Item != "c5" || !opens[0].HasSourceIndex || opens[0].SourceIndex != 5 || string(opens[0].Call) != "idx-2" {
+	if opens[0].Item != "c5" || opens[0].SourceIndex == nil || *opens[0].SourceIndex != 5 || string(opens[0].Call) != "idx-2" {
 		t.Fatalf("first open = %+v, want Item c5 index 5 call idx-2", opens[0])
 	}
-	if opens[1].Item != "c2" || !opens[1].HasSourceIndex || opens[1].SourceIndex != 2 || string(opens[1].Call) != "idx-5" {
+	if opens[1].Item != "c2" || opens[1].SourceIndex == nil || *opens[1].SourceIndex != 2 || string(opens[1].Call) != "idx-5" {
 		t.Fatalf("second open = %+v, want Item c2 index 2 call idx-5", opens[1])
 	}
 	// The summary retains the same indices in the same arrival order.
@@ -124,8 +124,8 @@ func TestChatStreamIRSourceIndexProvenance(t *testing.T) {
 		t.Fatalf("lifecycle Result: %v", rerr)
 	}
 	if len(res.Blocks) != 2 ||
-		!res.Blocks[0].HasSourceIndex || res.Blocks[0].SourceIndex != 5 ||
-		!res.Blocks[1].HasSourceIndex || res.Blocks[1].SourceIndex != 2 {
+		res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 5 ||
+		res.Blocks[1].SourceIndex == nil || *res.Blocks[1].SourceIndex != 2 {
 		t.Fatalf("summary indices = %+v, want [5 2]", res.Blocks)
 	}
 }
@@ -169,7 +169,7 @@ func TestChatStreamIRSourceIndexValidation(t *testing.T) {
 	}
 	// Text blocks never carry a logical index.
 	life2 := start()
-	if rerr := life2.Observe(BlockOpen{Item: "t0", Kind: BlockText, HasSourceIndex: true}); rerr == nil {
+	if rerr := life2.Observe(BlockOpen{Item: "t0", Kind: BlockText, SourceIndex: intPtr(0)}); rerr == nil {
 		t.Fatal("indexed text block accepted")
 	}
 	// Malformed classification needs an open tool block, exactly once.
@@ -199,7 +199,38 @@ func TestChatStreamIRSourceIndexValidation(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("Result: %v", rerr)
 	}
-	if res.MalformedTools != 1 || len(res.Blocks) != 1 || !res.Blocks[0].Malformed || res.Blocks[0].SourceIndex != 3 {
+	if res.MalformedTools != 1 || len(res.Blocks) != 1 || !res.Blocks[0].Malformed || res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 3 {
 		t.Fatalf("malformed summary = %+v", res)
+	}
+}
+
+func TestChatStreamIRIndexCopiesAndMalformedFinality(t *testing.T) {
+	life := NewResponseLifecycle(DefaultLimits(), DialectChat)
+	observeAll(t, life, ResponseStart{ID: "r", Model: "m", Source: DialectChat})
+	open, err := NewToolBlockOpen("opaque-item", "opaque-call", "f", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observeAll(t, life, open)
+	*open.SourceIndex = 9
+	observeAll(t, life, MalformedToolEvent{Item: open.Item})
+	if err := life.Observe(ArgsFragment{Item: open.Item, Fragment: "{}"}); err == nil {
+		t.Fatal("arguments accepted after malformed classification")
+	}
+	observeAll(t, life, BlockClose{Item: open.Item}, UsageEvent{Usage: mustTerminalUsage(t, 1, 1)}, CompletionEvent{Finish: Finish{Kind: FinishToolCalls}})
+	res, err := life.Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Blocks[0].SourceIndex == nil || *res.Blocks[0].SourceIndex != 0 {
+		t.Fatal("source index aliased to event")
+	}
+	*res.Blocks[0].SourceIndex = 8
+	again, err := life.Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *again.Blocks[0].SourceIndex != 0 {
+		t.Fatal("source index aliased to result")
 	}
 }

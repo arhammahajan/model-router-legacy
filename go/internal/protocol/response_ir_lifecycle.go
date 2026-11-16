@@ -216,7 +216,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		if e.Call != "" || e.Name != "" {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
-		if e.HasSourceIndex {
+		if e.SourceIndex != nil {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 	case BlockTool:
@@ -226,11 +226,11 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 		if l.calls[e.Call] {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
 		}
-		if e.HasSourceIndex {
-			if e.SourceIndex < 0 {
+		if e.SourceIndex != nil {
+			if *e.SourceIndex < 0 {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 			}
-			if l.indices[e.SourceIndex] {
+			if l.indices[*e.SourceIndex] {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
 			}
 		}
@@ -238,8 +238,8 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 		}
 		l.calls[e.Call] = true
-		if e.HasSourceIndex {
-			l.indices[e.SourceIndex] = true
+		if e.SourceIndex != nil {
+			l.indices[*e.SourceIndex] = true
 		}
 		l.tools++
 	default:
@@ -248,7 +248,11 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	if rerr := l.addIdentBytes(len(string(e.Item)) + len(string(e.Call)) + len(e.Name)); rerr != nil {
 		return rerr
 	}
-	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, index: e.SourceIndex, hasIndex: e.HasSourceIndex, textHash: sha256.New(), argsHash: sha256.New()}
+	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, index: 0, hasIndex: false, textHash: sha256.New(), argsHash: sha256.New()}
+	if e.SourceIndex != nil {
+		l.blocks[e.Item].index = *e.SourceIndex
+		l.blocks[e.Item].hasIndex = true
+	}
 	l.order = append(l.order, e.Item)
 	return nil
 }
@@ -314,6 +318,9 @@ func (l *ResponseLifecycle) observeArgs(e ArgsFragment) *RouterError {
 	b, rerr := l.openBlock(e.Item, BlockTool)
 	if rerr != nil {
 		return rerr
+	}
+	if b.malformed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent arguments after malformed tool classification"}
 	}
 	next, rerr := addBytes(b.argsBytes, len(e.Fragment))
 	if rerr != nil {
@@ -452,12 +459,11 @@ type BlockSummary struct {
 	Kind BlockKind
 	Call CallID
 	Name string
-	// SourceIndex/HasSourceIndex retain the source-dialect logical tool
+	// SourceIndex retains the source-dialect logical tool
 	// position (Chat tool_calls[].index) so targets order by typed
 	// provenance instead of reparsing the opaque ItemID. Only tool
 	// blocks from indexed sources carry one.
-	SourceIndex    int
-	HasSourceIndex bool
+	SourceIndex *int
 	// Malformed marks a tool block whose argument bytes never formed a
 	// valid JSON object (typed source classification for the target
 	// gate, not a validation failure).
@@ -514,9 +520,13 @@ func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 		if b.malformed {
 			malformed++
 		}
+		var sourceIndex *int
+		if b.hasIndex {
+			sourceIndex = intPtr(b.index)
+		}
 		blocks = append(blocks, BlockSummary{
 			Item: item, Kind: b.kind, Call: b.call, Name: b.name,
-			SourceIndex: b.index, HasSourceIndex: b.hasIndex, Malformed: b.malformed,
+			SourceIndex: sourceIndex, Malformed: b.malformed,
 			TextBytes: b.textBytes, TextHash: th,
 			ArgsBytes: b.argsBytes, ArgsHash: ah,
 		})

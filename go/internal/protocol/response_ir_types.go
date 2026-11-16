@@ -377,13 +377,10 @@ type BlockOpen struct {
 	Kind BlockKind
 	Call CallID // tool blocks only
 	Name string // tool blocks only
-	// SourceIndex is the source-dialect logical tool position (Chat
-	// tool_calls[].index). Valid only when HasSourceIndex is true, and
-	// only on tool blocks.
-	SourceIndex int
-	// HasSourceIndex reports whether SourceIndex carries the source
-	// position. Sources without logical indices leave it false.
-	HasSourceIndex bool
+	// SourceIndex is the optional source-dialect logical tool position.
+	// Nil means absent; a non-nil zero is an explicit index zero.
+	// Only tool blocks may carry a source index.
+	SourceIndex *int
 }
 
 func (BlockOpen) responseEvent() {}
@@ -426,8 +423,7 @@ func NewToolBlockOpen(item ItemID, call CallID, name string, index int) (BlockOp
 	if rerr != nil {
 		return BlockOpen{}, rerr
 	}
-	open.SourceIndex = index
-	open.HasSourceIndex = true
+	open.SourceIndex = intPtr(index)
 	return open, nil
 }
 
