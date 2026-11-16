@@ -8,29 +8,32 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
 )
 
 // onTerminal validates one response.completed/incomplete event and renders
-// the single terminal Gemini object: the complete functionCall parts in
-// output order, the mapped finishReason, and the authoritative
-// usageMetadata. It returns ("", terminal, nil) on success; the caller
-// frames the terminal downstream.
-func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (string, map[string]any, *RouterError) {
+// the single terminal Gemini object: only previously unemitted parts (in
+// output order), the mapped finishReason, and the authoritative
+// usageMetadata. Text already flushed via deltas and tools already
+// emitted at output_item.done are validated but never repeated.
+// It returns (nil, terminal, nil) on success; the caller frames the
+// terminal downstream.
+func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) ([]any, map[string]any, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	fail := func() (string, map[string]any, *RouterError) { return "", nil, bad }
+	fail := func() ([]any, map[string]any, *RouterError) { return nil, nil, bad }
 	if rerr := s.requireCreated(); rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	if _, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{
 		"type": true, "sequence_number": true, "response": true,
 	}, "response."+kind); rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	if rerr := s.checkSequence(body); rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	rawResp, ok := body["response"]
 	if !ok || isNull(rawResp) {
@@ -38,14 +41,14 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 	}
 	obj, rerr := r2gValidateResponseEnvelope(rawResp)
 	if rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	if rawID, ok := obj["id"]; !ok || isNull(rawID) {
 		return fail()
 	} else {
 		var id string
 		if err := json.Unmarshal(rawID, &id); err != nil || id != s.responseID {
-			return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream changed its response identity"}
 		}
 	}
@@ -55,7 +58,7 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 	}
 	var status string
 	if err := json.Unmarshal(rawStatus, &status); err != nil || status != kind {
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream sent contradictory terminal state"}
 	}
 	if rawErr, ok := obj["error"]; ok && !isNull(rawErr) {
@@ -64,7 +67,7 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 			return fail()
 		}
 		if len(errObj) > 0 {
-			return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: "Upstream stream reported an error"}
 		}
 	}
@@ -79,7 +82,7 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 		}
 		det, rerr := c2gemStrictObject(rawDet, map[string]bool{"reason": true}, "response.incomplete_details")
 		if rerr != nil {
-			return "", nil, rerr
+			return nil, nil, rerr
 		}
 		rawReason, ok := det["reason"]
 		if !ok || isNull(rawReason) {
@@ -95,11 +98,11 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 		case "content_filter":
 			finish = "SAFETY"
 		default:
-			return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+			return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 				Msg: fmt.Sprintf("Upstream stop reason %q has no Gemini representation", reason)}
 		}
 	default:
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream stop reason %q has no Gemini representation", status)}
 	}
 	// Every opened block must be fully closed before the terminal: an
@@ -108,12 +111,12 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 		switch b.kind {
 		case "text":
 			if !b.textDoneSeen || !b.partDone || !b.itemDone {
-				return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended with unfinished content"}
 			}
 		case "tool":
 			if !b.argsDoneSeen || !b.itemDone {
-				return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream ended with unfinished content"}
 			}
 		}
@@ -128,7 +131,7 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 	}
 	parts, rerr := s.terminalParts(items)
 	if rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	rawUsage, ok := obj["usage"]
 	if !ok || isNull(rawUsage) {
@@ -136,26 +139,26 @@ func (s *r2gStream) onTerminal(body map[string]json.RawMessage, kind string) (st
 	}
 	usage, rerr := r2gParseUsage(rawUsage)
 	if rerr != nil {
-		return "", nil, rerr
+		return nil, nil, rerr
 	}
 	if s.malformed {
 		finish = "MALFORMED_FUNCTION_CALL"
 	}
-	s.finish = finish
-	s.usage = usage
-	s.hasUsage = true
-	s.sawTerminal = true
 	terminal := s.frame(parts, true, finish, usage)
 	s.done = true
-	return "", terminal, nil
+	return nil, terminal, nil
 }
 
 // terminalParts validates the terminal output against the streamed blocks
-// and renders the Gemini parts: each message item's text must equal its
-// done payload, each function_call item must agree in call_id/name with
-// the done arguments, in output order with no extras. Malformed calls
-// (recorded at args.done) are omitted; the caller maps them to
-// MALFORMED_FUNCTION_CALL.
+// and renders only previously unemitted Gemini parts, in output order.
+// Each message item must match added/done/terminal in item id, role,
+// status, kind and output index; each function_call item must match in
+// item id, call_id, name, status, kind and output index, with canonical
+// item semantics (namespace/caller/async, annotations/logprobs, unknown
+// members fail). Text already flushed via deltas and tools already
+// emitted at output_item.done are validated but omitted here, so text
+// never repeats. Malformed calls (recorded at args.done) are omitted;
+// the caller maps them to MALFORMED_FUNCTION_CALL.
 func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
@@ -198,9 +201,32 @@ func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError)
 			if rerr != nil {
 				return nil, rerr
 			}
+			// Item identity and status must agree with added/done.
+			if b.itemID != "" {
+				rawID, ok := msg["id"]
+				if !ok || isNull(rawID) {
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream sent contradictory terminal output"}
+				}
+				var mid string
+				if err := json.Unmarshal(rawID, &mid); err != nil || mid != b.itemID {
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream sent contradictory terminal output"}
+				}
+			}
 			var role string
 			if rawRole, ok := msg["role"]; !ok || json.Unmarshal(rawRole, &role) != nil || role != "assistant" {
 				return nil, bad
+			}
+			var st string
+			if rawSt, ok := msg["status"]; !ok || isNull(rawSt) {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream stream sent contradictory terminal output"}
+			} else if err := json.Unmarshal(rawSt, &st); err != nil || (st != "completed" && st != "incomplete") {
+				return nil, bad
+			} else if b.doneStatus != "" && st != b.doneStatus {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream stream sent contradictory terminal output"}
 			}
 			rawContent, ok := msg["content"]
 			if !ok || isNull(rawContent) {
@@ -247,11 +273,14 @@ func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError)
 				}
 				sb.WriteString(t)
 			}
-			if sb.String() != b.textDone {
+			// Terminal text must equal streamed deltas (hash+length, no retention).
+			h := sha256.New()
+			h.Write([]byte(sb.String()))
+			if len(sb.String()) != b.length || string(h.Sum(nil)) != string(b.hash.Sum(nil)) {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream sent contradictory terminal output"}
 			}
-			if sb.Len() > 0 {
+			if !b.emitted && sb.Len() > 0 {
 				parts = append(parts, map[string]any{"text": sb.String()})
 			}
 			pos++
@@ -268,6 +297,43 @@ func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError)
 			if rerr != nil {
 				return nil, rerr
 			}
+			// Canonical item semantics, same as JSON path and done events.
+			for _, k := range []string{"namespace", "caller"} {
+				if rawV, ok := fc[k]; ok && !isNull(rawV) {
+					return nil, unrepresentable(fmt.Sprintf("response.output[%d].%s", oi, k))
+				}
+			}
+			if rawA, ok := fc["async"]; ok && !isNull(rawA) {
+				var bAsync bool
+				if err := json.Unmarshal(rawA, &bAsync); err != nil {
+					return nil, bad
+				}
+				if bAsync {
+					return nil, unrepresentable(fmt.Sprintf("response.output[%d].async", oi))
+				}
+			}
+			if b.itemID != "" {
+				rawID, ok := fc["id"]
+				if !ok || isNull(rawID) {
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream sent contradictory terminal output"}
+				}
+				var iid string
+				if err := json.Unmarshal(rawID, &iid); err != nil || iid != b.itemID {
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream sent contradictory terminal output"}
+				}
+			}
+			var st string
+			if rawSt, ok := fc["status"]; !ok || isNull(rawSt) {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream stream sent contradictory terminal output"}
+			} else if err := json.Unmarshal(rawSt, &st); err != nil || (st != "completed" && st != "incomplete") {
+				return nil, bad
+			} else if b.doneStatus != "" && st != b.doneStatus {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream stream sent contradictory terminal output"}
+			}
 			var callID, name string
 			if rawC, ok := fc["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || callID != b.callID {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -277,7 +343,12 @@ func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError)
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream sent contradictory terminal output"}
 			}
-			args := "{}"
+			if b.malformed {
+				// Malformed model args omit the part; finish maps above.
+				pos++
+				continue
+			}
+			var termCompact []byte
 			if rawA, ok := fc["arguments"]; ok && !isNull(rawA) {
 				var as string
 				if err := json.Unmarshal(rawA, &as); err != nil {
@@ -290,17 +361,28 @@ func (s *r2gStream) terminalParts(items []json.RawMessage) ([]any, *RouterError)
 				if err := json.Compact(&itemCompact, []byte(as)); err != nil {
 					return nil, bad
 				}
-				args = itemCompact.String()
-			}
-			if args != b.argsDone {
+				termCompact = itemCompact.Bytes()
+				h := sha256.New()
+				h.Write(termCompact)
+				if len(termCompact) != b.argsDoneLen || string(h.Sum(nil)) != string(b.argsDoneHash) {
+					return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream sent contradictory terminal output"}
+				}
+			} else if b.argsDoneSeen {
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream stream sent contradictory terminal output"}
 			}
-			call := map[string]any{"name": b.name, "args": json.RawMessage(args)}
-			if b.callID != "" {
-				call["id"] = b.callID
+			if !b.emitted {
+				args := "{}"
+				if termCompact != nil {
+					args = string(termCompact)
+				}
+				call := map[string]any{"name": b.name, "args": json.RawMessage(args)}
+				if b.callID != "" {
+					call["id"] = b.callID
+				}
+				parts = append(parts, map[string]any{"functionCall": call})
 			}
-			parts = append(parts, map[string]any{"functionCall": call})
 			pos++
 		default:
 			return nil, unrepresentable(fmt.Sprintf("response.output[%d].type", oi))

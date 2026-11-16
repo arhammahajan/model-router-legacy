@@ -22,21 +22,24 @@
 // are never fabricated: only text and complete functionCall parts are
 // emitted.
 //
-// State machine: text deltas flush downstream immediately with no
-// retention (bounded hash/length counters keep terminal consistency);
-// tool fragments accumulate under the Limits bounds (1 MiB per call,
-// 8 MiB combined text+args, 1024 calls/blocks, 8 MiB frames) and are
-// emitted exactly once, as complete validated functionCall parts, in
-// the terminal object. done events must hash-match the streamed deltas;
-// the terminal output must agree with the done payloads. The terminal
-// object is written only after the terminal event with authoritative
-// usage. A stream missing done markers, sending usage-free terminals,
-// duplicating markers, sending content after completion, or ending at
-// EOF cannot close successfully and never manufactures STOP.
+// State machine: text deltas flush downstream immediately; only
+// bounded hash/length counters are retained for terminal consistency,
+// never full text. Tool fragments accumulate under the Limits bounds
+// (1 MiB per call, 8 MiB combined text+args, 1024 calls/blocks, 8 MiB
+// frames) and each complete validated functionCall is emitted exactly
+// once, immediately at its output_item.done, in upstream index order;
+// the terminal object carries only previously unemitted parts (empty
+// when all text/tools already streamed) plus the mapped finishReason
+// and authoritative usage. done events must hash-match the streamed
+// deltas; the terminal output must agree with the done payloads.
+// The terminal object is written only after the terminal event with
+// authoritative usage. A stream missing done markers, sending
+// usage-free terminals, duplicating markers, sending content after
+// completion, or ending at EOF cannot close successfully and never
+// manufactures STOP.
 // Midstream failures are sanitized 502s with no success marker; a
 // downstream write failure stops upstream reads immediately. A valid
-// terminal returns promptly without requiring EOF; bytes after the
-// terminal belong to the next generation and are left unread.
+// terminal returns promptly without requiring EOF.
 //
 // Source contracts: GenerateContentResponse/usageMetadata
 // (https://ai.google.dev/api/generate-content) and the Responses
@@ -156,12 +159,12 @@ func (t *ResponsesToGeminiSSETranslator) writeFrame(w io.Writer, flush func(), p
 }
 
 func (t *ResponsesToGeminiSSETranslator) handlePayload(evName, data string, w io.Writer, flush func()) *RouterError {
-	text, terminal, rerr := t.core.handleFrame(evName, data)
+	immediate, terminal, rerr := t.core.handleFrame(evName, data)
 	if rerr != nil {
 		return rerr
 	}
-	if text != "" {
-		return t.writeFrame(w, flush, t.core.frame([]any{map[string]any{"text": text}}, false, "", nil))
+	if len(immediate) > 0 {
+		return t.writeFrame(w, flush, t.core.frame(immediate, false, "", nil))
 	}
 	if terminal != nil {
 		return t.writeFrame(w, flush, terminal)
@@ -178,32 +181,34 @@ type r2gBlock struct {
 	outIdx int
 	hash   hash.Hash // streamed deltas (text bytes or args bytes)
 	length int       // streamed delta bytes
-	// tool identity and bounded complete-args output
+	// tool identity and bounded complete-args accumulation
 	callID string
 	name   string
 	args   strings.Builder
-	// done payloads for terminal consistency
-	textDone     string
+	// done markers and terminal consistency (hash+length only, no text retention)
 	textDoneSeen bool
-	argsDone     string
+	textDoneLen  int
 	argsDoneSeen bool
+	argsDoneHash []byte
+	argsDoneLen  int
 	partDone     bool
 	itemDone     bool
+	doneStatus   string
+	emitted      bool // part already emitted downstream (deltas or tool done)
+	malformed    bool // model bad args/name: omit, terminal maps MALFORMED
 }
 
-// r2gStream is the shared Responses-upstream parse state. Text is never
-// retained: handleFrame returns it for immediate downstream emission.
-// Tool fragments buffer here until the terminal validates and renders them.
+// r2gStream is the shared Responses-upstream parse state. Text deltas are
+// returned for immediate downstream emission; only hash/length counters
+// are retained. Tool fragments buffer here until validated, then emit
+// immediately at output_item.done; the terminal validates and renders
+// only previously unemitted parts.
 type r2gStream struct {
 	publicModel string
 	lim         Limits
 	responseID  string
 	sawCreated  bool
-	sawTerminal bool
-	finish      string
 	malformed   bool
-	hasUsage    bool
-	usage       map[string]any
 	blocks      map[int]*r2gBlock // by output_index
 	byItem      map[string]*r2gBlock
 	byCall      map[string]*r2gBlock
@@ -217,10 +222,17 @@ type r2gStream struct {
 func (s *r2gStream) reset(publicModel string, lim Limits) {
 	s.publicModel = publicModel
 	s.lim = lim
+	s.responseID = ""
+	s.sawCreated = false
+	s.malformed = false
 	s.blocks = map[int]*r2gBlock{}
 	s.byItem = map[string]*r2gBlock{}
 	s.byCall = map[string]*r2gBlock{}
+	s.totalArgs = 0
+	s.frameBytes = 0
+	s.done = false
 	s.lastSeq = -1
+	s.hasSeq = false
 }
 
 // frame renders one Gemini GenerateContentResponse object. parts are the
@@ -251,68 +263,73 @@ func (s *r2gStream) frame(parts []any, final bool, finishReason string, usage ma
 }
 
 // handleFrame processes one upstream SSE frame (event name + data payload).
-// It returns text for immediate downstream emission, or the terminal
-// object at the protocol terminal (both nil for bookkeeping frames).
-func (s *r2gStream) handleFrame(evName, data string) (string, map[string]any, *RouterError) {
+// It returns immediate parts for downstream emission (text deltas and
+// complete validated functionCalls), or the terminal object at the
+// protocol terminal (both nil for bookkeeping frames).
+func (s *r2gStream) handleFrame(evName, data string) ([]any, map[string]any, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	if data == "[DONE]" {
 		// The Responses terminal is response.completed/incomplete, never
 		// [DONE]: an upstream DONE without a valid terminal is a truncation.
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream ended without completion"}
 	}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &body); err != nil || body == nil {
-		return "", nil, bad
+		return nil, nil, bad
 	}
+	rawT, hasType := body["type"]
 	var typ string
-	if rawT, ok := body["type"]; ok && !isNull(rawT) {
-		_ = json.Unmarshal(rawT, &typ)
+	if hasType && !isNull(rawT) {
+		if err := json.Unmarshal(rawT, &typ); err != nil || typ == "" {
+			// Supplied malformed type cannot fall back to the event name.
+			return nil, nil, bad
+		}
 	}
 	if evName != "" && typ != "" && evName != typ {
-		return "", nil, bad
+		return nil, nil, bad
 	}
 	if typ == "" {
 		typ = evName
 	}
 	if typ == "" {
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream event is missing its event name"}
 	}
-	if s.sawTerminal {
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+	if s.done {
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream sent events after completion"}
 	}
 	switch typ {
 	case "response.created":
-		return "", nil, s.onCreated(body)
+		return nil, nil, s.onCreated(body)
 	case "response.in_progress":
-		return "", nil, s.onProgress(body)
+		return nil, nil, s.onProgress(body)
 	case "response.output_item.added":
-		return "", nil, s.onItemAdded(body)
+		return nil, nil, s.onItemAdded(body)
 	case "response.content_part.added":
-		return "", nil, s.onPartAdded(body)
+		return nil, nil, s.onPartAdded(body)
 	case "response.output_text.delta":
 		return s.onTextDelta(body)
 	case "response.function_call_arguments.delta":
-		return "", nil, s.onArgsDelta(body)
+		return nil, nil, s.onArgsDelta(body)
 	case "response.output_text.done":
-		return "", nil, s.onTextDone(body)
+		return nil, nil, s.onTextDone(body)
 	case "response.function_call_arguments.done":
-		return "", nil, s.onArgsDone(body)
+		return nil, nil, s.onArgsDone(body)
 	case "response.content_part.done":
-		return "", nil, s.onPartDone(body)
+		return nil, nil, s.onPartDone(body)
 	case "response.output_item.done":
-		return "", nil, s.onItemDone(body)
+		return s.onItemDone(body)
 	case "response.completed":
 		return s.onTerminal(body, "completed")
 	case "response.incomplete":
 		return s.onTerminal(body, "incomplete")
 	case "response.failed", "error":
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream reported an error"}
 	default:
-		return "", nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream stream event %q has no Gemini representation", typ)}
 	}
 }
@@ -355,73 +372,6 @@ func (s *r2gStream) checkSequence(body map[string]json.RawMessage) *RouterError 
 	}
 	s.lastSeq = v
 	s.hasSeq = true
-	return nil
-}
-
-func (s *r2gStream) onCreated(body map[string]json.RawMessage) *RouterError {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	if s.sawCreated {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream sent a duplicate stream start"}
-	}
-	if _, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{
-		"type": true, "sequence_number": true, "output_index": true, "response": true,
-	}, "response.created"); rerr != nil {
-		return rerr
-	}
-	if rerr := s.checkSequence(body); rerr != nil {
-		return rerr
-	}
-	rawResp, ok := body["response"]
-	if !ok || isNull(rawResp) {
-		return bad
-	}
-	var resp map[string]json.RawMessage
-	if err := json.Unmarshal(rawResp, &resp); err != nil || resp == nil {
-		return bad
-	}
-	rawID, ok := resp["id"]
-	if !ok || isNull(rawID) {
-		return bad
-	}
-	var id string
-	if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
-		return bad
-	}
-	s.responseID = id
-	s.sawCreated = true
-	return nil
-}
-
-func (s *r2gStream) onProgress(body map[string]json.RawMessage) *RouterError {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	if rerr := s.requireCreated(); rerr != nil {
-		return rerr
-	}
-	if _, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{
-		"type": true, "sequence_number": true, "output_index": true, "response": true,
-	}, "response.in_progress"); rerr != nil {
-		return rerr
-	}
-	if rerr := s.checkSequence(body); rerr != nil {
-		return rerr
-	}
-	if rawResp, ok := body["response"]; ok && !isNull(rawResp) {
-		var resp map[string]json.RawMessage
-		if err := json.Unmarshal(rawResp, &resp); err != nil || resp == nil {
-			return bad
-		}
-		if rawID, ok := resp["id"]; ok && !isNull(rawID) {
-			var id string
-			if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
-				return bad
-			}
-			if s.responseID != "" && id != s.responseID {
-				return &RouterError{Status: 502, Code: CodeUpstreamBad,
-					Msg: "Upstream stream changed its response identity"}
-			}
-		}
-	}
 	return nil
 }
 

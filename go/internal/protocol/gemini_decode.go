@@ -27,16 +27,15 @@
 // mixed-order contents are rejected in both modes rather than guessed.
 //
 // Identity policy (documented, scoped to one request): supplied
-// functionCall/functionResponse ids that satisfy the cross-dialect tool
-// identity contract ([A-Za-z0-9_-]{1,64}) are preserved exactly. A supplied
-// id that violates the contract cannot be carried over the translated
-// bridge, so it is replaced by a router-local compatibility identity "gdec-N" that is
-// consistent for repeated occurrences of the same original within the
-// request. A missing id on a functionCall mints "gdec-N"; a missing id on a
-// functionResponse correlates by name to the single pending call with that
-// name. Zero matches, or more than one pending call with the same name
-// (parallel same-name ambiguity, including repeats across turns), is a 400:
-// the router never invents provider-private opaque ids or signatures.
+// functionCall/functionResponse ids are opaque provider handles and are
+// preserved exactly when non-empty and bounded; the tool-name grammar
+// ([A-Za-z0-9_-]{1,64}) applies to function *names* only, never to call
+// ids. A missing id on a functionCall mints a router-local compatibility
+// identity "gdec-N"; a missing id on a functionResponse correlates by
+// name to the single pending call with that name. Zero matches, or more
+// than one pending call with the same name (parallel same-name
+// ambiguity, including repeats across turns), is a 400: the router never
+// invents provider-private opaque ids or signatures.
 //
 // Source contracts (verified November 2026):
 //

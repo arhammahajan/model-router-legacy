@@ -25,16 +25,15 @@ import (
 // ResponsesToGeminiJSONArrayTranslator converts a Responses SSE stream
 // into a Gemini streamGenerateContent JSON array, written incrementally.
 // It enforces the same typed stream state machine and buffer bounds as
-// the SSE translator: terminal output only at the terminal event with
-// authoritative usage; text deltas flush immediately; complete
-// functionCalls render once in the terminal object.
+// the SSE translator: text deltas flush immediately, complete
+// functionCalls emit once at output_item.done, and the terminal object
+// carries only previously unemitted parts plus authoritative usage.
 type ResponsesToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
 
-	core      r2gStream
-	wroteAny  bool
-	wroteDone bool
+	core     r2gStream
+	wroteAny bool
 }
 
 // Translate reads Responses SSE from r and writes the incremental JSON
@@ -45,7 +44,7 @@ type ResponsesToGeminiJSONArrayTranslator struct {
 // markers, or unrepresentable event is an error with no success marker.
 func (t *ResponsesToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	t.core.reset(t.PublicModel, t.Limits)
-	t.wroteAny, t.wroteDone = false, false
+	t.wroteAny = false
 	br := bufio.NewReaderSize(r, 64*1024)
 	var eventName string
 	var dataLines []string
@@ -141,12 +140,12 @@ func (t *ResponsesToGeminiJSONArrayTranslator) writeObject(w io.Writer, flush fu
 }
 
 func (t *ResponsesToGeminiJSONArrayTranslator) handlePayload(evName, data string, w io.Writer, flush func()) *RouterError {
-	text, terminal, rerr := t.core.handleFrame(evName, data)
+	immediate, terminal, rerr := t.core.handleFrame(evName, data)
 	if rerr != nil {
 		return rerr
 	}
-	if text != "" {
-		return t.writeObject(w, flush, t.core.frame([]any{map[string]any{"text": text}}, false, "", nil))
+	if len(immediate) > 0 {
+		return t.writeObject(w, flush, t.core.frame(immediate, false, "", nil))
 	}
 	if terminal != nil {
 		if rerr := t.writeObject(w, flush, terminal); rerr != nil {
@@ -160,7 +159,6 @@ func (t *ResponsesToGeminiJSONArrayTranslator) handlePayload(evName, data string
 		if flush != nil {
 			flush()
 		}
-		t.wroteDone = true
 		return nil
 	}
 	return nil

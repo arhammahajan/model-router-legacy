@@ -79,12 +79,26 @@ func r2gValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessag
 					if err := json.Unmarshal(rv, &s); err != nil {
 						return nil, bad
 					}
+					switch s {
+					case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+					default:
+						return nil, bad
+					}
 				case "summary":
 					if isNull(rv) {
 						continue
 					}
-					var arr []json.RawMessage
-					if err := json.Unmarshal(rv, &arr); err != nil {
+					// Top-level reasoning.summary is an echo of the request
+					// control (auto|concise|detailed), not the output
+					// reasoning-item summary array. See Responses create:
+					// https://developers.openai.com/api/reference/resources/responses/methods/create
+					var s string
+					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+					switch s {
+					case "auto", "concise", "detailed":
+					default:
 						return nil, bad
 					}
 				case "generate_summary":
@@ -93,6 +107,37 @@ func r2gValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessag
 					}
 					var s string
 					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+					switch s {
+					case "auto", "concise", "detailed":
+					default:
+						return nil, bad
+					}
+				case "context":
+					if isNull(rv) {
+						continue
+					}
+					var s string
+					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+					switch s {
+					case "auto", "current_turn", "all_turns":
+					default:
+						return nil, bad
+					}
+				case "mode":
+					if isNull(rv) {
+						continue
+					}
+					var s string
+					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+					switch s {
+					case "standard", "pro":
+					default:
 						return nil, bad
 					}
 				default:
@@ -201,3 +246,151 @@ func r2gValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessag
 	}
 	return top, nil
 }
+
+func (s *r2gStream) onCreated(body map[string]json.RawMessage) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if s.sawCreated {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream sent a duplicate stream start"}
+	}
+	if _, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{
+		"type": true, "sequence_number": true, "output_index": true, "response": true,
+	}, "response.created"); rerr != nil {
+		return rerr
+	}
+	if rerr := s.checkSequence(body); rerr != nil {
+		return rerr
+	}
+	rawResp, ok := body["response"]
+	if !ok || isNull(rawResp) {
+		return bad
+	}
+	// Full envelope echo validation: unknown non-null members and
+	// unrepresentable request echoes (background:true, etc.) fail here,
+	// not bypassed by the streaming start. Legacy minimal id-only start
+	// remains allowed; any provided member must validate.
+	if _, rerr := r2gValidateResponseEnvelope(rawResp); rerr != nil {
+		return rerr
+	}
+	var resp map[string]json.RawMessage
+	if err := json.Unmarshal(rawResp, &resp); err != nil || resp == nil {
+		return bad
+	}
+	rawID, ok := resp["id"]
+	if !ok || isNull(rawID) {
+		return bad
+	}
+	var id string
+	if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
+		return bad
+	}
+	if rerr := r2gValidateStreamCore(resp, "response.created.response", "in_progress"); rerr != nil {
+		return rerr
+	}
+	s.responseID = id
+	s.sawCreated = true
+	return nil
+}
+
+func (s *r2gStream) onProgress(body map[string]json.RawMessage) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rerr := s.requireCreated(); rerr != nil {
+		return rerr
+	}
+	if _, rerr := c2gemStrictObject(mustRaw(body), map[string]bool{
+		"type": true, "sequence_number": true, "output_index": true, "response": true,
+	}, "response.in_progress"); rerr != nil {
+		return rerr
+	}
+	if rerr := s.checkSequence(body); rerr != nil {
+		return rerr
+	}
+	if rawResp, ok := body["response"]; ok && !isNull(rawResp) {
+		if _, rerr := r2gValidateResponseEnvelope(rawResp); rerr != nil {
+			return rerr
+		}
+		var resp map[string]json.RawMessage
+		if err := json.Unmarshal(rawResp, &resp); err != nil || resp == nil {
+			return bad
+		}
+		if rerr := r2gValidateStreamCore(resp, "response.in_progress.response", "in_progress"); rerr != nil {
+			return rerr
+		}
+		if rawID, ok := resp["id"]; ok && !isNull(rawID) {
+			var id string
+			if err := json.Unmarshal(rawID, &id); err != nil || strings.TrimSpace(id) == "" {
+				return bad
+			}
+			if s.responseID != "" && id != s.responseID {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream stream changed its response identity"}
+			}
+		}
+	}
+	return nil
+}
+
+// r2gValidateStreamCore validates core response members when present in a
+// streaming start/progress payload. Absent members are allowed (legacy
+// minimal id-only start); provided members must match the canonical
+// envelope semantics. expectedStatus constrains status when present.
+func r2gValidateStreamCore(resp map[string]json.RawMessage, what, expectedStatus string) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	if rawObj, ok := resp["object"]; ok && !isNull(rawObj) {
+		var o string
+		if err := json.Unmarshal(rawObj, &o); err != nil || o != "response" {
+			return bad
+		}
+	}
+	if rawModel, ok := resp["model"]; ok && !isNull(rawModel) {
+		var m string
+		if err := json.Unmarshal(rawModel, &m); err != nil || strings.TrimSpace(m) == "" {
+			return bad
+		}
+	}
+	if rawSt, ok := resp["status"]; ok && !isNull(rawSt) {
+		var st string
+		if err := json.Unmarshal(rawSt, &st); err != nil {
+			return bad
+		}
+		if expectedStatus != "" && st != expectedStatus {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream sent contradictory terminal state"}
+		}
+		switch st {
+		case "in_progress", "completed", "incomplete":
+		default:
+			return bad
+		}
+	}
+	if rawCreated, ok := resp["created_at"]; ok && !isNull(rawCreated) {
+		if rerr := r2cValidateCreatedAt(rawCreated); rerr != nil {
+			return bad
+		}
+	}
+	if rawErr, ok := resp["error"]; ok && !isNull(rawErr) {
+		var errObj map[string]json.RawMessage
+		if err := json.Unmarshal(rawErr, &errObj); err != nil {
+			return bad
+		}
+		if len(errObj) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream reported an error"}
+		}
+	}
+	if rawDet, ok := resp["incomplete_details"]; ok && !isNull(rawDet) {
+		var det map[string]json.RawMessage
+		if err := json.Unmarshal(rawDet, &det); err != nil || det == nil {
+			return bad
+		}
+	}
+	if rawOut, ok := resp["output"]; ok && !isNull(rawOut) {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(rawOut, &arr); err != nil || arr == nil {
+			return bad
+		}
+	}
+	_ = what
+	return nil
+}
+

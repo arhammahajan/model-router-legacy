@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,105 +16,83 @@ func r2gEV(name, data string) string {
 
 func r2gCreated(seq int) string {
 	return r2gEV("response.created",
-		`{"type":"response.created","sequence_number":`+r2gitoa(seq)+`,"response":{"id":"resp_1"}}`)
+		`{"type":"response.created","sequence_number":`+strconv.Itoa(seq)+`,"response":{"id":"resp_1"}}`)
 }
 
 func r2gProgress(seq int) string {
 	return r2gEV("response.in_progress",
-		`{"type":"response.in_progress","sequence_number":`+r2gitoa(seq)+`,"response":{"id":"resp_1"}}`)
+		`{"type":"response.in_progress","sequence_number":`+strconv.Itoa(seq)+`,"response":{"id":"resp_1"}}`)
 }
 
 func r2gMsgAdded(seq, idx int, id string) string {
 	return r2gEV("response.output_item.added",
-		`{"type":"response.output_item.added","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_item.added","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item":{"type":"message","id":"`+id+`","status":"in_progress","role":"assistant","content":[]}}`)
 }
 
 func r2gPartAdded(seq, idx int, item string) string {
 	return r2gEV("response.content_part.added",
-		`{"type":"response.content_part.added","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.content_part.added","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]}}`)
 }
 
 func r2gDelta(seq, idx int, item, delta string) string {
 	return r2gEV("response.output_text.delta",
-		`{"type":"response.output_text.delta","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_text.delta","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","content_index":0,"delta":`+quoted(delta)+`,"logprobs":[]}`)
 }
 
 func r2gTextDone(seq, idx int, item, text string) string {
 	return r2gEV("response.output_text.done",
-		`{"type":"response.output_text.done","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_text.done","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","content_index":0,"text":`+quoted(text)+`,"logprobs":[]}`)
 }
 
 func r2gPartDone(seq, idx int, item, text string) string {
 	return r2gEV("response.content_part.done",
-		`{"type":"response.content_part.done","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.content_part.done","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","content_index":0,"part":{"type":"output_text","text":`+quoted(text)+`,"annotations":[],"logprobs":[]}}`)
 }
 
 func r2gItemDoneMsg(seq, idx int, id, text string) string {
 	return r2gEV("response.output_item.done",
-		`{"type":"response.output_item.done","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_item.done","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item":{"type":"message","id":"`+id+`","status":"completed","role":"assistant",`+
 			`"content":[{"type":"output_text","text":`+quoted(text)+`,"annotations":[],"logprobs":[]}]}}`)
 }
 
 func r2gCallAdded(seq, idx int, item, call, name string) string {
 	return r2gEV("response.output_item.added",
-		`{"type":"response.output_item.added","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_item.added","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item":{"type":"function_call","id":"`+item+`","call_id":"`+call+`","name":"`+name+`",`+
 			`"arguments":"","status":"in_progress"}}`)
 }
 
 func r2gArgsDelta(seq, idx int, item, delta string) string {
 	return r2gEV("response.function_call_arguments.delta",
-		`{"type":"response.function_call_arguments.delta","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.function_call_arguments.delta","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","delta":`+quoted(delta)+`}`)
 }
 
 func r2gArgsDone(seq, idx int, item, args string) string {
 	return r2gEV("response.function_call_arguments.done",
-		`{"type":"response.function_call_arguments.done","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.function_call_arguments.done","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item_id":"`+item+`","arguments":`+quoted(args)+`}`)
 }
 
 func r2gItemDoneCall(seq, idx int, item, call, name, args string) string {
 	return r2gEV("response.output_item.done",
-		`{"type":"response.output_item.done","sequence_number":`+r2gitoa(seq)+`,"output_index":`+r2gitoa(idx)+
+		`{"type":"response.output_item.done","sequence_number":`+strconv.Itoa(seq)+`,"output_index":`+strconv.Itoa(idx)+
 			`,"item":{"type":"function_call","id":"`+item+`","call_id":"`+call+`","name":"`+name+`",`+
 			`"arguments":`+quoted(args)+`,"status":"completed"}}`)
 }
 
 func r2gTerminal(seq int, kind, status, det, output string) string {
 	return r2gEV("response."+kind,
-		`{"type":"response.`+kind+`","sequence_number":`+r2gitoa(seq)+`,"response":{`+
+		`{"type":"response.`+kind+`","sequence_number":`+strconv.Itoa(seq)+`,"response":{`+
 			`"id":"resp_1","object":"response","created_at":1746989954.0,"model":"gpt-x",`+
 			`"status":`+status+`,"error":null,"incomplete_details":`+det+`,`+
 			`"output":`+output+`,"usage":`+r2gUsage()+`}}`)
-}
-
-func r2gitoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b [20]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
 }
 
 func quoted(s string) string {
@@ -294,4 +273,145 @@ func TestResponsesToGeminiStreamBounds(t *testing.T) {
 		t.Fatalf("oversize args must fail")
 	}
 	_ = io.Discard
+}
+
+// Terminal never repeats streamed text; tools emit at done preserving order.
+func TestResponsesToGeminiTerminalNoRepeat(t *testing.T) {
+	stream := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+		r2gDelta(3, 0, "msg_1", "hello") + r2gTextDone(4, 0, "msg_1", "hello") +
+		r2gPartDone(5, 0, "msg_1", "hello") + r2gItemDoneMsg(6, 0, "msg_1", "hello") +
+		r2gTerminal(7, "completed", `"completed"`, `null`,
+			`[{"type":"message","id":"msg_1","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":[]}]}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	var joined strings.Builder
+	for _, line := range strings.Split(out.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var obj struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range obj.Candidates {
+			for _, p := range c.Content.Parts {
+				joined.WriteString(p.Text)
+			}
+		}
+	}
+	if joined.String() != "hello" {
+		t.Fatalf("terminal repeated text: %q", joined.String())
+	}
+}
+
+// Terminal item identity must match added/done.
+func TestResponsesToGeminiTerminalItemID(t *testing.T) {
+	stream := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+		r2gDelta(3, 0, "msg_1", "hi") + r2gTextDone(4, 0, "msg_1", "hi") +
+		r2gPartDone(5, 0, "msg_1", "hi") + r2gItemDoneMsg(6, 0, "msg_1", "hi") +
+		r2gTerminal(7, "completed", `"completed"`, `null`,
+			`[{"type":"message","id":"changed","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"hi","annotations":[],"logprobs":[]}]}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr == nil {
+		t.Fatal("changed terminal item id must fail")
+	}
+}
+
+// Created/progress phases enforce envelope, identity and event/type agreement.
+func TestResponsesToGeminiCreatedEnvelope(t *testing.T) {
+	base := r2gCreated(0) + r2gMsgAdded(1, 0, "msg_1") + r2gPartAdded(2, 0, "msg_1") +
+		r2gDelta(3, 0, "msg_1", "hi") + r2gTextDone(4, 0, "msg_1", "hi") +
+		r2gPartDone(5, 0, "msg_1", "hi") + r2gItemDoneMsg(6, 0, "msg_1", "hi") +
+		r2gTerminal(7, "completed", `"completed"`, `null`,
+			`[{"type":"message","id":"msg_1","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"hi","annotations":[],"logprobs":[]}]}]`)
+	_ = base
+	badCreated := strings.Replace(base, `"response":{"id":"resp_1"}`,
+		`"response":{"id":"resp_1","background":true}`, 1)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(badCreated), &out, nil); rerr == nil {
+		t.Fatal("created background:true must fail")
+	}
+	malformed := "event: response.created\ndata: {\"type\":17,\"sequence_number\":0,\"response\":{\"id\":\"resp_1\"}}\n\n"
+	var out2 bytes.Buffer
+	tr2 := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr2.Translate(strings.NewReader(malformed), &out2, nil); rerr == nil {
+		t.Fatal("numeric type must fail, not fall back to event name")
+	}
+	mismatch := "event: response.created\ndata: {\"type\":\"response.in_progress\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\"}}\n\n"
+	var out3 bytes.Buffer
+	tr3 := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr3.Translate(strings.NewReader(mismatch), &out3, nil); rerr == nil {
+		t.Fatal("event/data type mismatch must fail")
+	}
+}
+
+// Terminal function calls reuse canonical item semantics.
+func TestResponsesToGeminiTerminalNamespace(t *testing.T) {
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_1", "call1", "f") +
+		r2gArgsDelta(2, 0, "fc_1", "{}") + r2gArgsDone(3, 0, "fc_1", "{}") +
+		r2gItemDoneCall(4, 0, "fc_1", "call1", "f", "{}") +
+		r2gTerminal(5, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_1","call_id":"call1","name":"f",`+
+				`"arguments":"{}","status":"completed","namespace":"private"}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr == nil {
+		t.Fatal("terminal namespace must fail")
+	}
+}
+
+// Tool-first streams preserve index order with immediate text flushing.
+func TestResponsesToGeminiToolFirstOrder(t *testing.T) {
+	stream := r2gCreated(0) + r2gProgress(1) +
+		r2gCallAdded(2, 0, "fc_1", "call1", "f") + r2gArgsDelta(3, 0, "fc_1", `{"a":1}`) +
+		r2gArgsDone(4, 0, "fc_1", `{"a":1}`) + r2gItemDoneCall(5, 0, "fc_1", "call1", "f", `{"a":1}`) +
+		r2gMsgAdded(6, 1, "msg_1") + r2gPartAdded(7, 1, "msg_1") +
+		r2gDelta(8, 1, "msg_1", "hello") + r2gTextDone(9, 1, "msg_1", "hello") +
+		r2gPartDone(10, 1, "msg_1", "hello") + r2gItemDoneMsg(11, 1, "msg_1", "hello") +
+		r2gTerminal(12, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_1","call_id":"call1","name":"f","arguments":"{\"a\":1}","status":"completed"},`+
+				`{"type":"message","id":"msg_1","status":"completed","role":"assistant",`+
+				`"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":[]}]}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("translate: %v", rerr)
+	}
+	s := out.String()
+	if strings.Index(s, "functionCall") > strings.Index(s, `"text":"hello"`) {
+		t.Fatalf("tool must precede later text: %s", s)
+	}
+}
+
+// Malformed model args map to omission, not envelope 502; bounds stay 502.
+func TestResponsesToGeminiStreamMalformedArgs(t *testing.T) {
+	stream := r2gCreated(0) + r2gCallAdded(1, 0, "fc_1", "c1", "f") +
+		r2gArgsDelta(2, 0, "fc_1", "oops") + r2gArgsDone(3, 0, "fc_1", "oops") +
+		r2gItemDoneCall(4, 0, "fc_1", "c1", "f", "oops") +
+		r2gTerminal(5, "completed", `"completed"`, `null`,
+			`[{"type":"function_call","id":"fc_1","call_id":"c1","name":"f","arguments":"oops","status":"completed"}]`)
+	var out bytes.Buffer
+	tr := &ResponsesToGeminiSSETranslator{PublicModel: "m", Limits: DefaultLimits()}
+	if rerr := tr.Translate(strings.NewReader(stream), &out, nil); rerr != nil {
+		t.Fatalf("malformed args must not fail stream: %v", rerr)
+	}
+	if !strings.Contains(out.String(), "MALFORMED_FUNCTION_CALL") {
+		t.Fatalf("want MALFORMED_FUNCTION_CALL: %s", out.String())
+	}
 }
