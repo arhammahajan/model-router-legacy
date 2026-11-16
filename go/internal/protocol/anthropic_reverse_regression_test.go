@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -316,23 +317,84 @@ func TestReverseStreamingIdentityAndTrailing(t *testing.T) {
 	if _, rerr := runChatStream(t, tooLongN, DefaultLimits()); rerr == nil {
 		t.Fatalf("overlong name must fail")
 	}
-	// trailing data after DONE cannot succeed
+	// Bytes after the protocol terminal belong to the next generation and
+	// are left unread: the translator returns promptly after [DONE] without
+	// requiring EOF, so trailing frames and a second DONE marker are ignored
+	// rather than invented as a second error after message_stop.
 	trailing := chatChunk(`{"content":"hi"}`, "", "") + chatChunk(`{}`, "stop", "") +
 		chatUsageChunk(usage) + "data: [DONE]\n\n" + chatChunk(`{"content":"late"}`, "", "")
 	outT, rerr := runChatStream(t, trailing, DefaultLimits())
-	if rerr == nil {
-		t.Fatalf("trailing data after DONE must fail")
+	if rerr != nil {
+		t.Fatalf("trailing data after DONE must be left unread, got %v", rerr)
 	}
-	_ = outT
-	// duplicate DONE cannot succeed
+	if strings.Count(outT, "event: message_stop") != 1 {
+		t.Fatalf("terminal must emit exactly one message_stop:\n%s", outT)
+	}
+	// duplicate DONE is likewise beyond the terminal and left unread
 	dupDone := chatChunk(`{"content":"hi"}`, "", "") + chatChunk(`{}`, "stop", "") +
 		chatUsageChunk(usage) + "data: [DONE]\n\n" + "data: [DONE]\n\n"
-	if _, rerr := runChatStream(t, dupDone, DefaultLimits()); rerr == nil {
-		t.Fatalf("duplicate DONE must fail")
+	outD, rerr := runChatStream(t, dupDone, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("duplicate DONE beyond terminal must be left unread, got %v", rerr)
+	}
+	if strings.Count(outD, "event: message_stop") != 1 {
+		t.Fatalf("terminal must emit exactly one message_stop:\n%s", outD)
 	}
 	// incomplete fragment (id without name) at finish is rejected
 	incomplete := chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"arguments":"{}"}}]}`, "", "") + term()
 	if _, rerr := runChatStream(t, incomplete, DefaultLimits()); rerr == nil {
 		t.Fatalf("incomplete identity must fail")
+	}
+}
+
+// strictTerminalReader supplies a complete valid terminal sequence and then
+// fails any further Read: it proves Translate returns promptly after [DONE]
+// without draining to EOF or probing for bytes beyond the terminal.
+type strictTerminalReader struct {
+	data       []byte
+	off        int
+	extraReads int
+}
+
+func (r *strictTerminalReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.data) {
+		r.extraReads++
+		return 0, errors.New("read past terminal marker")
+	}
+	n := copy(p, r.data[r.off:])
+	r.off += n
+	return n, nil
+}
+
+func TestReverseTerminalPromptReturn(t *testing.T) {
+	usage := `{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}`
+	upstream := chatChunk(`{"content":"hi"}`, "", "") +
+		chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	r := &strictTerminalReader{data: []byte(upstream)}
+	var sb strings.Builder
+	tr := &ChatToAnthropicSSETranslator{PublicModel: "public", Limits: DefaultLimits()}
+	if rerr := tr.Translate(r, &sb, nil); rerr != nil {
+		t.Fatalf("terminal must return nil promptly, got %v (extraReads=%d)", rerr, r.extraReads)
+	}
+	out := sb.String()
+	if got := strings.Count(out, "event: message_stop"); got != 1 {
+		t.Fatalf("must emit exactly one message_stop, got %d:\n%s", got, out)
+	}
+	if r.extraReads != 0 {
+		t.Fatalf("must not read past [DONE], extraReads=%d", r.extraReads)
+	}
+}
+
+func TestReversePreterminalMalformedNoSuccess(t *testing.T) {
+	usage := `{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}`
+	term := chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	// Malformed JSON before any terminal marker must fail without success.
+	bad := "data: not-json\n\n" + term
+	out, rerr := runChatStream(t, bad, DefaultLimits())
+	if rerr == nil {
+		t.Fatalf("preterminal malformed chunk must fail")
+	}
+	if strings.Contains(out, "message_stop") {
+		t.Fatalf("preterminal failure must not emit message_stop:\n%s", out)
 	}
 }

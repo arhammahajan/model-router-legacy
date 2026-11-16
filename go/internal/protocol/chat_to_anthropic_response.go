@@ -496,13 +496,13 @@ type ctaToolCall struct {
 }
 
 // Translate reads Chat SSE from r and writes Anthropic SSE events to w,
-// calling flush after each frame. It returns nil only after a complete
+// calling flush after each frame. It returns nil promptly after a complete
 // terminal sequence (finish_reason, terminal usage, [DONE]) with all blocks
-// closed and a clean EOF; any truncation, missing usage, unfinished tool
-// identity, invalid tool arguments, duplicate terminal markers, trailing
-// data after [DONE], or unrepresentable event is an error. After [DONE] the
-// translator drains to EOF so trailing invalid chunks cannot be silently
-// accepted as success.
+// closed; EOF is not required after the protocol terminal and bytes after
+// the terminal marker belong to the next generation and are left unread.
+// Any truncation, missing usage, unfinished tool identity, invalid tool
+// arguments, duplicate preterminal markers, or unrepresentable event is an
+// error. No second error is invented after a successful message_stop.
 func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	t.id = newAnthropicMessageID()
 	t.textIdx = -1
@@ -546,6 +546,11 @@ func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush
 			}
 			if rerr := emit(); rerr != nil {
 				return rerr
+			}
+			if t.done {
+				// Protocol terminal reached: return without requiring
+				// EOF. Bytes after [DONE] belong to the next generation.
+				return nil
 			}
 			continue
 		}
@@ -616,15 +621,7 @@ func (t *ChatToAnthropicSSETranslator) failAfterCommit(w io.Writer, flush func()
 
 func (t *ChatToAnthropicSSETranslator) handlePayload(data string, w io.Writer, flush func()) *RouterError {
 	if data == "[DONE]" {
-		if t.done {
-			return &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: "Upstream stream sent a duplicate terminal marker"}
-		}
 		return t.handleDone(w, flush)
-	}
-	if t.done {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream sent events after completion"}
 	}
 	var chunk map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &chunk); err != nil || chunk == nil {
@@ -673,10 +670,6 @@ func (t *ChatToAnthropicSSETranslator) handlePayload(data string, w io.Writer, f
 }
 
 func (t *ChatToAnthropicSSETranslator) handleUsage(raw json.RawMessage) *RouterError {
-	if t.done {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: "Upstream stream sent events after completion"}
-	}
 	// Usage is terminal accounting: it must arrive after the finish marker,
 	// exactly once. Usage before finish, duplicate usage chunks, or counter
 	// regressions never succeed.
