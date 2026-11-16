@@ -431,7 +431,7 @@ are malformed requests (400 in both modes), before destination loss planning.
 
 Typed IR only (`internal/protocol`); same no-`map[string]any` rule. Claimed
 scope is ordinary text plus ordinary JSON-schema function tools only: no
-media/reasoning variants, no tool/reasoning expansion, unknown blocks are
+media/reasoning variants, no tool/reasoning expansion, unknown source blocks are
 400 in both modes. Response translators run from the upstream dialect back
 to the client; the names follow the upstream source, not the ingress:
 
