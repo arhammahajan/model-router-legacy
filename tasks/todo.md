@@ -75,7 +75,7 @@ Milestone-3 native slice (this worktree):
   with explicit-`true` strict diagnosed as loss; nonzero upstream
   thought/tool-use accounting refused while Chat scalar `reasoning_tokens`
   maps forward to `thoughtsTokenCount`; every terminal carries its own
-  usage (SSE returns at finish, array requires `]` + EOF, Chat downstream
+  usage (SSE returns at finish, array requires `]` without waiting for EOF, Chat downstream
   usage arrives as a separate empty-choices chunk under `include_usage`);
   translated JSON bounded by `max_body_bytes` after translation plus
   frame/argument/aggregate caps; genuine model-malformed args → 200 +

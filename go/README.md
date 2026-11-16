@@ -105,7 +105,7 @@ entry).
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
 selects lossy), `auth_header`, `count_tokens` (anthropic only).
-`session_header`, `session_source_headers` and `session_prompt_cache_key` are
+`session_header`, `session_source_headers`, `session_prompt_cache_key` and `session_missing` are
 **rejected at startup**: session affinity is milestone 4.
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
@@ -266,8 +266,8 @@ the `[A-Za-z0-9_-]{1,64}` grammar constrains function *names* only). Only a
 missing id mints a router-local compatibility identity (`gdec-N` on ingress
 decode, `g2c-call-n` on the complete response path). The complete path
 reserves every supplied id in the request before minting so a minted name
-never collides; the stream path skips seen and later-supplied ids and fails
-closed on collision. The router never invents provider-private signatures or
+never collides; the stream path skips already-seen ids and fails closed if
+a later supplied id collides. The router never invents provider-private signatures or
 opaque resource ids.
 
 Request direction notes: Gemini ingress decodes closed camelCase/snake_case
@@ -280,7 +280,7 @@ fields). `FunctionResponsePart` accepts only `inlineData`
 exactly one payload, plus the closed optional enum/string members;
 anything else is malformed 400 in both modes. The same malformed-vs-loss
 rule holds for part metadata: enum-typed members outside their contract
-(`scheduling`, media enums, mime types) and string-vs-part confusions
+(`scheduling` and media enums), malformed MIME-type fields and string-vs-part confusions
 (a string where a Part object is required) are 400 in both modes, never
 loss records. Gemini response thought parts/signatures, opaque signatures,
 media, executable code, server tools, grounding/citation payloads, logprobs
@@ -294,7 +294,7 @@ Response terminal rules: every terminal — JSON, SSE, and JSON-array — must
 carry its own usage; a finish without terminal usage is 502, never an
 underreported total. SSE returns promptly at the finish chunk without waiting
 for EOF; the JSON array requires its closing `]` with no trailing comma and
-waits for EOF. Chat downstream emits usage as a separate empty-choices chunk
+returns without waiting for EOF. Chat downstream emits usage as a separate empty-choices chunk
 when `include_usage` is true (`"usage": null` on ordinary chunks); a terminal
 without usage fails instead of underreporting. Genuinely model-malformed
 Chat tool arguments map to a Gemini 200 with `MALFORMED_FUNCTION_CALL` as
@@ -508,12 +508,8 @@ Python mismatch is an equivalent wire-form difference, not a product bug.
 Also recorded: both `*_sse_truncated` cases (Python fabricates `completed` /
 `[DONE]` after truncation) and the three tightened pre-commit 502 cases
 (Python returns raw-exception 500s, one echoing a traceback + upstream
-secret). The `noonnoon` tool-result duplication seen on the Go
-`chat_to_responses_tools` wire (`input.2.output` carrying the content twice)
-is a protocol-decode observation owned by the codec agent, not asserted as
-correct: the case pins the string wire form, call-ID identity and numeric
-argument identity, and matches the content by containment until the codec
-correction lands.
+secret). Tool-result regression tests pin exact content preservation,
+including empty and Unicode strings; no duplication is accepted as correct.
 
 Python remains the production baseline; the Go conformance set documents
 review fixes (large-integer preservation, header isolation, gzip handling,

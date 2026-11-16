@@ -16,8 +16,8 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    `GET /livez`, `GET /readyz`, stub route table. Acceptance: `go build ./...`, `go vet ./...` clean. [done]
 2. **Config subset** — TOML subset parser covering `config.example.toml` shape used by M1/M2:
    `[server]` (auth, limits, timeouts), `[retry]`, `[providers.*]` (dialect, base_url, credentials,
-   headers, timeout, compatibility/lossy, count_tokens rejected on non-anthropic, session fields
-   only enforced for the M2 path), `[[models]]` (name/provider/model/aliases). Unknown/unsupported
+   headers, timeout, compatibility/lossy, count_tokens rejected on non-anthropic, session policy
+   rejected until milestone 4), `[[models]]` (name/provider/model/aliases). Unknown/unsupported
    keys → explicit startup error with migration hint, never silent ignore. Acceptance: example config
    validates; unsupported `litellm_kwargs` rejected with message. [done]
 3. **Typed IR + Chat→Anthropic request translation** — typed messages/content blocks, ordinary function
@@ -40,7 +40,7 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    Acceptance: fake-upstream tests for auth isolation, deadline, 503 overload, redirect refusal. [done]
 7. **Conformance runner** — portable external runner (Python, stdlib only) that launches Python or Go
    backend + fake upstream, asserts upstream wire requests and client-visible output. Acceptance:
-   runner passes vs Python; same cases pass vs Go. [done]
+   Go cases pass; Python comparisons record intentional design divergences. [done]
 8. **Docs** — `go/README.md`: commands, supported config subset, behavior changes vs Python, unsupported
    features (other dialect pairs, discovery/catalog/affinity/tool-counting/full operational parity/search).
    No full-rewrite claims. [done; kept current per slice]
@@ -68,7 +68,8 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    ```bash
    go build ./... && go vet ./... && gofmt -l internal cmd  # empty
    go test -count=1 ./... && go test -race -count=1 ./...
-   python3 ../go/conformance/run.py --list  # runner is source of count
+   go build -o /tmp/model-router-go ./cmd/model-router
+   python3 conformance/run.py --backend go --go-bin /tmp/model-router-go
    ```
    [done in this worktree; raw-listener admission integrated (HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; both Chat↔Anthropic bridges routed with protocol corrections integrated; reverse terminal fix integrated (valid finish + terminal usage + `[DONE]` ends the reverse stream without waiting for EOF, trailing bytes in the same response body ignored, upstream body closed)]
 
@@ -89,7 +90,7 @@ integrated or routed here and are not marked done.
 10. **Responses→Chat** — done (server `responses_to_chat` disposition:
     decode via `DecodeResponsesRequest`, policy via provider compatibility
     only, encode once via `EncodeChatRequest`; JSON via
-    `TranslateResponsesJSONToChat`; commitment-aware SSE with lazy committer,
+    `TranslateChatJSONToResponses`; commitment-aware SSE with lazy committer,
     typed pre-commit 502/504, post-commit single `response.failed` reusing
     the committed ID + next sequence, no fabricated `completed`). [done]
 11. **Responses→Anthropic** — done (server `responses_to_anthropic`
@@ -113,9 +114,8 @@ integrated or routed here and are not marked done.
     upstream `Content-Type` (SSE vs JSON array, never body sniffing) into the
     shared lazy Chat committer with silent post-commit abort, typed
     pre-commit 502/504, no `[DONE]`; post-translation JSON body bound to
-    `max_body_bytes`). Genuinely model-malformed args map to 200 +
-    `MALFORMED_FUNCTION_CALL` per the documented finish contract; envelope,
-    bound, and truncation failures stay 502/abort. [done]
+    `max_body_bytes`); envelope, bound, and truncation failures stay
+    502/abort. [done]
 14b. **Integrated review verification** — full Go conformance suite, runner
     unit tests, fresh Go race tests, build, vet and formatting checks pass.
     Responses configuration echoes come from the validated plan; source tool
