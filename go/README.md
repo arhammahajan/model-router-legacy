@@ -1,10 +1,12 @@
-# model-router-go (milestones 1–2)
+# model-router-go (milestones 1–2, partial)
 
 A separate Go executable alongside the pinned Python router. It implements
 **one route shape**: OpenAI Chat ingress (`POST /v1/chat/completions`) to an
 **Anthropic** upstream, plus a native Chat→Chat passthrough scaffold. This is a
-development milestone, not a rewrite claim: other dialect pairs, discovery,
-affinity, token counting and full operational parity are later milestones.
+development milestone, not a rewrite claim and not a full milestones-1–2
+cutover: other dialect pairs, discovery, affinity, token counting and full
+operational parity are later milestones, and several contracts below remain
+partial (see “Limits remaining” and “Not implemented”).
 
 Toolchain baseline: **Go 1.24** (`go build ./...`), stdlib only — no external
 dependencies. Source lives in `go/` so the existing Python entry points are
@@ -23,7 +25,8 @@ go build -o model-router-go ./cmd/model-router
 
 Flags `--host`/`--port` override `server.host`/`server.port` (used by the
 conformance runner for ephemeral ports). Shutdown: SIGINT/SIGTERM stops new
-work, allows a 10s drain, then exits. Exit codes: 0 ok, 1 config/runtime
+work, allows a bounded drain (10s), then force-closes remaining connections
+and idle upstream pools before exit. Exit codes: 0 ok, 1 config/runtime
 error, 2 flag misuse.
 
 Never point this at a config holding real credentials for a quick test: use
@@ -52,16 +55,18 @@ Chat ingress dispatches on the resolved route:
 `[server]`: `host`, `port`, `auth_mode` (`none`|`required`), `api_keys`,
 `allow_dynamic_routes`, `max_body_bytes`, `max_connections`,
 `max_generations`, `header_read_timeout`, `body_read_timeout`,
-`write_timeout`, `bearer_session_compat` (accepted; session affinity itself is
-not implemented — see below). `MODEL_ROUTER_API_KEY(S)` env fallback mirrors
-Python.
+`write_timeout`, `bearer_session_compat` (accepted but ignored: no session
+affinity behavior in this build — see below). `MODEL_ROUTER_API_KEY(S)` env
+fallback mirrors Python.
 
 `[retry]`: `max_attempts` (1–20), `statuses` (only 429/5xx), `connect_errors`,
-`backoff_base`, `backoff_max`, `deadline` (absolute, covers attempts, backoff
-and full stream time).
+`backoff_base`, `backoff_max`, `deadline` (absolute, covering preparation,
+attempts, backoff and full stream consumption; the clock starts at handler
+entry).
 
 `[providers.*]`: `dialect` (`openai-chat`, `openai-responses`, `anthropic`,
-`gemini` — only the first two route kinds execute in this build), `base_url`,
+`gemini` — only `openai-chat` (native) and `anthropic` (translated) execute
+in this build), `base_url`,
 `api_key`/`api_key_env`/`api_key_file`, `headers` (trusted static headers),
 `timeout`, `compatibility` (`strict`|`lossy`; legacy `drop_params=true`
 selects lossy), `auth_header`, `count_tokens` (anthropic only).
@@ -100,7 +105,10 @@ translation with HTTP 502 — including in lossy mode. A truncated stream never
 produces a success marker.
 
 Bounds: request/response bodies at `max_body_bytes`; one SSE frame 8 MiB; one
-accumulated tool-argument field 1 MiB; 8 MiB total per stream; 1024 tool calls.
+accumulated tool-argument field 1 MiB; 8 MiB total accumulated tool arguments
+per stream (`MaxStreamArgsChars` — not total stream bytes, which are bounded
+by `max_body_bytes` for non-streams and the absolute deadline for streams);
+1024 tool calls.
 
 ## Transport and security posture
 
@@ -108,18 +116,43 @@ accumulated tool-argument field 1 MiB; 8 MiB total per stream; 1024 tool calls.
   compare) or `auth_mode = "none"`. Client credentials are never forwarded.
 - Upstream credential is always the provider config (stripped); empty keys
   send the `model-router-no-auth` placeholder. Anthropic default
-  `x-api-key`, OpenAI default Bearer; `auth_header` overrides.
-- Trusted provider headers win over inbound opt-ins; auth wins last. Client
-  auth, hop-by-hop, cookies, quota/billing attribution and representation
-  headers are dropped. Only destination-dialect `anthropic-version` is added.
+  `x-api-key`, OpenAI default Bearer; `auth_header` overrides. All other
+  credential header names are scrubbed before the selected credential is
+  applied, so provider statics cannot leave a second credential.
+- Native requests forward reviewed inbound headers; bridged (Chat→Anthropic)
+  requests forward only destination-dialect opt-ins (`anthropic-version`,
+  `anthropic-beta`). In both paths Connection-nominated headers, session
+  identities (no session policy in this build), idempotency keys, auth,
+  cookies, quota/billing attribution and representation headers are dropped.
+  Provider statics override inbound opt-ins; auth wins last; framing
+  (`Content-Type: application/json`, `Accept-Encoding: identity`) is enforced.
+  Request `GetBody` is cleared so the HTTP layer cannot hidden-replay a
+  generation outside the explicit retry policy.
+- Upstream timeouts: per-attempt work is bounded by `providers.*.timeout`
+  clamped to the remaining absolute deadline; context/deadline expiry surfaces
+  as HTTP 504 precommit and is never retried. Stream request contexts live
+  until the body closes; pool cancellation is isolated on a dedicated
+  transport with environment proxy selection preserved.
 - Redirects are refused (never followed). One attempt by default; configured
   statuses and pre-send connection failures retry with jittered backoff and
   `Retry-After` (minimum) inside the absolute deadline. Anything ambiguous —
-  timeouts, truncated responses, started output — is never replayed.
-- Admission: `max_connections` (HTTP level) and `max_generations` (no queue;
-  overload is an immediate HTTP 503 `overloaded`).
+  timeouts, truncated responses (including truncated error bodies), started
+  output — is never replayed. Exhausted retries preserve status/body and
+  `Retry-After`/`RateLimit-*` hints; unaffordable `Retry-After` is a 504.
+  Upstream `Content-Encoding` is decoded bounded (`gzip`) or refused
+  (`br` et al.) before commit; encoded bytes are never forwarded with the
+  encoding stripped.
+- Admission: `max_connections` is a handler-level bound after headers (raw
+  listener admission remains unimplemented); `max_generations` (no queue;
+  overload is an immediate HTTP 503 `overloaded`). HTTP server sets
+  `ReadHeaderTimeout`, `IdleTimeout` (60s) and `MaxHeaderBytes` (1MiB); body
+  and downstream write deadlines are per-request and reset for keep-alive
+  reuse. Downstream flush failures cancel upstream work and terminate the
+  stream without a success marker.
 - Upstream error statuses are preserved downstream (native: status+body;
-  translated: status with a bounded sanitized excerpt). Structured logs carry
+  translated: status with a stable sanitized message — raw upstream bodies
+  are never copied into translated errors). Retry/rate-limit hints are the
+  only upstream headers forwarded on errors. Structured logs carry
   route/dialect/status/duration only — no content, sessions or secrets.
 
 ## Intentional behavior changes vs the Python baseline
@@ -137,6 +170,15 @@ accumulated tool-argument field 1 MiB; 8 MiB total per stream; 1024 tool calls.
 5. Transport errors after dispatch are never retried; only refused
    connections/DNS failures (pre-send) and configured statuses replay.
 
+## Limits remaining (not full milestones 1–2)
+
+- Raw listener-level connection admission is unimplemented; `max_connections`
+  bounds handlers after headers. Bearer session compat is accepted but
+  ignored (no affinity); tool-history numeric fidelity on translated paths is
+  owned by the protocol worker.
+- `bearer_session_compat=true` currently has no effect; a future config
+  change will reject enabling it until affinity lands (milestone 4).
+
 ## Not implemented (later milestones)
 
 Other ingress/upstream dialect pairs and all cross-protocol directions except
@@ -152,11 +194,15 @@ approximation.
 ```bash
 go build ./... && go vet ./... && go test ./...          # unit + fake-upstream
 go test -race ./...                                       # concurrency checks
-python3 conformance/run.py --backend go --go-bin ./model-router-go
-python3 conformance/run.py --backend python               # baseline; 9/10 —
-                                                          # chat_sse_truncated
-                                                          # documents change (1)
+python3 conformance/run.py --backend go --go-bin ./model-router-go   # 17/17
 ```
+
+Python remains the production baseline; the Go conformance set documents
+review fixes (large-integer preservation, header isolation, gzip handling,
+sanitized errors, retry exhaustion, unaffordable Retry-After). Python
+validation/translation/retry/count_tokens were parent-verified with
+`env -u MODEL_ROUTER_API_KEY -u MODEL_ROUTER_API_KEYS`; no live-router
+credential or log claims are made here.
 
 Conformance cases (`conformance/cases/*.json`) assert upstream wire requests
 and client-visible output for both executables; see `run.py --list`.
