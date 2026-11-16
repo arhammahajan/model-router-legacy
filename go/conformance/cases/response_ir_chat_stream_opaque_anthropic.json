@@ -1,0 +1,74 @@
+{
+ "name": "response_ir_chat_stream_opaque_anthropic",
+ "_comment": "INTENTIONAL RED (baseline bug): opaque Chat-supplied call IDs containing characters outside the tool-name grammar (colon/space) must be restored verbatim like the complete row and the Gemini stream path accept them. The Chat-stream Anthropic/Responses translators instead impose validateToolName on call IDs (chat_to_responses_response.go emitResponsesToolFragment; same misuse on the Anthropic path) and fail the stream. Baseline: pre-commit HTTP 502. Expected here: HTTP 200 with verbatim IDs.",
+ "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"bridge-chat\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
+ "upstream": {
+  "status": 200,
+  "sse_frames": [
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n",
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call:up 1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{\\\"tz\\\":\\\"UTC\\\",\\\"n\\\":90071992547\"}}]},\"finish_reason\":null}]}\n\n",
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"40993}\"}}]},\"finish_reason\":null}]}\n\n",
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call:up 2\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+   "data: {\"id\":\"chatcmpl-uopq\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7,\"total_tokens\":19}}\n\n",
+   "data: [DONE]\n\n"
+  ]
+ },
+ "request": {
+  "method": "POST",
+  "path": "/v1/messages",
+  "body": {
+   "model": "bridge-chat",
+   "max_tokens": 64,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "stream": true,
+   "tools": [
+    {
+     "name": "get_time",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "get_weather",
+     "input_schema": {
+      "type": "object"
+     }
+    }
+   ]
+  }
+ },
+ "expect": {
+  "status": 200,
+  "client_text_contains": [
+   "\"id\":\"call:up 1\"",
+   "\"id\":\"call:up 2\"",
+   "\"stop_reason\":\"tool_use\""
+  ],
+  "client_text_absent": [
+   "[DONE]",
+   "event: error"
+  ],
+  "upstream": {
+   "path": "/chat/completions",
+   "exact_requests": 1,
+   "body": {
+    "paths": {
+     "stream": true
+    }
+   }
+  },
+  "sse": {
+   "integrity": "anthropic",
+   "joined_tool_args": {
+    "0": "{\"tz\":\"UTC\",\"n\":9007199254740993}",
+    "1": "{}"
+   }
+  }
+ }
+}
