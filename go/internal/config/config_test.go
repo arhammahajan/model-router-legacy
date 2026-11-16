@@ -706,7 +706,7 @@ model = "explicit"
 	}
 }
 
-func TestModelDialectOverrideAndDisableRejected(t *testing.T) {
+func TestModelDialectOverrideRejected(t *testing.T) {
 	dialect := `
 [server]
 auth_mode = "none"
@@ -722,7 +722,10 @@ dialect = "gemini"
 	if _, err := Load(writeCfg(t, dialect)); err == nil {
 		t.Fatalf("per-route dialect override must be rejected until routed")
 	}
-	disabled := `
+}
+
+func TestModelEnabledFalseReserved(t *testing.T) {
+	body := `
 [server]
 auth_mode = "none"
 [providers.up]
@@ -734,8 +737,47 @@ provider = "up"
 model = "x"
 enabled = false
 `
-	if _, err := Load(writeCfg(t, disabled)); err == nil {
-		t.Fatalf("enabled=false must be rejected until the router enforces it")
+	cfg, err := Load(writeCfg(t, body))
+	if err != nil {
+		t.Fatalf("enabled=false must be accepted as reserved: %v", err)
+	}
+	m, _, ok := cfg.LookupModel("m")
+	if !ok {
+		t.Fatalf("disabled name must stay reserved in the index")
+	}
+	if !m.Disabled {
+		t.Fatalf("disabled route must be marked")
+	}
+}
+
+func TestModelEnabledStrictBool(t *testing.T) {
+	for _, line := range []string{`enabled = "false"`, `enabled = 0`, `enabled = 1`} {
+		body := `
+[server]
+auth_mode = "none"
+[providers.up]
+dialect = "anthropic"
+base_url = "https://api.anthropic.com"
+[[models]]
+name = "m"
+provider = "up"
+model = "x"
+` + line + "\n"
+		if _, err := Load(writeCfg(t, body)); err == nil {
+			t.Fatalf("non-boolean %q must be rejected", line)
+		}
+	}
+}
+
+func TestModelOmittedEnabledStaysEnabled(t *testing.T) {
+	t.Setenv("TEST_UP_KEY_M2", "dummy")
+	cfg, err := Load(writeCfg(t, minimal))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	m, _, ok := cfg.LookupModel("claude-haiku")
+	if !ok || m.Disabled {
+		t.Fatalf("omitted enabled must stay enabled: %+v", m)
 	}
 }
 

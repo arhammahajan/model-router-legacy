@@ -122,6 +122,9 @@ type Model struct {
 	Provider string
 	Upstream string // upstream model id ("model" key in TOML)
 	Aliases  []string
+	// Disabled marks a reserved-but-unroutable route (TOML enabled = false).
+	// The zero value keeps existing programmatic Model literals enabled.
+	Disabled bool
 	// Metadata is the retained [[models]] metadata table as canonical JSON
 	// (nil when the table is absent or empty). It is kept so a future
 	// listing endpoint can serve it; it is never logged or echoed in errors.
@@ -1143,10 +1146,7 @@ func fillModel(i int, m map[string]any, providers map[string]*Provider) (*Model,
 		if !ok {
 			return nil, fmt.Errorf("%s: 'enabled' must be boolean", where)
 		}
-		if !b {
-			return nil, fmt.Errorf("%s: disabling routes with enabled = false is not implemented in this build "+
-				"(milestone 4+); remove the entry instead", where)
-		}
+		model.Disabled = !b
 	}
 	if v, ok := m["aliases"]; ok {
 		arr, ok := asArray(v)
