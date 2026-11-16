@@ -1,0 +1,181 @@
+// Chat -> Responses request encoding. One plan is encoded once; the IR
+// produced by DecodeChatForResponses is rendered as an OpenAI Responses
+// request body for the configured upstream model.
+//
+// Wire contract notes (reviewed against the official Responses reference):
+//   - input items use message content with input_text parts for text and
+//     function_call / function_call_output items preserving call_id order.
+//   - ordinary flat function tools: {"type":"function","name",...}.
+//   - tool_choice wire strings "none"/"auto"/"required" and the named object
+//     {"type":"function","name":...} (Responses form, not the Chat nested
+//     function form).
+//   - stateless storage is forced explicitly with "store":false. A source
+//     store=true is diagnosed as a loss at decode time; it is never silently
+//     changed here.
+//   - no conversation/previous_response_id, no background, no extra_body.
+package protocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// EncodeResponsesRequest renders the IR as a Responses request body. The
+// upstream model ID replaces the public ingress model.
+func EncodeResponsesRequest(gen *Generation, upstreamModel string) ([]byte, *RouterError) {
+	input, rerr := rencBuildInput(gen)
+	if rerr != nil {
+		return nil, rerr
+	}
+	body := map[string]any{
+		"model": upstreamModel,
+		"input": input,
+		// Stateless translation: never reuse upstream conversation state.
+		// Forced explicitly so the wire never depends on an upstream
+		// default; a source store=true is a diagnosed loss, not a silent
+		// change (see DecodeChatForResponses).
+		"store":  false,
+		"stream": gen.Stream,
+	}
+	if gen.MaxTokens != nil {
+		body["max_output_tokens"] = *gen.MaxTokens
+	}
+	if gen.Temperature != nil {
+		body["temperature"] = *gen.Temperature
+	}
+	if gen.TopP != nil {
+		body["top_p"] = *gen.TopP
+	}
+	if len(gen.Tools) > 0 {
+		tools := make([]any, 0, len(gen.Tools))
+		for _, t := range gen.Tools {
+			entry := map[string]any{
+				"type": "function",
+				"name": t.Name,
+				"parameters": json.RawMessage(
+					append(json.RawMessage(nil), t.Schema...),
+				),
+			}
+			if t.Description != "" {
+				entry["description"] = t.Description
+			}
+			tools = append(tools, entry)
+		}
+		body["tools"] = tools
+		choice := rencToolChoice(gen)
+		if choice != nil {
+			body["tool_choice"] = choice
+		}
+	} else if gen.Choice != nil && (gen.Choice.Mode == "specific" || gen.Choice.Mode == "any") {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'tool_choice' requires 'tools'"}
+	}
+	if gen.ParallelToolCalls != nil {
+		body["parallel_tool_calls"] = *gen.ParallelToolCalls
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
+	}
+	return out, nil
+}
+
+// rencToolChoice maps the IR choice to the Responses tool_choice wire
+// contract: "none", "auto" and "required" are bare strings; only a named
+// function choice is an object, and its form is flat
+// ({"type":"function","name":...}), unlike the Chat nested function form.
+func rencToolChoice(g *Generation) any {
+	if g.Choice == nil {
+		return nil
+	}
+	switch g.Choice.Mode {
+	case "none":
+		return "none"
+	case "auto":
+		return "auto"
+	case "any":
+		return "required"
+	case "specific":
+		return map[string]any{"type": "function", "name": g.Choice.Name}
+	default:
+		return nil
+	}
+}
+
+// rencBuildInput renders IR messages as Responses input items. Text becomes
+// input_text parts; assistant calls become function_call items carrying the
+// Chat call ID as call_id; tool results become function_call_output items.
+// Order is preserved; shapes the decoder never produces are rejected.
+func rencBuildInput(gen *Generation) ([]any, *RouterError) {
+	out := make([]any, 0, len(gen.Messages)+2)
+	for i, m := range gen.Messages {
+		switch m.Role {
+		case RoleSystem, RoleUser:
+			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
+				role := "system"
+				if m.Role == RoleUser {
+					role = "user"
+				}
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a %s message", i, role)}
+			}
+			parts := make([]any, 0, len(m.Texts))
+			for _, t := range m.Texts {
+				parts = append(parts, map[string]any{"type": "input_text", "text": t.Text})
+			}
+			role := "system"
+			if m.Role == RoleUser {
+				role = "user"
+			}
+			out = append(out, map[string]any{"role": role, "content": parts})
+		case RoleAssistant:
+			if len(m.Results) > 0 {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries tool results on an assistant message", i)}
+			}
+			if len(m.Texts) > 0 {
+				var sb strings.Builder
+				for _, t := range m.Texts {
+					sb.WriteString(t.Text)
+				}
+				// History assistant text as an input message. The string
+				// form is the documented shorthand for input_text content.
+				out = append(out, map[string]any{"role": "assistant", "content": sb.String()})
+			}
+			for _, tc := range m.ToolCalls {
+				args := tc.Arguments
+				if len(args) == 0 {
+					args = json.RawMessage("{}")
+				}
+				out = append(out, map[string]any{
+					"type": "function_call", "call_id": tc.ID,
+					"name": tc.Name, "arguments": string(args),
+				})
+			}
+			if len(m.Texts) == 0 && len(m.ToolCalls) == 0 {
+				out = append(out, map[string]any{"role": "assistant", "content": ""})
+			}
+		case RoleTool:
+			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' carries non-result state on a tool message", i)}
+			}
+			if len(m.Results) == 0 {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'messages[%d]' has no tool results", i)}
+			}
+			for _, r := range m.Results {
+				out = append(out, map[string]any{
+					"type":    "function_call_output",
+					"call_id": r.CallID, "output": r.Content,
+				})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'messages' must contain at least one translatable message"}
+	}
+	return out, nil
+}
