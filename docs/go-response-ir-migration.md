@@ -178,3 +178,16 @@ whitespace-only rejected uniformly; the aggregate
 `MaxStreamArgsChars` tool-args cap now enforced at decode for all
 three targets (previously Gemini-only). Streams are untouched and
 migrate separately.
+
+## Staged next source rows (not runtime cutovers)
+
+Anthropic decoder artifact `66b5409` supplies one source-only
+`DecodeAnthropicResponse`, preserving ordered blocks, cache presence and finish
+provenance. Root follow-up `ee3c76d` removes an upstream enum value from error
+diagnostics, with a failing-before/passing-after regression. Source tests and
+race checks pass in its isolated worktree. Both commits are held until generic
+target encoders can preserve the remaining destination-specific semantics.
+
+Gemini and Responses source decoders are being prepared independently; no
+runtime migration is implied by those staged parsers. Each cutover must switch
+all affected callers and delete its replaced pair-owned JSON validation.
