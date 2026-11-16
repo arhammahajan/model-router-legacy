@@ -325,6 +325,11 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 	}
 	nonzero := func(n *int) bool { return n != nil && *n != 0 }
 	usage, source := resp.Usage, resp.Source
+	// Preserve the reviewed distinction: a matched Anthropic stop sequence
+	// maps to Chat/Gemini stop, but has no approved Responses mapping yet.
+	if source == DialectAnthropic && dest == DialectResponses && resp.Finish.Raw == "stop_sequence" {
+		return unrep("response.stop_reason")
+	}
 
 	// Scalar reasoning accounting: refuses only where no reviewed
 	// mapping exists. Anthropic has no reasoning usage field: folding
