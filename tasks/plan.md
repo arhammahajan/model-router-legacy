@@ -90,8 +90,7 @@ No live calls.
     commitment-aware SSE via `ChatToResponsesSSETranslator` with a lazy
     committer, typed pre-commit 502/504, post-commit single `response.failed`
     reusing the committed ID + next sequence, no fabricated `completed`).
-    13 wire/runtime cases `responses_to_chat_*` pass except 3 known codec
-    dependencies (state-refusal code, tools echo); 2 Python divergences
+    Wire/runtime cases `responses_to_chat_*` pass; 2 Python divergences
     recorded (fabricated `completed`, raw 500+traceback+secret).
 11. **Responses→Anthropic**.
 12. **Responses→Gemini** (encode contents/parts + generationConfig; stream array/SSE framing).
@@ -101,44 +100,21 @@ No live calls.
     forced `store:false` + explicit `strict:false`; JSON via
     `TranslateResponsesJSONToChat`; commitment-aware SSE via
     `ResponsesToChatSSETranslator` with lazy commit, typed pre-commit 502/504,
-    post-commit silent 200 without `[DONE]`). 13 wire/runtime cases
-    `chat_to_responses_*` pass except 4 known codec dependencies
-    (instructions mapping, empty-annotations strictness, output shape,
-    reasoning-tokens usage); 4 Python divergences recorded (`[DONE]` after
+    post-commit silent 200 without `[DONE]`). Wire/runtime cases
+    `chat_to_responses_*` pass; 4 Python divergences recorded (`[DONE]` after
     truncation, raw 500 exceptions).
 14. **Chat→Gemini** (contents + generationConfig + tools; streaming framing both modes).
-14b. **Protocol-dependency ledger (this worktree; codec owner: parallel
-    protocol correction agent 444f8a1b)** — 4 Go conformance failures + 1 unit
-    test pin reviewed behavior and fail until codecs change (empty
-    `annotations` in streamed parts, reasoning-token scalar mapping, stable
-    `unsupported_responses_state` x2); the server layer is verified green
-    beneath them: (a) `chat_to_responses_text` fixture corrected server-side
-    to the actual system-as-input-item wire form (system0 content + user1,
-    order preserved — Python emits top-level `instructions` instead, a
-    documented equivalent wire form recorded as a divergence, not a product
-    bug); (b) `chat_to_responses_tools` fixture corrected to the documented
-    string `function_call_output.output` form (call-ID and numeric-argument
-    identity preserved; the observed `noonnoon` content duplication is a
-    protocol-decode observation for the codec owner, matched by containment,
-    not pinned as correct); (c) `responses_to_chat_tools` passes via the new
-    server-side validated source-configuration echo (ordinary function tools
-    with strictness + forced named choice from the typed plan; JSON and every
-    `response.*` SSE frame echo consistently; `response.failed` fallback keeps
-    the public model). New HTTP integration tests cover both directions:
-    pre-commit 504, sticky flush-failure cancel, valid-terminal prompt return
-    with pool-slot recovery, post-commit silent/failure framing, and
-    model-text framing guards. Fixture-side corrections already applied here
-    (green on both backends unless noted): midstream
-    `chat_to_responses_sse_truncated` rewritten with a committed `par` delta
-    → Go 200 without `[DONE]` (Python fabricates `[DONE]`: recorded
-    divergence); `chat_to_responses_incomplete` given a realistic
-    `incomplete_details.reason`; three pre-commit failures tightened to exact
-    sanitized 502 (Python returns raw-exception 500s, one echoing a traceback
-    + upstream secret: recorded divergences); explicit `strict:false` added to
-    Responses source tools; single-`response.failed` count pinned on the
-    Responses truncation case. Verify with the commands in `go/README.md`
-    (build, vet, gofmt, unit + race, runner 73 cases, runner unit 23); do not
-    claim all-green until the combined parent run lands the codec fixes.
+14b. **Integrated review verification** — all 73 Go conformance cases,
+    23 runner unit tests, fresh Go race tests, build, vet and formatting
+    checks pass. Responses configuration echoes come from the validated
+    plan; source tool strictness and call identity remain explicit. Empty
+    annotation arrays, reasoning-token accounting and the stable state-refusal
+    code are covered. System messages as input items and string tool outputs
+    are accepted wire forms. Exact tool-result content is regression-tested
+    for Chat→Anthropic and Chat→Responses, including empty and Unicode text.
+    Incremental Responses output retains bounded state for its terminal
+    envelope; it does not delay deltas until completion. Python's fabricated
+    success markers and raw error leaks remain recorded behavior differences.
 15. **Anthropic→Chat reverse integration** — done in this worktree
     (`dispatchNativeOrTranslated` → `anthropic_to_chat`, commitment-aware
     SSE with protocol corrections 1b77537 integrated: string tool_choice,

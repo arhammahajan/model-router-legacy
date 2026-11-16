@@ -321,29 +321,15 @@ python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  #
 python3 ../go/conformance/test_run.py                     # runner unit checks (23 tests)
 ```
 
-Current state: 69/73 conformance green on Go. The 4 remaining failures are
-all protocol-codec dependencies owned by the parallel protocol correction
-(agent 444f8a1b: empty `annotations`, reasoning-token scalar mapping, stable
-`unsupported_responses_state` — no server-layer change): empty `annotations`
-rejected in streamed parts (`chat_to_responses_sse_text`),
-`output_tokens_details.reasoning_tokens` rejected
-(`chat_to_responses_usage_cached`), and the state-refusal code
-`invalid_generation_parameter` instead of `unsupported_responses_state`
-(`responses_to_chat_state_refusal{,_conversation}` + the
-`TestResponsesToChatStateRefusal` unit test, which pins the reviewed
-contract). The server returns each codec verdict faithfully; the HTTP
-integration beneath them is verified green here (JSON + SSE wire/client
-tests, pre-commit 504, sticky flush-failure cancel, valid-terminal
-prompt return with pool-slot recovery, post-commit silent/failure framing,
-model-text framing guards, and the Responses `tools`/`tool_choice` echo).
-Fixed server-side in this worktree: `chat_to_responses_text` asserts the
-actual system-as-input-item wire form (see below), `chat_to_responses_tools`
-asserts the documented string `function_call_output.output` form, and
-`responses_to_chat_tools` passes via the new validated source-configuration
-echo (ordinary function tools with strictness plus forced named choice, from
-the typed plan — never the raw body; JSON and every `response.*` SSE frame
-echo consistently; the post-commit `response.failed` fallback preserves the
-public model instead of the previous empty identity).
+Current verification: all 73 Go conformance cases, 23 runner unit tests,
+fresh Go race tests, build, vet and formatting checks pass. Reviewed coverage
+includes pre-commit 502/504, flush-failure cancellation, prompt terminal
+return with slot recovery, post-commit failure framing, model-text framing
+guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
+arrays and reasoning-token accounting are supported; translated stateful
+requests retain `unsupported_responses_state`. Tool-result content is checked
+for exact preservation across both Chat translation destinations.
+
 Recorded Python baseline divergences (Go is correct per the design, see
 “Intentional behavior changes” 6–7): `chat_to_responses_text` — Python
 hoists the system message into top-level `instructions` with a user-only
