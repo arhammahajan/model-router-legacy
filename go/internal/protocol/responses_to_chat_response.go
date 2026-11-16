@@ -18,6 +18,17 @@ import (
 
 // TranslateResponsesJSONToChat converts one Responses response into a Chat
 // Completions response for the public model name.
+//
+// Envelope policy (reviewed against
+// https://developers.openai.com/api/reference/resources/responses/methods/create):
+// the core contract (id/object/created_at/model/status/output/usage/error/
+// incomplete_details) is required; documented request echoes
+// (background/instructions/max_output_tokens/parallel_tool_calls/
+// previous_response_id/reasoning/store/temperature/text/tool_choice/tools/
+// top_p/truncation/user/metadata/service_tier/completed_at) are validated and
+// ignored when they carry defaults. Non-default features (background=true,
+// non-text formats, service tools) fail as unrepresentable; unknown null
+// members are accepted as newer defaults, unknown non-null members fail.
 func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -25,11 +36,7 @@ func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([
 	if err := dec.Decode(&top); err != nil || top == nil {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	obj, rerr := strictObject(raw, map[string]bool{
-		"id": true, "object": true, "created_at": true, "model": true,
-		"status": true, "output": true, "usage": true,
-		"error": true, "incomplete_details": true,
-	}, "response")
+	obj, rerr := r2cValidateResponseEnvelope(raw)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -53,8 +60,8 @@ func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([
 		}
 	}
 	if rawCreated, ok := obj["created_at"]; ok && !isNull(rawCreated) {
-		if _, rerr := r2cResponseInt(rawCreated); rerr != nil {
-			return nil, bad
+		if rerr := r2cValidateCreatedAt(rawCreated); rerr != nil {
+			return nil, rerr
 		}
 	}
 	rawStatus, ok := obj["status"]
@@ -448,19 +455,37 @@ func r2cResponseInt(raw json.RawMessage) (int, *RouterError) {
 // detailed separately. Returning prompt=input preserves the total without
 // double counting. total_tokens must equal input+output exactly. Nonzero
 // reasoning/audio/service accounting has no reviewed Chat mapping and fails.
+// Zero ordinary details (reasoning_tokens 0, cached_tokens 0,
+// cache_write_tokens 0) validate; unknown null members are accepted as newer
+// defaults, unknown non-null members fail.
 func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrepresentable := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", what)}
 	}
-	obj, rerr := strictObject(raw, map[string]bool{
-		"input_tokens": true, "input_tokens_details": true,
-		"output_tokens": true, "output_tokens_details": true,
-		"total_tokens": true,
-	}, "response.usage")
-	if rerr != nil {
-		return 0, 0, 0, rerr
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawObj); err != nil || rawObj == nil {
+		return 0, 0, 0, bad
+	}
+	for k, v := range rawObj {
+		switch k {
+		case "input_tokens", "input_tokens_details", "output_tokens", "output_tokens_details", "total_tokens":
+		default:
+			if isNull(v) {
+				continue
+			}
+			return 0, 0, 0, unrepresentable("response.usage." + k)
+		}
+	}
+	obj := map[string]json.RawMessage{}
+	for k, v := range rawObj {
+		switch k {
+		case "input_tokens", "input_tokens_details", "output_tokens", "output_tokens_details", "total_tokens":
+			obj[k] = v
+		default:
+			// null unknowns dropped; non-null already rejected.
+		}
 	}
 	var total int
 	for _, k := range []string{"input_tokens", "output_tokens", "total_tokens"} {
@@ -482,12 +507,28 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 		}
 	}
 	if rawDet, ok := obj["input_tokens_details"]; ok && !isNull(rawDet) {
-		det, rerr := strictObject(rawDet, map[string]bool{
-			"cached_tokens": true, "text_tokens": true, "audio_tokens": true,
-			"image_tokens": true,
-		}, "response.usage.input_tokens_details")
-		if rerr != nil {
-			return 0, 0, 0, rerr
+		var detRaw map[string]json.RawMessage
+		if err := json.Unmarshal(rawDet, &detRaw); err != nil || detRaw == nil {
+			return 0, 0, 0, bad
+		}
+		for k, v := range detRaw {
+			switch k {
+			case "cached_tokens", "cache_write_tokens", "text_tokens", "audio_tokens", "image_tokens":
+			default:
+				if isNull(v) {
+					continue
+				}
+				return 0, 0, 0, unrepresentable("response.usage.input_tokens_details." + k)
+			}
+		}
+		det := map[string]json.RawMessage{}
+		for k, v := range detRaw {
+			switch k {
+			case "cached_tokens", "cache_write_tokens", "text_tokens", "audio_tokens", "image_tokens":
+				det[k] = v
+			default:
+				// null unknowns already allowed above; drop them.
+			}
 		}
 		for k, v := range det {
 			if isNull(v) {
@@ -507,12 +548,27 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 		}
 	}
 	if rawDet, ok := obj["output_tokens_details"]; ok && !isNull(rawDet) {
-		det, rerr := strictObject(rawDet, map[string]bool{
-			"reasoning_tokens": true, "audio_tokens": true, "text_tokens": true,
-			"accepted_prediction_tokens": true, "rejected_prediction_tokens": true,
-		}, "response.usage.output_tokens_details")
-		if rerr != nil {
-			return 0, 0, 0, rerr
+		var detRaw map[string]json.RawMessage
+		if err := json.Unmarshal(rawDet, &detRaw); err != nil || detRaw == nil {
+			return 0, 0, 0, bad
+		}
+		for k, v := range detRaw {
+			switch k {
+			case "reasoning_tokens", "audio_tokens", "text_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens":
+			default:
+				if isNull(v) {
+					continue
+				}
+				return 0, 0, 0, unrepresentable("response.usage.output_tokens_details." + k)
+			}
+		}
+		det := map[string]json.RawMessage{}
+		for k, v := range detRaw {
+			switch k {
+			case "reasoning_tokens", "audio_tokens", "text_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens":
+				det[k] = v
+			default:
+			}
 		}
 		for k, v := range det {
 			if isNull(v) {
@@ -541,4 +597,226 @@ func r2cParseUsage(raw json.RawMessage) (input, completion, cacheRead int, rerr 
 		return 0, 0, 0, bad
 	}
 	return input, completion, cacheRead, nil
+}
+
+// r2cValidateCreatedAt accepts integer or float unix timestamps (the official
+// sample uses 1746989954.0). Quoted strings, bools and non-finite numbers
+// fail.
+func r2cValidateCreatedAt(raw json.RawMessage) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	lit := strings.TrimSpace(string(raw))
+	if lit == "" || lit[0] == '"' || lit[0] == '\'' {
+		return bad
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return bad
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return bad
+	}
+	if f != f || f > 1e18 || f < -1e18 {
+		return bad
+	}
+	// NaN/Inf check without importing math: Float64 already rejects Inf?
+	// Guard overflow via string check.
+	if lit == "NaN" || lit == "Infinity" || lit == "-Infinity" {
+		return bad
+	}
+	return nil
+}
+
+// r2cValidateResponseEnvelope validates the full Responses response envelope,
+// allowing documented request echoes with defaults while failing
+// unrepresentable non-default features and unknown non-null members.
+func r2cValidateResponseEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *RouterError) {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	unrepresentable := func(what string) *RouterError {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", what)}
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return nil, bad
+	}
+	core := map[string]bool{
+		"id": true, "object": true, "created_at": true, "model": true,
+		"status": true, "output": true, "usage": true,
+		"error": true, "incomplete_details": true,
+	}
+	for k, v := range top {
+		if core[k] {
+			continue
+		}
+		if isNull(v) {
+			continue
+		}
+		switch k {
+		case "background":
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, bad
+			}
+			if b {
+				return nil, unrepresentable("response.background")
+			}
+		case "instructions":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+		case "max_output_tokens":
+			if _, rerr := r2cResponseInt(v); rerr != nil {
+				return nil, bad
+			}
+		case "parallel_tool_calls":
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, bad
+			}
+		case "previous_response_id":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+		case "reasoning":
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
+				return nil, bad
+			}
+			for rk, rv := range obj {
+				switch rk {
+				case "effort":
+					if isNull(rv) {
+						continue
+					}
+					var s string
+					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+				case "summary":
+					if isNull(rv) {
+						continue
+					}
+					var arr []json.RawMessage
+					if err := json.Unmarshal(rv, &arr); err != nil {
+						return nil, bad
+					}
+					// empty or populated summaries are ignored; output
+					// reasoning items still fail via output validation.
+				case "generate_summary":
+					if isNull(rv) {
+						continue
+					}
+					var s string
+					if err := json.Unmarshal(rv, &s); err != nil {
+						return nil, bad
+					}
+				default:
+					if isNull(rv) {
+						continue
+					}
+					return nil, unrepresentable("response.reasoning." + rk)
+				}
+			}
+		case "store":
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, bad
+			}
+		case "temperature", "top_p":
+			lit := strings.TrimSpace(string(v))
+			if lit == "" || lit[0] == '"' || lit[0] == '\'' {
+				return nil, bad
+			}
+			var n json.Number
+			if err := json.Unmarshal(v, &n); err != nil {
+				return nil, bad
+			}
+			if _, err := n.Float64(); err != nil {
+				return nil, bad
+			}
+		case "text":
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
+				return nil, bad
+			}
+			for tk, tv := range obj {
+				if tk != "format" {
+					if isNull(tv) {
+						continue
+					}
+					return nil, unrepresentable("response.text." + tk)
+				}
+				var fmtObj map[string]json.RawMessage
+				if err := json.Unmarshal(tv, &fmtObj); err != nil || fmtObj == nil {
+					return nil, bad
+				}
+				for fk, fv := range fmtObj {
+					if fk != "type" {
+						if isNull(fv) {
+							continue
+						}
+						return nil, unrepresentable("response.text.format." + fk)
+					}
+					var t string
+					if err := json.Unmarshal(fv, &t); err != nil || t != "text" {
+						if err != nil {
+							return nil, bad
+						}
+						return nil, unrepresentable("response.text.format.type")
+					}
+				}
+			}
+		case "tool_choice":
+			var s string
+			if err := json.Unmarshal(v, &s); err == nil {
+				if s != "auto" && s != "none" && s != "required" {
+					return nil, bad
+				}
+			} else {
+				var obj map[string]json.RawMessage
+				if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
+					return nil, bad
+				}
+				// Named/object choices are echoes; output determines mapping.
+			}
+		case "tools":
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil {
+				return nil, bad
+			}
+		case "truncation":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+			if s != "auto" && s != "disabled" {
+				return nil, unrepresentable("response.truncation")
+			}
+		case "user":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+		case "metadata":
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
+				return nil, bad
+			}
+		case "service_tier":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+		case "completed_at":
+			if rerr := r2cValidateCreatedAt(v); rerr != nil {
+				return nil, bad
+			}
+		default:
+			return nil, unrepresentable("response." + k)
+		}
+	}
+	return top, nil
 }

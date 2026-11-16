@@ -2,10 +2,16 @@
 // produced by DecodeChatForResponses is rendered as an OpenAI Responses
 // request body for the configured upstream model.
 //
-// Wire contract notes (reviewed against the official Responses reference):
+// Wire contract notes (reviewed against the official Responses reference,
+// https://developers.openai.com/api/reference/resources/responses/methods/create,
+// https://developers.openai.com/api/docs/guides/function-calling and
+// https://developers.openai.com/api/docs/guides/migrate-to-responses):
 //   - input items use message content with input_text parts for text and
 //     function_call / function_call_output items preserving call_id order.
-//   - ordinary flat function tools: {"type":"function","name",...}.
+//   - ordinary flat function tools: {"type":"function","name",...} with an
+//     explicit "strict":false to preserve Chat non-strict semantics. Chat
+//     omits strict for non-strict; Responses would otherwise attempt strict
+//     normalization.
 //   - tool_choice wire strings "none"/"auto"/"required" and the named object
 //     {"type":"function","name":...} (Responses form, not the Chat nested
 //     function form).
@@ -51,8 +57,9 @@ func EncodeResponsesRequest(gen *Generation, upstreamModel string) ([]byte, *Rou
 		tools := make([]any, 0, len(gen.Tools))
 		for _, t := range gen.Tools {
 			entry := map[string]any{
-				"type": "function",
-				"name": t.Name,
+				"type":   "function",
+				"name":   t.Name,
+				"strict": false,
 				"parameters": json.RawMessage(
 					append(json.RawMessage(nil), t.Schema...),
 				),

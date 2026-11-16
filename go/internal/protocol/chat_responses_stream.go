@@ -30,9 +30,10 @@ package protocol
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
+	"hash"
 	"io"
 	"strings"
 	"time"
@@ -64,16 +65,27 @@ type ResponsesToChatSSETranslator struct {
 	seenCall    map[string]bool
 	slots       map[int]*r2csSlot
 	msgParts    map[string]string // item_id -> "text" | "refusal"
-	textHash    interface {
-		Write([]byte) (int, error)
-		Sum64() uint64
-	}
+	textHash    hash.Hash
 	textLen     int
-	refusalHash interface {
-		Write([]byte) (int, error)
-		Sum64() uint64
-	}
-	refusalLen int
+	refusalHash hash.Hash
+	refusalLen  int
+	// Lifecycle hardening: response identity and ordering.
+	responseID string
+	lastSeq    int64
+	hasSeq     bool
+	// Bounded per-block consistency without full text retention.
+	textDeltaHash    map[int]hash.Hash
+	textDeltaLen     map[int]int
+	refusalDeltaHash map[int]hash.Hash
+	refusalDeltaLen  map[int]int
+	textDoneHash     map[int][32]byte
+	textDoneLen      map[int]int
+	textDoneSeen     map[int]bool
+	refusalDoneHash  map[int][32]byte
+	refusalDoneLen   map[int]int
+	refusalDoneSeen  map[int]bool
+	partDoneSeen     map[string]bool
+	itemDoneSeen     map[int]bool
 }
 
 type r2csSlot struct {
@@ -97,8 +109,20 @@ func (t *ResponsesToChatSSETranslator) Translate(r io.Reader, w io.Writer, flush
 	t.seenCall = map[string]bool{}
 	t.slots = map[int]*r2csSlot{}
 	t.msgParts = map[string]string{}
-	t.textHash = fnv.New64a()
-	t.refusalHash = fnv.New64a()
+	t.textHash = sha256.New()
+	t.refusalHash = sha256.New()
+	t.textDeltaHash = map[int]hash.Hash{}
+	t.textDeltaLen = map[int]int{}
+	t.refusalDeltaHash = map[int]hash.Hash{}
+	t.refusalDeltaLen = map[int]int{}
+	t.textDoneHash = map[int][32]byte{}
+	t.textDoneLen = map[int]int{}
+	t.textDoneSeen = map[int]bool{}
+	t.refusalDoneHash = map[int][32]byte{}
+	t.refusalDoneLen = map[int]int{}
+	t.refusalDoneSeen = map[int]bool{}
+	t.partDoneSeen = map[string]bool{}
+	t.itemDoneSeen = map[int]bool{}
 	br := bufio.NewReaderSize(r, 64*1024)
 	var eventName string
 	var dataLines []string
@@ -281,6 +305,40 @@ func (t *ResponsesToChatSSETranslator) r2csRequireCreated() *RouterError {
 	return nil
 }
 
+// r2csCheckSequence enforces strictly increasing sequence_number when
+// present. Documented sequence numbers that repeat or reorder fail; absent
+// or null sequence numbers are allowed for senders that omit them.
+func (t *ResponsesToChatSSETranslator) r2csCheckSequence(body map[string]json.RawMessage) *RouterError {
+	raw, ok := body["sequence_number"]
+	if !ok || isNull(raw) {
+		return nil
+	}
+	lit := strings.TrimSpace(string(raw))
+	if lit == "" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	for i := 0; i < len(lit); i++ {
+		if lit[i] < '0' || lit[i] > '9' {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	v, err := n.Int64()
+	if err != nil || v < 0 {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if t.hasSeq && v <= t.lastSeq {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sequence is out of order"}
+	}
+	t.lastSeq = v
+	t.hasSeq = true
+	return nil
+}
+
 func (t *ResponsesToChatSSETranslator) r2csHandleCreated(body map[string]json.RawMessage) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	if t.sawCreated {
@@ -292,6 +350,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleCreated(body map[string]json.Ra
 	}, "response.created"); rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.created")}
+	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
 	}
 	rawResp, ok := body["response"]
 	if !ok || isNull(rawResp) {
@@ -308,6 +369,7 @@ func (t *ResponsesToChatSSETranslator) r2csHandleCreated(body map[string]json.Ra
 		if err := json.Unmarshal(rawID, &s); err != nil || strings.TrimSpace(s) == "" {
 			return bad
 		}
+		t.responseID = s
 	}
 	t.sawCreated = true
 	return nil
@@ -322,6 +384,25 @@ func (t *ResponsesToChatSSETranslator) r2csHandleProgress(body map[string]json.R
 	}, "response.in_progress"); rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.in_progress")}
+	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
+	// Response ID must match created when present.
+	if rawResp, ok := body["response"]; ok && !isNull(rawResp) {
+		var resp map[string]json.RawMessage
+		if err := json.Unmarshal(rawResp, &resp); err == nil && resp != nil {
+			if rawID, ok := resp["id"]; ok && !isNull(rawID) {
+				var s string
+				if err := json.Unmarshal(rawID, &s); err != nil || strings.TrimSpace(s) == "" {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+				}
+				if t.responseID != "" && s != t.responseID {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream stream changed its response identity"}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -344,6 +425,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleItemAdded(body map[string]json.
 	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.output_item.added")}
+	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
 	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
@@ -474,6 +558,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandlePartAdded(body map[string]json.
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.added")}
 	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
 		return rerr
@@ -535,6 +622,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDelta(body map[string]json.
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev)}
 	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
 		return rerr
@@ -582,10 +672,24 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDelta(body map[string]json.
 	if isRefusal {
 		t.refusalHash.Write([]byte(delta))
 		t.refusalLen += len(delta)
+		h, ok := t.refusalDeltaHash[idx]
+		if !ok {
+			h = sha256.New()
+			t.refusalDeltaHash[idx] = h
+		}
+		h.Write([]byte(delta))
+		t.refusalDeltaLen[idx] += len(delta)
 		choice["delta"] = map[string]any{"refusal": delta}
 	} else {
 		t.textHash.Write([]byte(delta))
 		t.textLen += len(delta)
+		h, ok := t.textDeltaHash[idx]
+		if !ok {
+			h = sha256.New()
+			t.textDeltaHash[idx] = h
+		}
+		h.Write([]byte(delta))
+		t.textDeltaLen[idx] += len(delta)
 		choice["delta"] = map[string]any{"content": delta}
 	}
 	return t.r2csWriteChunk(w, flush, payload)
@@ -607,11 +711,91 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTextDone(body map[string]json.R
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev)}
 	}
-	if _, rerr := t.r2csOutputIndex(obj); rerr != nil {
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
 		return rerr
 	}
-	// Done markers carry no new downstream content; the deltas already
-	// streamed are authoritative. Terminal response.completed validates them.
+	idx, rerr := t.r2csOutputIndex(obj)
+	if rerr != nil {
+		return rerr
+	}
+	if !t.seenOutput[idx] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent done for an unknown block"}
+	}
+	rawIID, ok := obj["item_id"]
+	if !ok || isNull(rawIID) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var iid string
+	if err := json.Unmarshal(rawIID, &iid); err != nil || iid == "" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if !t.seenItem[iid] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if rawLP, ok := obj["logprobs"]; ok && !isNull(rawLP) {
+		var lps []json.RawMessage
+		if err := json.Unmarshal(rawLP, &lps); err != nil || len(lps) > 0 {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev+".logprobs")}
+		}
+	}
+	// Validate done payload consistency before success: the done text/refusal
+	// must match the accumulated deltas for this block (bounded rolling
+	// sha256 hashes, no full text retention). Repeated done markers fail.
+	key := "text"
+	if isRefusal {
+		key = "refusal"
+	}
+	rawDone, ok := obj[key]
+	if !ok || isNull(rawDone) {
+		// Allow the alternate key to be absent, but require the matching one.
+		// Official done events carry the matching field; missing is invalid.
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var doneText string
+	if err := json.Unmarshal(rawDone, &doneText); err != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if isRefusal {
+		if t.refusalDoneSeen[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream sent duplicate done markers"}
+		}
+		h := sha256.Sum256([]byte(doneText))
+		var cur [32]byte
+		if dh, ok := t.refusalDeltaHash[idx]; ok {
+			copy(cur[:], dh.Sum(nil))
+		} else {
+			cur = sha256.Sum256(nil)
+		}
+		if h != cur || len(doneText) != t.refusalDeltaLen[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream terminal output contradicts streamed deltas"}
+		}
+		t.refusalDoneHash[idx] = h
+		t.refusalDoneLen[idx] = len(doneText)
+		t.refusalDoneSeen[idx] = true
+	} else {
+		if t.textDoneSeen[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream sent duplicate done markers"}
+		}
+		h := sha256.Sum256([]byte(doneText))
+		var cur [32]byte
+		if dh, ok := t.textDeltaHash[idx]; ok {
+			copy(cur[:], dh.Sum(nil))
+		} else {
+			cur = sha256.Sum256(nil)
+		}
+		if h != cur || len(doneText) != t.textDeltaLen[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream terminal output contradicts streamed deltas"}
+		}
+		t.textDoneHash[idx] = h
+		t.textDoneLen[idx] = len(doneText)
+		t.textDoneSeen[idx] = true
+	}
 	return nil
 }
 
@@ -625,6 +809,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleArgsDelta(body map[string]json.
 	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.function_call_arguments.delta")}
+	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
 	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
@@ -687,6 +874,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleArgsDone(body map[string]json.R
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.function_call_arguments.done")}
 	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
 		return rerr
@@ -730,6 +920,9 @@ func (t *ResponsesToChatSSETranslator) r2csHandleItemDone(body map[string]json.R
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.output_item.done")}
 	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
 	idx, rerr := t.r2csOutputIndex(obj)
 	if rerr != nil {
 		return rerr
@@ -752,6 +945,33 @@ func (t *ResponsesToChatSSETranslator) r2csHandleItemDone(body map[string]json.R
 		// Validate the done item carries the same identities; full
 		// payload comparison happens at response.completed via hashes
 		// (text) and exact bounded args (tools).
+		if t.itemDoneSeen[idx] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream sent duplicate done markers"}
+		}
+		t.itemDoneSeen[idx] = true
+		// Identity stability: done item ids must match added identities.
+		var idProbe struct {
+			ID     string `json:"id"`
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		_ = json.Unmarshal(rawItem, &idProbe)
+		if probe.Type == "message" {
+			if idProbe.ID == "" || !t.seenItem[idProbe.ID] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+		} else {
+			if idProbe.ID == "" || !t.seenItem[idProbe.ID] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if idProbe.CallID == "" || !t.seenCall[idProbe.CallID] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if slot, ok := t.slots[idx]; ok && idProbe.CallID != slot.callID {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+		}
 		if slot, ok := t.slots[idx]; ok {
 			slot.done = true
 			raw := slot.args.String()
@@ -773,12 +993,53 @@ func (t *ResponsesToChatSSETranslator) r2csHandlePartDone(body map[string]json.R
 	if rerr := t.r2csRequireCreated(); rerr != nil {
 		return rerr
 	}
-	if _, rerr := strictObject(mustRaw(body), map[string]bool{
+	obj, rerr := strictObject(mustRaw(body), map[string]bool{
 		"type": true, "sequence_number": true, "output_index": true,
 		"content_index": true, "item_id": true, "part": true,
-	}, "response.content_part.done"); rerr != nil {
+	}, "response.content_part.done")
+	if rerr != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.done")}
+	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
+	idx, rerr := t.r2csOutputIndex(obj)
+	if rerr != nil {
+		return rerr
+	}
+	if !t.seenOutput[idx] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	rawIID, ok := obj["item_id"]
+	if !ok || isNull(rawIID) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var iid string
+	if err := json.Unmarshal(rawIID, &iid); err != nil || iid == "" || !t.seenItem[iid] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	var ci int
+	if rawCI, ok := obj["content_index"]; ok && !isNull(rawCI) {
+		c, rerr := streamIndex(rawCI)
+		if rerr != nil {
+			return rerr
+		}
+		ci = c
+	}
+	partKey := fmt.Sprintf("%d:%d:%s", idx, ci, iid)
+	if t.partDoneSeen[partKey] {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: "Upstream stream sent duplicate done markers"}
+	}
+	t.partDoneSeen[partKey] = true
+	// Validate part payload shape (empty logprobs allowed, non-empty fails
+	// via text done handling; here just gate unknown members).
+	if rawPart, ok := obj["part"]; ok && !isNull(rawPart) {
+		if _, rerr := strictObject(rawPart, map[string]bool{"type": true, "text": true, "refusal": true, "logprobs": true}, "response.content_part.done.part"); rerr != nil {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", "response.content_part.done.part")}
+		}
 	}
 	return nil
 }
@@ -798,13 +1059,32 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", ev)}
 	}
+	if rerr := t.r2csCheckSequence(body); rerr != nil {
+		return rerr
+	}
 	rawResp, ok := obj["response"]
 	if !ok || isNull(rawResp) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
+	// Coherent envelope policy: terminal response reuses the complete-envelope
+	// validation so semantic unknowns admitted here cannot bypass JSON rejects.
+	if _, rerr := r2cValidateResponseEnvelope(rawResp); rerr != nil {
+		return rerr
+	}
 	var resp map[string]json.RawMessage
 	if err := json.Unmarshal(rawResp, &resp); err != nil || resp == nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	// Matching response ID across created/progress/terminal.
+	if rawID, ok := resp["id"]; ok && !isNull(rawID) {
+		var s string
+		if err := json.Unmarshal(rawID, &s); err != nil || strings.TrimSpace(s) == "" {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+		}
+		if t.responseID != "" && s != t.responseID {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: "Upstream stream changed its response identity"}
+		}
 	}
 	var status string
 	if rawS, ok := resp["status"]; !ok || json.Unmarshal(rawS, &status) != nil {
@@ -822,11 +1102,11 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
 	// Validate terminal output against streamed deltas without retaining
-	// full text: hash and length for text/refusal, exact bounded compare
-	// for tool args.
-	termTextHash := fnv.New64a()
+	// full text: bounded rolling sha256 hashes and length for text/refusal,
+	// exact bounded compare for tool args.
+	termTextHash := sha256.New()
 	termTextLen := 0
-	termRefHash := fnv.New64a()
+	termRefHash := sha256.New()
 	termRefLen := 0
 	termArgs := map[string]string{} // call_id -> arguments
 	termCalls := []string{}
@@ -846,7 +1126,16 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 				return &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", fmt.Sprintf("response.completed.output[%d]", oi))}
 			}
-			_ = msg
+			if rawID, ok := msg["id"]; ok && !isNull(rawID) {
+				var mid string
+				if err := json.Unmarshal(rawID, &mid); err != nil || strings.TrimSpace(mid) == "" {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+				}
+				if !t.seenItem[mid] {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream terminal output contradicts streamed tool calls"}
+				}
+			}
 			var content []json.RawMessage
 			if rawC, ok := msg["content"]; !ok || json.Unmarshal(rawC, &content) != nil || content == nil {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
@@ -874,12 +1163,21 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 			}
 		case "function_call":
 			var fc struct {
+				ID        string `json:"id"`
 				CallID    string `json:"call_id"`
 				Name      string `json:"name"`
 				Arguments string `json:"arguments"`
 			}
 			if err := json.Unmarshal(raw, &fc); err != nil || fc.CallID == "" || fc.Name == "" {
 				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if !t.seenCall[fc.CallID] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream terminal output contradicts streamed tool calls"}
+			}
+			if fc.ID != "" && !t.seenItem[fc.ID] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream terminal output contradicts streamed tool calls"}
 			}
 			termArgs[fc.CallID] = fc.Arguments
 			termCalls = append(termCalls, fc.CallID)
@@ -888,11 +1186,11 @@ func (t *ResponsesToChatSSETranslator) r2csHandleTerminal(body map[string]json.R
 				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", probe.Type)}
 		}
 	}
-	if termTextHash.Sum64() != t.textHash.Sum64() || termTextLen != t.textLen {
+	if string(termTextHash.Sum(nil)) != string(t.textHash.Sum(nil)) || termTextLen != t.textLen {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream terminal output contradicts streamed deltas"}
 	}
-	if termRefHash.Sum64() != t.refusalHash.Sum64() || termRefLen != t.refusalLen {
+	if string(termRefHash.Sum(nil)) != string(t.refusalHash.Sum(nil)) || termRefLen != t.refusalLen {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream terminal output contradicts streamed deltas"}
 	}

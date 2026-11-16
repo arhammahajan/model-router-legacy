@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 )
@@ -128,15 +127,26 @@ func DecodeChatForResponses(raw []byte, lim Limits) (*Generation, []Loss, *Route
 		if !ok || isNull(raw) {
 			return nil, nil
 		}
-		var n json.Number
-		if err := json.Unmarshal(raw, &n); err != nil {
+		// Reject quoted numerics: encoding/json coerces "0.5" into
+		// json.Number, so check the literal first. Bools/objects/arrays
+		// are rejected by jsonFinite below; quoted strings must fail here.
+		lit := strings.TrimSpace(string(raw))
+		if lit == "" {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s' must be a number", key)}
 		}
-		f, err := n.Float64()
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		if lit[0] == '"' || lit[0] == '\'' {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'body' must contain finite JSON numbers"}
+				Msg: fmt.Sprintf("'%s' must be a number", key)}
+		}
+		if lit[0] != '-' && lit[0] != '+' && (lit[0] < '0' || lit[0] > '9') && lit[0] != '.' {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s' must be a number", key)}
+		}
+		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
+		if rerr != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s' must be a number", key)}
 		}
 		if f < min || f > max {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -462,13 +472,19 @@ func cfrDecodeTool(i int, item map[string]json.RawMessage, lim Limits, lose func
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].function.%s", i, k)}
 		}
 	}
-	if rawS, ok := fn["strict"]; ok && !isNull(rawS) {
+	if rawS, ok := fn["strict"]; ok {
+		if isNull(rawS) {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'tools[%d].function.strict' must be bool", i)}
+		}
 		var b bool
 		if err := json.Unmarshal(rawS, &b); err != nil {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'tools[%d].function.strict' must be bool", i)}
 		}
 		// No IR slot for strict in the reviewed scope: diagnose, never drop.
+		// The encoder emits strict:false as the portable non-strict fallback;
+		// a source true is a diagnosed weakening, enforced by strict policy.
 		lose(fmt.Sprintf("tools[%d].function.strict", i), "no reviewed bridge mapping")
 	}
 	return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
@@ -500,9 +516,15 @@ func cfrValidateLossField(key string, raw json.RawMessage, lose func(string, str
 		return loss("no reviewed bridge mapping")
 	}
 	mustNum := func() *RouterError {
+		lit := strings.TrimSpace(string(raw))
+		if lit == "" || lit[0] == '"' || lit[0] == '\'' {
+			return bad(fmt.Sprintf("'%s' must be a number", key))
+		}
 		if _, rerr := jsonFinite(raw, ""); rerr != nil {
 			return bad(fmt.Sprintf("'%s' must be a number", key))
 		}
+		// jsonFinite accepts quoted strings via json.Number coercion;
+		// the literal guard above rejects them explicitly.
 		return loss("no reviewed bridge mapping")
 	}
 	mustInt := func() *RouterError {
@@ -532,9 +554,74 @@ func cfrValidateLossField(key string, raw json.RawMessage, lose func(string, str
 		return loss("no reviewed bridge mapping")
 	}
 	switch key {
-	case "audio", "prediction":
-		if _, rerr := mustObj(); rerr != nil {
+	case "audio":
+		obj, rerr := mustObj()
+		if rerr != nil {
 			return rerr
+		}
+		// Reviewed shape per Chat Completions audio param:
+		// {"voice":..., "format":...}. Unknown members or malformed
+		// nested values are 400 even in lossy mode; well-formed is a
+		// diagnosed loss, never forwarded.
+		for k, v := range obj {
+			switch k {
+			case "voice", "format":
+				if isNull(v) {
+					return bad(fmt.Sprintf("'%s.%s' must be a string", key, k))
+				}
+				var s string
+				if err := json.Unmarshal(v, &s); err != nil || s == "" {
+					return bad(fmt.Sprintf("'%s.%s' must be a non-empty string", key, k))
+				}
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", key+"."+k))
+			}
+		}
+		if len(obj) == 0 {
+			return bad(fmt.Sprintf("'%s' must be an object", key))
+		}
+		return loss("no reviewed bridge mapping")
+	case "prediction":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		// Reviewed shape: {"type":"content","content":...}.
+		for k, v := range obj {
+			switch k {
+			case "type":
+				var t string
+				if err := json.Unmarshal(v, &t); err != nil || t != "content" {
+					return bad("'prediction.type' must be 'content'")
+				}
+			case "content":
+				if isNull(v) {
+					return bad("'prediction.content' must be a string")
+				}
+				var s string
+				if err := json.Unmarshal(v, &s); err == nil {
+					if s == "" {
+						return bad("'prediction.content' must be a non-empty string")
+					}
+				} else {
+					// Allow array-of-strings content, but validate strictly.
+					var arr []json.RawMessage
+					if err := json.Unmarshal(v, &arr); err != nil || len(arr) == 0 {
+						return bad("'prediction.content' must be a string")
+					}
+					for _, e := range arr {
+						var es string
+						if err := json.Unmarshal(e, &es); err != nil {
+							return bad("'prediction.content' must be a string")
+						}
+					}
+				}
+			default:
+				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", key+"."+k))
+			}
+		}
+		if len(obj) == 0 {
+			return bad(fmt.Sprintf("'%s' must be an object", key))
 		}
 		return loss("no reviewed bridge mapping")
 	case "frequency_penalty", "presence_penalty":
@@ -596,6 +683,10 @@ func cfrValidateLossField(key string, raw json.RawMessage, lose func(string, str
 			return rerr
 		}
 		for _, v := range obj {
+			lit := strings.TrimSpace(string(v))
+			if lit == "" || lit[0] == '"' || lit[0] == '\'' {
+				return bad("'logit_bias' values must be numbers")
+			}
 			if _, rerr := jsonFinite(v, ""); rerr != nil {
 				return bad("'logit_bias' values must be numbers")
 			}
