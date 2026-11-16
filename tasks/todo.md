@@ -33,7 +33,7 @@
   remains unimplemented at that point (handler-level `max_connections` only).
   Not a full rewrite claim: milestones 3–6 still later work.
 
-Milestone 3 is partially complete; see the implemented matrix and remaining work below.
+Milestone 3 is routed for the claimed ordinary text/function-tools scope; see the implemented matrix below.
 
 Milestone-3 native slice (this worktree):
 
@@ -42,11 +42,12 @@ Milestone-3 native slice (this worktree):
 - [x] Native Gemini ingress (model+method URL routing/escaping, alt=sse allowlist + key auth-only, body model/stream rejection, 404/501 methods, JSON-array + SSE opaque streams)
 - [x] count_tokens passthrough (Anthropic-only: explicit `true` or exact first-party automatic supported, explicit `false` disables, undeclared non-first-party 400; no generation slot, 64KiB input_tokens validation, no estimate)
 - [x] Shared dispatch routes Chat↔Anthropic, Chat↔Responses,
-  Anthropic↔Responses, Chat↔Gemini and Responses↔Gemini (ten bridges via
+  Anthropic↔Responses, Chat↔Gemini, Responses↔Gemini, and Anthropic↔Gemini
+  (twelve bridges via
   `dispatchNativeOrTranslated`, reusing the shared downstream committers,
   echo and error helpers with no duplicated committer types)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
-- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count; 143/143 pass)
+- [x] Wire/runtime tests (server + transport incl. race) + conformance cases (runner is source of count; 173/173 pass)
 - [x] Raw listener admission integrated: HTTP/1 socket scope,
   distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
   synchronous minimal 503 with 500ms bounded write documented as limitation
@@ -63,7 +64,7 @@ Milestone-3 native slice (this worktree):
   (raw-listener 503 stays empty); count_tokens bypass proven under held gens
   with no generation-endpoint call, unsupported count takes no slot, slots
   recovered; go test -race + conformance green (runner is source of count).
-- [x] Chat↔Gemini integration verified: 143/143 Go conformance cases, 78
+- [x] Chat↔Gemini integration verified: 173/173 Go conformance cases, 78
   runner unit tests, fresh Go race tests, build, vet and formatting pass.
   Grounded semantics (see `go/README.md`): supplied opaque call ids
   preserved exactly (empty/oversize 400 in both modes; only missing ids mint
@@ -72,7 +73,8 @@ Milestone-3 native slice (this worktree):
   `FunctionResponse.response` required object with exact string
   `response.output`; narrow `FunctionResponsePart` media union with closed
   enum/string-vs-Part metadata rules (malformed 400 both modes); Chat-source stop ≤ 5
-  with explicit-`true` strict diagnosed as loss (Gemini-source length cap untouched, see open item); nonzero upstream
+  with explicit-`true` strict diagnosed as loss; Gemini-source over-length
+  stopSequences is 400 in both modes before loss planning (no open item); nonzero upstream
   thought/tool-use accounting refused while Chat scalar `reasoning_tokens`
   maps forward to `thoughtsTokenCount`; every terminal carries its own
   usage (SSE returns at finish, array requires `]` without waiting for EOF, Chat downstream
@@ -81,20 +83,21 @@ Milestone-3 native slice (this worktree):
   frame/argument/aggregate caps; genuine model-malformed args → 200 +
   `MALFORMED_FUNCTION_CALL`, envelope/bound/truncation failures → 502/abort;
   translated responses carry the public model name.
-- [ ] Milestone-3 remaining 2 Gemini cross directions (Anthropic↔Gemini
-  in both directions), then milestones 4–6 per plan.md
-  roadmap (native four paths + ten-bridge Chat↔Anthropic /
-  Chat↔Responses / Anthropic↔Responses / Chat↔Gemini /
-  Responses↔Gemini matrix done;
-  count_tokens + raw admission implemented).
+- [x] Milestone-3 final pair routed: Anthropic↔Gemini in both directions
+  (commits 223d3a9+ff183b2, corrected codecs 5a5c975, contracts
+  2e8f5e3+968143b+cdbfdd3); native four paths + twelve-bridge
+  Chat↔Anthropic / Chat↔Responses / Anthropic↔Responses / Chat↔Gemini /
+  Responses↔Gemini / Anthropic↔Gemini matrix done for the claimed scope;
+  count_tokens + raw admission implemented. Milestones 4–6 per plan.md remain
+  later work.
 
-Four native paths and ten cross-dialect directions are implemented.
-Two Gemini cross-dialect directions (Anthropic↔Gemini),
-operational parity, expanded tools and cutover remain unfinished; see
-plan.md. Milestone 3 is not complete and Python remains the production
-baseline: ordinary function tools only, no media/reasoning variants,
-no opaque provider ids or signatures beyond exact preservation of supplied
-call ids, no thought controls.
+Four native paths and twelve cross-dialect directions are implemented for
+the claimed ordinary text/function-tools scope. Operational parity,
+expanded tools and cutover remain unfinished; see plan.md. Python remains
+the production baseline: ordinary function tools only, no media/reasoning
+variants, no opaque provider ids or signatures beyond exact preservation of
+supplied call ids, no thought controls. The reviewed M4.1 first slice is in
+progress in separate worktrees and is not integrated here.
 
 - [x] Responses↔Chat integration verified: full Go conformance suite,
   runner unit tests, fresh race tests, build, vet and formatting pass.
@@ -118,7 +121,7 @@ call ids, no thought controls.
   cancel with slot reclaim, and no duplicate failure frames.
 
 - [x] Responses↔Gemini integration verified: full Go conformance suite
-  (143/143), runner unit tests (78), fresh race tests, build, vet and
+  (173/173), runner unit tests (78), fresh race tests, build, vet and
   formatting pass. Request loss plan pre-I/O via provider compatibility
   only; `store:false` forced upstream, stateful refs refused. Gemini URL
   owns model/method (`generateContent` / `streamGenerateContent?alt=sse`);
@@ -145,11 +148,16 @@ call ids, no thought controls.
   extraction.
 - [x] Gemini-source `stopSequences` length cap: more than five entries
   returns 400 in both modes before destination loss planning.
-- [x] Reviewed Anthropic↔Gemini pure codecs integrated, including cache
-  accounting, opaque history IDs, blocked-candidate shapes, stream reuse,
-  logical block ordering, closed payload validation and argument bounds.
-  HTTP integration and external acceptance remain pending.
-- [x] Thirty independent final-pair external contracts integrated; four
-  Anthropic-ingress fixture assertions corrected to use the client dialect.
-  These cases remain red on `unsupported_route` pending HTTP integration;
-  the accepted 143-case ten-bridge baseline stays green.
+- [x] Reviewed Anthropic↔Gemini bridges routed and accepted, including cache
+  accounting (exactly once, no invented Gemini write bucket), opaque history
+  IDs, blocked-candidate shapes, stream reuse, logical block ordering guards
+  (refuse crossed unfinished blocks, no whole-generation buffer), closed
+  payload validation and argument bounds. Upstream Gemini streams use
+  `alt=sse` with `Content-Type`-selected SSE/array decoding; downstream Gemini
+  follows the client `alt` via the shared copy flow. Both JSON directions are
+  bounded by `max_body_bytes` post-translation; failures are typed early
+  504/502 with lazy commit and dialect-native post-commit framing.
+- [x] Thirty independent final-pair external contracts integrated and routed;
+  four Anthropic-ingress fixture assertions corrected to use the client
+  dialect (text-before-tool order, ingress-dialect shapes). The accepted
+  173-case twelve-bridge baseline stays green (runner is source of count).

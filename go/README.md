@@ -1,13 +1,14 @@
-# model-router-go (milestones 1–2 complete, milestone 3 partial: native slice + ten bridges)
+# model-router-go (milestones 1–2 complete, milestone 3 routed: natives + twelve bridges for the claimed text/functions scope)
 
 A separate Go executable alongside the pinned Python router. It implements
 **four native same-protocol paths** (OpenAI Chat, OpenAI Responses,
 Anthropic Messages, Gemini `generateContent`/`streamGenerateContent`, plus
-Anthropic `count_tokens` passthrough) and **ten cross-dialect bridges**:
-Chat↔Anthropic, Chat↔Responses, Chat↔Gemini, Anthropic↔Responses and
-Responses↔Gemini, each in both directions over HTTP. The remaining pair
-(Anthropic↔Gemini, both directions) returns `unsupported_route` before any
-upstream I/O. Milestone 3 is not complete and Python remains the production
+Anthropic `count_tokens` passthrough) and **twelve cross-dialect bridges**:
+Chat↔Anthropic, Chat↔Responses, Chat↔Gemini, Anthropic↔Responses,
+Responses↔Gemini, and Anthropic↔Gemini, each in both directions over HTTP.
+All twelve cross-dialect directions are routed with commitment-aware
+streams for the claimed ordinary text/function-tools scope. Milestone 3 is
+not a full-feature-matrix claim and Python remains the production
 baseline.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
@@ -91,10 +92,15 @@ Ingress dispatch on the resolved route:
   Responses-destination loss plan, strict/lossy policy; model/method from the
   URL, downstream framing follows the requested `alt`: `alt=sse` → SSE,
   otherwise incremental JSON array).
-- any other cross-dialect pair → HTTP 400 `unsupported_route` in the
-  ingress envelope **before any upstream I/O** (remaining: Anthropic↔Gemini
-  in both directions; reviewed pure Anthropic↔Gemini codecs are integrated,
-  with HTTP routing still pending).
+- Anthropic ingress + `gemini` route → **translated** (typed IR,
+  Gemini-destination loss plan, strict/lossy policy; URL-owned
+  `generateContent` / `streamGenerateContent?alt=sse`; see the
+  Anthropic↔Gemini scope below).
+- Gemini ingress + `anthropic` route → **translated** (typed IR,
+  Anthropic-destination loss plan, strict/lossy policy; downstream framing
+  follows the requested `alt`; see the Anthropic↔Gemini scope below).
+- any other dialect pair (unknown dialect) → HTTP 400 `unsupported_route`
+  in the ingress envelope **before any upstream I/O**.
 
 ## Supported configuration subset
 
@@ -419,6 +425,78 @@ validated typed tools/tool_choice echo after enrichment within bounds.
 Gemini-source `stopSequences` accepts at most five entries. Larger lists
 are malformed requests (400 in both modes), before destination loss planning.
 
+## Translation scope (Anthropic ↔ Gemini)
+
+Typed IR only (`internal/protocol`); same no-`map[string]any` rule. Claimed
+scope is ordinary text plus ordinary JSON-schema function tools only: no
+media/reasoning variants, no tool/reasoning expansion, unknown blocks are
+400 in both modes. Response translators run from the upstream dialect back
+to the client; the names follow the upstream source, not the ingress:
+
+| Client ingress | Upstream | JSON response translator |
+| --- | --- | --- |
+| Anthropic | Gemini | `TranslateGeminiJSONToAnthropic` |
+| Gemini | Anthropic | `TranslateAnthropicJSONToGemini` |
+
+Covered: ordered text messages, ordinary function tools (definitions,
+`none`/`auto`/`any`/named choice, call/result identity in history and
+streamed output), `temperature`, `top_p`, `max_tokens`/`maxOutputTokens`,
+`stream`. Destination loss plans are enforced against the provider
+compatibility only (the client cannot select lossy). Gemini-source
+`stopSequences` shape is validated first (array of non-empty strings,
+malformed 400 in both modes; more than five entries is 400 in both modes
+before loss planning), then diagnosed as a dropped loss for the Anthropic
+destination, which has no stop-sequence contract. There are no provider
+version floors. IDs are shared opaque bounded strings preserved exactly;
+function *names* keep the `[A-Za-z0-9_-]{1,64}` grammar while opaque call
+ids carry no character-grammar rewrite.
+
+Request/response rules: the Gemini model and streaming method ride the
+upstream URL only (`generateContent`, or `streamGenerateContent` with
+`?alt=sse` for upstream streams); the wire body never carries
+`model`/`stream`. Upstream Gemini streams always request `alt=sse`, and the
+framed decoder is selected from the actual upstream `Content-Type`
+(`text/event-stream` SSE vs `application/json` array, never body
+sniffing). Downstream Gemini framing follows the client `alt` through the
+shared `copyGeminiDownstream` flow (`?alt=sse` → `text/event-stream`
+data-only frames; missing/`alt=json` → incremental JSON array).
+Translated JSON in both directions is bounded by `max_body_bytes` after
+translation (escaping can expand a fitting upstream body past the bound).
+The downstream public model comes from the request `call.name`/route alias
+(Gemini `modelVersion`), never the upstream id.
+
+Streaming commitment mirrors the other bridges: typed early 504 (deadline)
+vs 502 (invalid), lazy commit, sticky flush failure (close upstream,
+cancel, reclaim slot, no goroutines). Post-commit Anthropic downstream
+emits a single framed error with no `message_stop`; post-commit Gemini SSE
+emits a single `data: {error: google.rpc.Status}` frame with no synthetic
+finish or usage, and the Gemini JSON array ends without the closing `]`
+(no repair). A valid terminal returns promptly without requiring EOF,
+except a JSON array still requires its closing `]` (trailing comma
+rejected). Logical ordering guards refuse a crossed unfinished block
+before the order changes rather than buffering a generation; empty-args
+counting and reset/ping/closed-block handling are complete.
+
+Cache accounting is exactly once with no invented Gemini write bucket:
+Gemini `promptTokenCount` (which already includes the cached share) plus
+`cachedContentTokenCount` maps to Anthropic `input_tokens` plus
+`cache_read_input_tokens`; the reverse maps Anthropic `input_tokens` plus
+`cache_creation_input_tokens` plus `cache_read_input_tokens` into Gemini
+`promptTokenCount`, reporting only the read share separately.
+`cache_creation` output aggregates into the prompt and is never placed in an
+invented Gemini bucket. Unknown, billing, thought, and server-tool usage
+members fail closed (502) in both modes. Gemini thought parts/signatures,
+opaque signatures, media, executable code, server tools, grounding/citation
+payloads, logprobs, and nonzero `thoughtsTokenCount`/`toolUsePromptTokenCount`
+fail closed in both modes.
+
+Header/auth/query isolation matches the other bridges: client credentials
+are never forwarded (Gemini `?key=` is auth-only and stripped; only
+`?alt=sse` is ever forwarded upstream); bridged requests forward only
+destination-dialect opt-ins; Connection-nominated, session, idempotency,
+auth, cookie, and quota/billing headers are dropped; provider statics
+override inbound opt-ins and auth wins last.
+
 ## Transport and security posture
 
 - Client auth: `Authorization: Bearer`, `x-api-key`, `api-key`,
@@ -540,26 +618,31 @@ are malformed requests (400 in both modes), before destination loss planning.
   ending without terminal usage instead of emitting an underreported total.
   Valid finish + terminal usage + `[DONE]` ends the reverse stream without
   waiting for EOF; trailing bytes in the same response body are ignored and
-  the upstream body is closed for resource cleanup. Only the reviewed harness
-  paths are covered; no full-12-pair or production validation is claimed.
+  the upstream body is closed for resource cleanup. Only the claimed
+  ordinary text/function-tools scope is covered; no full-feature-matrix,
+  M4/M5/M6, or production validation is claimed.
 
 ## Not implemented (later milestones)
 
-Native four paths plus the ten-bridge Chat↔Anthropic / Chat↔Responses /
-Anthropic↔Responses / Chat↔Gemini / Responses↔Gemini matrix are done;
+Native four paths plus the twelve-bridge Chat↔Anthropic / Chat↔Responses /
+Anthropic↔Responses / Chat↔Gemini / Responses↔Gemini / Anthropic↔Gemini
+matrix are routed for the claimed ordinary text/function-tools scope;
 count_tokens passthrough and raw-listener admission are implemented.
-Remaining: 1 cross-dialect pair (Anthropic↔Gemini in both directions), then
-milestones 4–6 (operational parity, tool expansion, cutover). Milestone 3 is
-not complete and Python remains the production baseline: the Gemini bridges
-cover ordinary JSON-schema function tools only (no media/reasoning variants,
+Remaining: milestones 4–6 (operational parity, tool expansion, cutover).
+Python remains the production baseline: all bridges cover ordinary
+JSON-schema function tools only (no media/reasoning variants,
 no provider-opaque ids or signatures beyond exact preservation of supplied
 call ids, no thought controls), translated responses carry the public model
 name as the downstream model identifier (not native ids), and only the
-reviewed harness paths are covered — no full-12-pair or production
+reviewed harness paths are covered — no full-feature-matrix or production
 validation is claimed. Also deferred: discovery, catalogs and persistence;
 session affinity; reasoning and media/tool variants beyond ordinary function
-tools; search replacement and the harness-native tool matrix; diagnostics
-endpoint; full CLI parity. `count_tokens = true` on non-Anthropic dialects stays a
+tools; search replacement and the harness-native tool matrix; full CLI
+parity. The reviewed M4.1 first slice (static snapshot, disabled-reserved
+routes, models-list auth, usable readiness + CLI) is in progress in separate
+worktrees and is not integrated here; diagnostics stays deferred to preserve
+the Python schema, with no workers, discovery, or affinity in this build.
+`count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; undeclared `count_tokens` on an Anthropic-compatible
 provider whose base is not exactly `https://api.anthropic.com` stays 400
 (no local estimate). Explicit `count_tokens = true` (any Anthropic base) or
@@ -578,17 +661,21 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The accepted ten-bridge baseline passes all 143 external cases, 78 runner
-unit tests, fresh Go race tests, build, vet and formatting checks. Thirty
-additional Anthropic↔Gemini cases are integrated as pending contracts;
-the corresponding HTTP routes still return `unsupported_route`. Reviewed coverage
+The accepted twelve-bridge baseline passes all 173 external cases (runner is the source of the count), 78 runner
+unit tests, fresh Go race tests, build, vet and formatting checks. The final
+30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
+corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage
 includes pre-commit 502/504, flush-failure cancellation, prompt terminal
 return with slot recovery, post-commit failure framing, model-text framing
 guards, and validated Responses `tools`/`tool_choice` echoes. Empty annotation
 arrays are supported; scalar reasoning-token accounting maps Responses
 `reasoning_tokens` to Gemini `thoughtsTokenCount` (reverse nonzero thought /
 tool-use refuses), Responses→Chat carries the scalar, while
-Responses→Anthropic refuses nonzero reasoning usage.
+Responses→Anthropic refuses nonzero reasoning usage. Final-pair cache
+accounting is exactly once with no invented Gemini write bucket (see the
+Anthropic↔Gemini scope). Fixture corrections uphold text-before-tool order
+and ingress-dialect response shapes; a new optional zero-usage omission is
+not a bug.
 Translated stateful requests retain `unsupported_responses_state`.
 Tool-result content is checked for exact preservation across the reviewed bridges.
 
@@ -612,5 +699,5 @@ validation/translation/retry/count_tokens were parent-verified with
 `env -u MODEL_ROUTER_API_KEY -u MODEL_ROUTER_API_KEYS`; no live-router
 credential or log claims are made here.
 
-Conformance cases (`conformance/cases/*.json`) assert upstream wire requests
+Conformance cases (`go/conformance/cases/*.json`) assert upstream wire requests
 and client-visible output for both executables; see `run.py --list`.

@@ -73,20 +73,19 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    ```
    [done in this worktree; raw-listener admission integrated (HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; both Chat↔Anthropic bridges routed with protocol corrections integrated; reverse terminal fix integrated (valid finish + terminal usage + `[DONE]` ends the reverse stream without waiting for EOF, trailing bytes in the same response body ignored, upstream body closed)]
 
-## Next ordered roadmap (not claimed done)
+## Next ordered roadmap (claimed text/functions scope routed; full matrix not claimed)
 
-Milestone 3 is NOT complete: 4/4 natives + ten bridges (Chat↔Anthropic,
-Chat↔Responses, Anthropic↔Responses, Chat↔Gemini, Responses↔Gemini, both
-directions) are routed; the remaining **2 cross-dialect directions**
-(Anthropic↔Gemini in both directions) still need HTTP integration and
-external acceptance. Each item below ships with wire/runtime
-tests and new `go/conformance/cases/*.json` cases; the acceptance block
-above must stay green (runner is source of count). No live calls. The
-accepted ten-bridge baseline passes 143 external cases, 78 runner unit tests,
-full fresh Go race suite, build, vet and formatting checks. Thirty final-pair
-external contracts are integrated and remain red pending HTTP routing. Reviewed
-Anthropic↔Gemini pure codecs are integrated; the HTTP routes remain pending
-and these directions are not marked done.
+Milestone 3 is routed for the claimed ordinary text/function-tools scope:
+4/4 natives + twelve bridges (Chat↔Anthropic, Chat↔Responses,
+Anthropic↔Responses, Chat↔Gemini, Responses↔Gemini, Anthropic↔Gemini, both
+directions) are integrated and externally accepted. Each item below ships
+with wire/runtime tests and new `go/conformance/cases/*.json` cases; the
+acceptance block above must stay green (runner is source of count). No live
+calls. The accepted twelve-bridge baseline passes 173 external cases
+(including the final 30 Anthropic↔Gemini contracts 2e8f5e3+968143b+cdbfdd3),
+78 runner unit tests, full fresh Go race suite, build, vet and formatting
+checks. Routing commits 223d3a9+ff183b2 with corrected codecs 5a5c975 close
+the final pair; no full-feature-matrix, M4/M5/M6, or production claim follows.
 
 10. **Responses→Chat** — done (server `responses_to_chat` disposition:
     decode via `DecodeResponsesRequest`, policy via provider compatibility
@@ -148,7 +147,14 @@ and these directions are not marked done.
     commitment-aware SSE with the shared Anthropic lazy committer, typed
     pre-commit 502/504, post-commit single error event with no fabricated
     `message_stop`). [done]
-17. **Anthropic→Gemini**.
+17. **Anthropic→Gemini** — done (server `anthropic_to_gemini` disposition:
+    decode via `DecodeAnthropicForGemini`, policy via provider compatibility
+    only, encode once via `EncodeGeminiRequest`; URL-owned `generateContent` /
+    `streamGenerateContent?alt=sse`; JSON via `TranslateGeminiJSONToAnthropic`
+    (upstream Gemini source); upstream `Content-Type` selects the SSE vs array
+    decoder; commitment-aware streams with typed pre-commit 502/504 and
+    post-commit dialect-native failure; translated JSON bounded by
+    `max_body_bytes` after translation). [done]
 18. **Gemini→Chat** — done (server `gemini_to_chat` disposition, branched
     before native forwarding in `handleGemini`: decode via
     `DecodeGeminiRequest` with the URL-owned public model and method-derived
@@ -172,7 +178,16 @@ and these directions are not marked done.
     typed pre-commit 502/504, post-commit Gemini SSE sanitized error or
     unclosed JSON array; translated
     JSON bounded by `max_body_bytes` after translation). [done]
-20. **Gemini→Anthropic**.
+20. **Gemini→Anthropic** — done (server `gemini_to_anthropic` disposition,
+    branched before native forwarding in `handleGemini`: decode via
+    `DecodeGeminiForAnthropic` with the URL-owned public model and
+    method-derived stream mode, policy via provider compatibility only, encode
+    once via `EncodeAnthropicRequest`; JSON via
+    `TranslateAnthropicJSONToGemini` (upstream Anthropic source); downstream
+    framing follows the requested `alt` through the shared
+    `copyGeminiDownstream` flow; typed pre-commit 502/504, post-commit single
+    framed Anthropic error with no `message_stop`; translated JSON bounded by
+    `max_body_bytes` after translation). [done]
     Each: `go test -run 'TestTranslated|Test.*Responses|Test.*Gemini' ./internal/...` plus named
     conformance cases `chat_to_responses_*`, `responses_to_*`, `anthropic_to_*`, `gemini_to_*`
     (JSON + SSE + truncation + loss strict/lossy + error sanitization).
@@ -182,6 +197,10 @@ policy; affinity via reviewed headers only, never prompt sniffing; full `count_t
 `false` disable; limits/auth/retry/deadline; config migration incl. `litellm_kwargs` subset and
 rejections; `/diagnostics`; `--validate-config`/`--check-readiness` parity; bounded drain/shutdown).
 Acceptance: discovery/catalog/affinity conformance + `go test -race` + readiness/drain checks.
+The reviewed M4.1 first slice (static snapshot, disabled-reserved routes, models-list auth,
+usable readiness + CLI) is in progress in separate worktrees and is not integrated in this
+build; diagnostics stays deferred to preserve the Python schema, with no workers, discovery,
+or affinity here.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
