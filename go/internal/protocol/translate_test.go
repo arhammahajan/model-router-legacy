@@ -713,14 +713,23 @@ func TestStreamMissingUsageAndDelta(t *testing.T) {
 	}
 }
 
-func TestStreamEventsAfterStop(t *testing.T) {
-	upstream := streamStart("8") +
+func TestStreamReturnsAtValidStopWithoutReadingTrailingEvents(t *testing.T) {
+	prefix := streamStart("8") +
 		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-		streamDelta("end_turn") + streamStop() +
-		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"late\"}}\n\n"
-	if _, rerr := runStream(t, upstream, DefaultLimits()); rerr == nil {
-		t.Fatalf("events after message_stop must fail")
+		streamDelta("end_turn") + streamStop()
+	trailing := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"late\"}}\n\n"
+	reader := &cgmByteReader{data: []byte(prefix + trailing)}
+	var out strings.Builder
+	tr := SSETranslator{PublicModel: "public", Limits: DefaultLimits()}
+	if err := tr.Translate(reader, &out, nil); err != nil {
+		t.Fatalf("valid terminal must return promptly: %v", err)
+	}
+	if reader.served != len(prefix) {
+		t.Fatalf("read past terminal: served %d, want %d", reader.served, len(prefix))
+	}
+	if strings.Contains(out.String(), "late") || strings.Count(out.String(), "data: [DONE]\n\n") != 1 {
+		t.Fatalf("trailing event changed completed output: %s", out.String())
 	}
 }
 
