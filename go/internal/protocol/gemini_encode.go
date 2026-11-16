@@ -203,9 +203,8 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 				// time and preserved as compact raw JSON: embed them
 				// verbatim so large integers survive exactly.
 				fc := map[string]any{"name": tc.Name, "args": json.RawMessage(append(json.RawMessage(nil), args...))}
-				// Preserve the Chat identity exactly. v1beta1 Gemini 3+
-				// matches responses by id; older models reject the
-				// field upstream (preserved 400, never dropped here).
+				// Preserve the supplied call identity exactly. Any upstream
+				// rejection of the field is preserved, never silently dropped.
 				fc["id"] = tc.ID
 				parts = append(parts, map[string]any{"functionCall": fc})
 			}

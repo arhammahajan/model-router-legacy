@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/model-router/model-router-go/internal/config"
 )
 
 // TestGeminiBridgeTranslatedJSONBodyBound guards the post-translation
@@ -17,16 +19,23 @@ func TestGeminiBridgeTranslatedJSONBodyBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, request, upstream string
 		wantCode                      string
+		makeConfig                    func(*testing.T) *config.Config
 	}{
 		{"chat", "/v1/chat/completions", `{"model":"bridge-gem","messages":[{"role":"user","content":"hi"}]}`,
 			`{"candidates":[{"content":{"role":"model","parts":[{"text":"%s"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":10}}`,
-			`"code":"upstream_response_invalid"`},
+			`"code":"upstream_response_invalid"`, geminiBridgeCfg},
 		{"gemini", "/v1beta/models/gem-chat:generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
 			`{"id":"c","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`,
-			`UPSTREAM_RESPONSE_INVALID`},
+			`UPSTREAM_RESPONSE_INVALID`, geminiBridgeCfg},
+		{"anthropic_to_gemini", "/v1/messages", `{"model":"anth-gem","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
+			`{"candidates":[{"content":{"role":"model","parts":[{"text":"%s"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":10}}`,
+			`"type":"api_error"`, a2gBridgeCfg},
+		{"gemini_to_anthropic", "/v1beta/models/gem-anth:generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
+			`{"id":"m","type":"message","role":"assistant","model":"up","content":[{"type":"text","text":"%s"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":7,"output_tokens":3}}`,
+			`UPSTREAM_RESPONSE_INVALID`, g2aBridgeCfg},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := geminiBridgeCfg(t)
+			cfg := tc.makeConfig(t)
 			cfg.Server.MaxBodyBytes = 512
 			h := newGeminiBridgeHarness(t, cfg)
 			source := strings.Repeat("<", 80)

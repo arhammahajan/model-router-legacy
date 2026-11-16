@@ -119,12 +119,13 @@
           "toolConfig.functionCallingConfig.mode": "ANY",
           "toolConfig.functionCallingConfig.allowedFunctionNames.0": "get_time",
           "contents.0.parts.0.text": "What time?",
-          "contents.1.parts.0.functionCall.name": "get_time",
-          "contents.1.parts.0.functionCall.id": "call_1",
-          "contents.1.parts.0.functionCall.args.n": 9007199254740993,
+          "contents.1.parts.1.functionCall.name": "get_time",
+          "contents.1.parts.1.functionCall.id": "call_1",
+          "contents.1.parts.1.functionCall.args.n": 9007199254740993,
           "contents.2.parts.0.functionResponse.name": "get_time",
           "contents.2.parts.0.functionResponse.id": "call_1",
-          "contents.2.parts.0.functionResponse.response.output": "noon"
+          "contents.2.parts.0.functionResponse.response.output": "noon",
+          "contents.1.parts.0.text": "checking"
         },
         "absent": [
           "model",
