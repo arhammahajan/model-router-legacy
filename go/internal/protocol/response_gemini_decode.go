@@ -36,17 +36,21 @@
 // When the provider omits an id, the router mints a response-scoped
 // compatibility id "gemini-compat-call-<n>" (first free suffix after
 // reserving all supplied ids, so minting never collides). Minted ids
-// are router-owned and never claimed to be provider-issued.
+// are recorded in Response.RouterMintedCalls and never claimed to be
+// provider-issued.
 //
-// Response identity: provider responseId verbatim when present, else
-// the constant geminiCompatResponseID in the same reserved namespace.
-// The Response type carries Source provenance but no per-id source flag
-// (schema note in the unit report): the reserved prefix marks router
-// ownership, and downstream targets keep existing policy.
+// Response identity: provider responseId verbatim when present
+// (IDOrigin=provider), else the router-scoped constant
+// geminiCompatResponseID (IDOrigin=router). Origin is explicit, never
+// inferred from the prefix: a provider-supplied "gemini-compat-..."
+// string keeps a provider origin and still echoes downstream, while a
+// minted one is omitted by EncodeGeminiResponse.
 //
-// Model: modelVersion verbatim when present, else the constant
-// geminiUnknownModel (router-owned placeholder; target encoders stamp
-// the public model, so this never renders downstream).
+// Model: modelVersion verbatim when present (ModelOrigin=provider),
+// else "" with ModelOrigin=router (absence, never a fake provider
+// string). Target encoders stamp the public model, so canonical Model
+// never renders downstream; NewResponse allows empty only for Gemini
+// to express this absence.
 //
 // Usage: promptTokenCount is already cache-inclusive per the REST
 // contract, so canonical Prompt carries it verbatim and CacheRead
@@ -75,20 +79,18 @@ import (
 // The "gemini-compat-" prefix marks ids the router minted because the
 // provider omitted them; it never collides with the old per-target
 // prefixes (g2c-call-, g2a-call-, g2r-call-) and is never claimed to
-// be provider-issued.
+// be provider-issued. Provenance is carried in Response.IDOrigin /
+// ModelOrigin / RouterMintedCalls, never inferred from this prefix:
+// a provider may legitimately supply the same string.
 const geminiCompatCallPrefix = "gemini-compat-call-"
 
-// geminiCompatResponseID is the canonical response id when the provider
-// omits responseId. Constant and deterministic: one complete decode
-// produces one generation, so no per-decode uniqueness is needed, and
-// determinism keeps the decoder testable without normalization.
+// geminiCompatResponseID is the canonical internal response id when the
+// provider omits responseId. Constant and deterministic: one complete
+// decode produces one generation, so no per-decode uniqueness is needed,
+// and determinism keeps the decoder testable without normalization.
+// It is router-scoped (Response.IDOrigin == router) and never echoed as
+// a provider responseId (see EncodeGeminiResponse guard).
 const geminiCompatResponseID = "gemini-compat-response"
-
-// geminiUnknownModel is the canonical model name when the provider
-// omits modelVersion. Target encoders stamp the public model, so this
-// placeholder never renders downstream; it exists because NewResponse
-// requires a nonempty model for provenance.
-const geminiUnknownModel = "gemini-unknown"
 
 // DecodeGeminiResponse parses one Gemini generateContent complete
 // response into the canonical IR. Source validation is
@@ -131,15 +133,18 @@ func DecodeGeminiResponse(raw []byte, lim Limits) (Response, *RouterError) {
 		}
 	}
 
-	model := geminiUnknownModel
+	model := ""
+	modelOrigin := IdentityRouterMinted
 	if rawMV, ok := obj["modelVersion"]; ok && !isNull(rawMV) {
 		var s string
 		if err := json.Unmarshal(rawMV, &s); err != nil || strings.TrimSpace(s) == "" {
 			return Response{}, bad
 		}
 		model = s
+		modelOrigin = IdentityProvider
 	}
 	respID := ResponseID(geminiCompatResponseID)
+	idOrigin := IdentityRouterMinted
 	if rawRID, ok := obj["responseId"]; ok && !isNull(rawRID) {
 		var s string
 		if err := json.Unmarshal(rawRID, &s); err != nil || !validOpaqueID(s) {
@@ -149,6 +154,7 @@ func DecodeGeminiResponse(raw []byte, lim Limits) (Response, *RouterError) {
 			return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
 		}
 		respID = ResponseID(s)
+		idOrigin = IdentityProvider
 	}
 	if rawCT, ok := obj["createTime"]; ok && !isNull(rawCT) {
 		var s string
@@ -182,7 +188,13 @@ func DecodeGeminiResponse(raw []byte, lim Limits) (Response, *RouterError) {
 			if rerr != nil {
 				return Response{}, rerr
 			}
-			return NewResponse(respID, model, DialectGemini, nil, usage, Finish{Kind: FinishContentFilter, Raw: reason})
+			resp, rerr := NewResponse(respID, model, DialectGemini, nil, usage, Finish{Kind: FinishContentFilter, Raw: reason})
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			resp.IDOrigin = idOrigin
+			resp.ModelOrigin = modelOrigin
+			return resp, nil
 		}
 	}
 
@@ -267,7 +279,7 @@ func DecodeGeminiResponse(raw []byte, lim Limits) (Response, *RouterError) {
 			return Response{}, bad
 		}
 	}
-	items, rerr := geminiDecodeContent(rawContent, lim)
+	items, mintedCalls, rerr := geminiDecodeContent(rawContent, lim)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -290,7 +302,14 @@ func DecodeGeminiResponse(raw []byte, lim Limits) (Response, *RouterError) {
 	if rerr != nil {
 		return Response{}, rerr
 	}
-	return NewResponse(respID, model, DialectGemini, items, usage, irFinish)
+	resp, rerr := NewResponse(respID, model, DialectGemini, items, usage, irFinish)
+	if rerr != nil {
+		return Response{}, rerr
+	}
+	resp.IDOrigin = idOrigin
+	resp.ModelOrigin = modelOrigin
+	resp.RouterMintedCalls = mintedCalls
+	return resp, nil
 }
 
 // geminiResponseObject decodes a JSON object, rejecting non-objects and
@@ -396,8 +415,10 @@ func geminiDecodePromptBlocked(raw json.RawMessage) (bool, string, *RouterError)
 // TextItem; empty text parts contribute nothing and create no item.
 // Item ids are router-minted position identities ("t<n>" for text
 // runs, "c<n>" for calls, matching the Chat decoder convention);
-// call ids follow the package identity policy.
-func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *RouterError) {
+// call ids follow the package identity policy. The returned minted set
+// records call IDs the router minted (provider omitted); supplied IDs
+// — even ones colliding with the compat prefix — are never added.
+func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, map[CallID]struct{}, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -408,23 +429,23 @@ func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *Rout
 		"role": true, "parts": true,
 	}, prefix)
 	if rerr != nil {
-		return nil, rerr
+		return nil, nil, rerr
 	}
 	if rawRole, ok := content["role"]; ok && !isNull(rawRole) {
 		var role string
 		if err := json.Unmarshal(rawRole, &role); err != nil || role != "model" {
 			// The Chat alias "assistant" is rejected here even though
 			// the old Chat path accepted it (see the package doc).
-			return nil, bad
+			return nil, nil, bad
 		}
 	}
 	rawParts, ok := content["parts"]
 	if !ok || isNull(rawParts) {
-		return nil, bad
+		return nil, nil, bad
 	}
 	var parts []json.RawMessage
 	if err := json.Unmarshal(rawParts, &parts); err != nil || parts == nil {
-		return nil, bad
+		return nil, nil, bad
 	}
 	// Reserve every provider-supplied id before minting compatibility
 	// ids, so a minted id never collides with a supplied one regardless
@@ -455,6 +476,7 @@ func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *Rout
 		reserved[id] = true
 	}
 	seenIDs := map[string]bool{}
+	var mintedCalls map[CallID]struct{}
 	nextCompat := 0
 	mintID := func() string {
 		for {
@@ -487,7 +509,7 @@ func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *Rout
 			"videoMetadata": true, "partMetadata": true, "mediaProcessing": true,
 		}, fmt.Sprintf("%s.parts[%d]", prefix, pi))
 		if rerr != nil {
-			return nil, rerr
+			return nil, nil, rerr
 		}
 		// Part.data is a oneof union: at most one content payload may
 		// be set per part. Multiple payloads are malformed upstream
@@ -500,30 +522,30 @@ func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *Rout
 			}
 		}
 		if payloads > 1 {
-			return nil, bad
+			return nil, nil, bad
 		}
 		// Thought and opaque-signature semantics require a reviewed
 		// mapping; never stripped, never merged into ordinary text.
 		if rawT, ok := part["thought"]; ok && !isNull(rawT) {
 			var b bool
 			if err := json.Unmarshal(rawT, &b); err != nil {
-				return nil, bad
+				return nil, nil, bad
 			}
 			if b {
-				return nil, unrep(fmt.Sprintf("%s.parts[%d].thought", prefix, pi))
+				return nil, nil, unrep(fmt.Sprintf("%s.parts[%d].thought", prefix, pi))
 			}
 		}
 		for _, k := range []string{"thoughtSignature", "inlineData", "fileData", "executableCode",
 			"codeExecutionResult", "toolCall", "toolResponse", "mediaResolution", "videoMetadata",
 			"partMetadata", "mediaProcessing", "functionResponse"} {
 			if rawV, ok := part[k]; ok && !isNull(rawV) {
-				return nil, unrep(fmt.Sprintf("%s.parts[%d].%s", prefix, pi, k))
+				return nil, nil, unrep(fmt.Sprintf("%s.parts[%d].%s", prefix, pi, k))
 			}
 		}
 		if rawText, ok := part["text"]; ok && !isNull(rawText) {
 			var s string
 			if err := json.Unmarshal(rawText, &s); err != nil {
-				return nil, bad
+				return nil, nil, bad
 			}
 			// Empty text parts carry no characters and create no item;
 			// nonempty runs coalesce so text-call-text keeps three
@@ -535,32 +557,40 @@ func geminiDecodeContent(raw json.RawMessage, lim Limits) ([]ResponseItem, *Rout
 		if rawFC, ok := part["functionCall"]; ok && !isNull(rawFC) {
 			name, id, hasID, args, rerr := geminiParseFunctionCall(rawFC, pi, lim, prefix)
 			if rerr != nil {
-				return nil, rerr
+				return nil, nil, rerr
 			}
+			minted := false
 			if !hasID {
 				id = mintID()
+				minted = true
 			}
 			if seenIDs[id] {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
 					Msg: "Upstream returned conflicting tool call identities"}
 			}
 			seenIDs[id] = true
+			if minted {
+				if mintedCalls == nil {
+					mintedCalls = map[CallID]struct{}{}
+				}
+				mintedCalls[CallID(id)] = struct{}{}
+			}
 			totalArgs += len(args)
 			if totalArgs > lim.MaxStreamArgsChars {
-				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+				return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 			}
 			item, rerr := NewToolCallItem(ItemID(fmt.Sprintf("c%d", callCount)), CallID(id), name, args)
 			if rerr != nil {
-				return nil, rerr
+				return nil, nil, rerr
 			}
 			callCount++
 			items = append(items, item)
 		}
 	}
 	if callCount > lim.MaxToolCalls {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		return nil, nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 	}
-	return items, nil
+	return items, mintedCalls, nil
 }
 
 // geminiParseFunctionCall validates one complete functionCall part.

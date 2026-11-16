@@ -59,11 +59,17 @@ func EncodeGeminiResponse(resp Response, publicModel string) ([]byte, *RouterErr
 	if rerr != nil {
 		return nil, rerr
 	}
-	// Destination policy: the upstream response ID is preserved as
-	// responseId (proven: TranslateAnthropicJSONToGemini preserves the
-	// Anthropic id; Chat row preserves its id). Router-minted wrapper
-	// IDs live in other targets (Anthropic msg_, Responses resp_/fc_);
-	// this encoder never mints a Gemini responseId.
+	// Destination policy: a provider-supplied upstream response ID is
+	// preserved as responseId (proven: TranslateAnthropicJSONToGemini
+	// preserves the Anthropic id; Chat row preserves its id).
+	// Router-minted compatibility IDs (Gemini source with absent
+	// responseId, IDOrigin == router) are NEVER echoed: emitting the
+	// synthesized constant as a provider responseId would fabricate
+	// provider metadata. Origin is explicit, never inferred from the
+	// string: a provider-supplied "gemini-compat-..." ID keeps a
+	// provider origin and still echoes. Router-minted wrapper IDs live
+	// in other targets (Anthropic msg_, Responses resp_/fc_); this
+	// encoder never mints a Gemini responseId.
 	out := map[string]any{
 		"candidates": []any{map[string]any{
 			"content":      map[string]any{"role": "model", "parts": parts},
@@ -72,7 +78,7 @@ func EncodeGeminiResponse(resp Response, publicModel string) ([]byte, *RouterErr
 		}},
 		"modelVersion": publicModel,
 	}
-	if resp.ID != "" {
+	if resp.IDOrigin == IdentityProvider && resp.ID != "" {
 		out["responseId"] = string(resp.ID)
 	}
 	if usage != nil {

@@ -72,8 +72,14 @@ func TestGeminiIRDecoderFacts(t *testing.T) {
 	if string(resp.ID) != "resp-1" {
 		t.Fatalf("provider responseId not preserved: %q", resp.ID)
 	}
+	if resp.IDOrigin != IdentityProvider {
+		t.Fatalf("provider responseId must carry provider origin: %q", resp.IDOrigin)
+	}
 	if resp.Model != "gemini-2.5-flash" {
 		t.Fatalf("modelVersion not preserved: %q", resp.Model)
+	}
+	if resp.ModelOrigin != IdentityProvider {
+		t.Fatalf("provider modelVersion must carry provider origin: %q", resp.ModelOrigin)
 	}
 	if len(resp.Items) != 1 {
 		t.Fatalf("items wrong: %#v", resp.Items)
@@ -176,8 +182,14 @@ func TestGeminiIRResponseIDAbsentMinted(t *testing.T) {
 	if string(resp.ID) != geminiCompatResponseID {
 		t.Fatalf("absent responseId must mint router-owned id: %q", resp.ID)
 	}
-	if resp.Model != geminiUnknownModel {
-		t.Fatalf("absent modelVersion must use router-owned placeholder: %q", resp.Model)
+	if resp.IDOrigin != IdentityRouterMinted {
+		t.Fatalf("absent responseId must carry router origin: %q", resp.IDOrigin)
+	}
+	if resp.Model != "" {
+		t.Fatalf("absent modelVersion must leave Model empty (no fake provider string): %q", resp.Model)
+	}
+	if resp.ModelOrigin != IdentityRouterMinted {
+		t.Fatalf("absent modelVersion must carry router origin: %q", resp.ModelOrigin)
 	}
 }
 
@@ -548,41 +560,43 @@ func TestGeminiIRLimits(t *testing.T) {
 	}
 }
 
-// --- Executable proofs of deliberate-vs-bug resolutions -------------------------
+// --- Runtime cutover: unified wrappers share one decoder ----------------------
 //
-// CUTOVER: these tests call the replaced pair JSON translators to prove
-// the four resolutions above. Drop them when the followup cutover
-// deletes TranslateGeminiJSONToChat/Anthropic/Responses.
+// The pre-cutover divergence probes (old per-target translators disagreeing
+// on role "assistant" and filter+calls) are retired: all three
+// TranslateGeminiJSONTo* wrappers now select the same DecodeGeminiResponse,
+// so they agree by construction. This test pins the unified runtime
+// behavior instead of the old disagreement.
 
 func TestGeminiIRDivergenceProofs(t *testing.T) {
 	usage := geminiIRUsage(5, 2)
-	// Divergence 1: role "assistant" accepted only by the Chat path.
+	// Unified: role "assistant" is rejected on every target (reviewed
+	// contract names "model" as the only valid role).
 	roleRaw := func(role string) []byte {
 		return []byte(geminiIRRaw(
 			`[{"content":{"role":"`+role+`","parts":[{"text":"hi"}]},"finishReason":"STOP"}]`,
 			usage, ``))
 	}
-	if _, rerr := TranslateGeminiJSONToChat(roleRaw("assistant"), "p", DefaultLimits()); rerr != nil {
-		t.Fatalf("probe premise broken: Chat path must accept assistant role: %v", rerr)
-	}
-	if _, rerr := TranslateGeminiJSONToAnthropic(roleRaw("assistant"), "p", DefaultLimits()); rerr == nil {
-		t.Fatalf("probe premise broken: Anthropic path must reject assistant role")
-	}
-	if _, rerr := TranslateGeminiJSONToResponses(roleRaw("assistant"), "p", DefaultLimits()); rerr == nil {
-		t.Fatalf("probe premise broken: Responses path must reject assistant role")
+	for _, fn := range []func([]byte, string, Limits) ([]byte, *RouterError){
+		TranslateGeminiJSONToChat, TranslateGeminiJSONToAnthropic, TranslateGeminiJSONToResponses,
+	} {
+		if _, rerr := fn(roleRaw("assistant"), "p", DefaultLimits()); rerr == nil {
+			t.Fatalf("unified runtime must reject assistant role")
+		}
 	}
 	if _, rerr := DecodeGeminiResponse(roleRaw("assistant"), DefaultLimits()); rerr == nil {
 		t.Fatalf("decoder must follow the reviewed contract and reject assistant role")
 	}
-	// Divergence 2: filter finish with calls rendered only by the Chat path.
+	// Unified: filter finish with calls is contradictory on every target.
 	filterCalls := []byte(geminiIRRaw(
 		`[{"content":{"role":"model","parts":[{"text":"t"},{"functionCall":{"name":"f","args":{}}}]},"finishReason":"SAFETY"}]`,
 		usage, ``))
-	if _, rerr := TranslateGeminiJSONToChat(filterCalls, "p", DefaultLimits()); rerr != nil {
-		t.Fatalf("probe premise broken: Chat path must render filter+calls: %v", rerr)
-	}
-	if _, rerr := TranslateGeminiJSONToAnthropic(filterCalls, "p", DefaultLimits()); rerr == nil {
-		t.Fatalf("probe premise broken: Anthropic path must refuse filter+calls")
+	for _, fn := range []func([]byte, string, Limits) ([]byte, *RouterError){
+		TranslateGeminiJSONToChat, TranslateGeminiJSONToAnthropic, TranslateGeminiJSONToResponses,
+	} {
+		if _, rerr := fn(filterCalls, "p", DefaultLimits()); rerr == nil {
+			t.Fatalf("unified runtime must refuse filter+calls as contradictory")
+		}
 	}
 	if _, rerr := DecodeGeminiResponse(filterCalls, DefaultLimits()); rerr == nil {
 		t.Fatalf("decoder must refuse filter+calls as contradictory")

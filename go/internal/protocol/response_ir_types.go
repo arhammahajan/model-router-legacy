@@ -159,6 +159,19 @@ func NewToolName(s string) (string, *RouterError) {
 	return s, nil
 }
 
+// IdentityOrigin names who minted an identity: the upstream provider
+// or the router (compatibility mint when the provider omitted it).
+// Provenance is explicit, never inferred from string prefixes: a
+// provider may legitimately supply an id that collides with the
+// router's "gemini-compat-" namespace, and only the origin flag
+// distinguishes the two.
+type IdentityOrigin string
+
+const (
+	IdentityProvider     IdentityOrigin = "provider"
+	IdentityRouterMinted IdentityOrigin = "router"
+)
+
 // --- Ordered content variants (closed) -----------------------------------
 
 // ResponseItem is one ordered output element of a complete generation.
@@ -514,6 +527,23 @@ type Response struct {
 	// CheckRepresentable refuses it everywhere except its one reviewed
 	// rendering (Gemini MALFORMED_FUNCTION_CALL).
 	MalformedTools int
+	// IDOrigin names who minted ID: provider-supplied or router-minted
+	// compatibility (Gemini row only today: responseId absent). Never
+	// inferred from the ID string: a provider may supply the same
+	// "gemini-compat-" prefix the router mints.
+	IDOrigin IdentityOrigin
+	// ModelOrigin names who supplied Model: provider modelVersion or
+	// router absence (Gemini row only today: modelVersion absent leaves
+	// Model empty). Empty Model is valid only with a router origin;
+	// provider origins always carry a nonempty model.
+	ModelOrigin IdentityOrigin
+	// RouterMintedCalls tracks tool call IDs the router minted because
+	// the provider omitted functionCall.id (Gemini row only today).
+	// Provider-supplied IDs — even ones colliding with the compat
+	// prefix — are never added here. Encoders preserve call IDs
+	// verbatim (tool-result correlation requires it); this set proves
+	// router ownership without rewriting provider IDs.
+	RouterMintedCalls map[CallID]struct{}
 }
 
 // NewResponse builds a complete generation, enforcing item identity
@@ -523,9 +553,25 @@ type Response struct {
 // nonempty here while their 1..64 grammar stays target-side (see
 // NewToolCallItem). Order is preserved as given: reordering is an
 // encoder concern, never a decoder rewrite.
+//
+// Identity provenance defaults to provider: IDOrigin and ModelOrigin
+// are set to IdentityProvider. The Gemini source decoder overrides
+// them (plus RouterMintedCalls) when the provider omits responseId,
+// modelVersion, or functionCall.id. Empty Model is accepted only for
+// the Gemini source (absent modelVersion expresses absence as "" with
+// a router origin, never a fake provider string); every other source
+// still requires a nonempty model, and empty IDs are never valid.
 func NewResponse(id ResponseID, model string, source Dialect, items []ResponseItem, usage ResponseUsage, finish Finish) (Response, *RouterError) {
-	if !validOpaqueID(string(id)) || model == "" {
+	if !validOpaqueID(string(id)) {
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if model == "" && source != DialectGemini {
+		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if model == "" {
+		// Gemini absent-model path below resets the origin to router;
+		// direct hand-built Gemini literals with "" keep the provider
+		// default here and must set the origin explicitly.
 	}
 	if rerr := usage.ValidateAuthoritative(); rerr != nil {
 		return Response{}, rerr
@@ -558,5 +604,6 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 			seenCalls[call.CallID] = true
 		}
 	}
-	return Response{ID: id, Model: model, Source: source, Items: items, Usage: usage, Finish: finish}, nil
+	return Response{ID: id, Model: model, Source: source, Items: items, Usage: usage, Finish: finish,
+		IDOrigin: IdentityProvider, ModelOrigin: IdentityProvider}, nil
 }

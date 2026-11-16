@@ -316,3 +316,40 @@ Accepted integrated proof: build/vet/formatting clean; the full six-package
 race suite and all 222 external conformance cases pass. The unchanged runner
 has 78 unit tests. Chat and Anthropic complete-response rows are migrated;
 Gemini, Responses, and all runtime streams remain pending.
+
+## 10. Unit 4 landed: Gemini complete-response runtime cutover
+
+`DecodeGeminiResponse` is now the runtime source for all three Gemini
+upstream complete paths (`chat_to_gemini`, `anthropic_to_gemini`,
+`responses_to_gemini` via `TranslateGeminiJSONToChat/Anthropic/
+Responses`). The three wrappers are thin decode+encode with no pair
+parsing or semantic policy. Deleted complete-only JSON logic:
+`g2c/g2a/g2rDecodeContent`, `g2c/g2a/g2rBlockedResponse`,
+`g2c/g2a/g2rToolCall`, `g2a/g2rOrderedBlock`, `g2aBuildContent`,
+`g2rBuildOutput`. Kept stream-shared helpers once:
+`g2c/g2a/g2rFinishReason`, `g2cIsFilterFinish`, `g2cCompactArgsObject`,
+`checkGeminiPartPayloads`/`parseGeminiFunctionCall`,
+`g2c/g2aPromptBlocked`, `g2a/g2rCheckRole`, usage/envelope/ratings
+(streams still use them; streams are not cut over).
+
+Identity provenance (exact choice): explicit `IdentityOrigin`
+(`provider`/`router`) on `Response.IDOrigin`/`ModelOrigin` plus
+`Response.RouterMintedCalls` for router-minted functionCall ids.
+Canonical internal ID may be router-scoped (`gemini-compat-response`)
+but origin is never inferred from the prefix: a provider-supplied
+`gemini-compat-...` string keeps a provider origin and echoes, while a
+minted one is omitted by `EncodeGeminiResponse`. Absent `modelVersion`
+leaves `Model=""` with a router origin (no fake `gemini-unknown`);
+`NewResponse` allows empty only for Gemini, still rejects empty for
+other sources and always rejects empty IDs. Call IDs are preserved
+verbatim (tool-result correlation); the minted set proves router
+ownership without rewriting provider IDs.
+
+Proof: `response_gemini_runtime_test.go` (same upstream x3:
+ordered/bigint/cache, blocked, absent-id honesty, supplied-prefix
+distinction, text-after-tool Chat 502 vs ordered elsewhere,
+value-free malformed/bounds), updated `response_gemini_ir_test.go`
+(unified divergence, origin assertions) and `chat_gemini_response_test.go`
+(unified `gemini-compat-call-` prefix). Full `build/vet/gofmt/go test
+./... -race` + 222 external + 78 runner green. Streams remain legacy.
+Only the Gemini COMPLETE row is runtime-migrated.

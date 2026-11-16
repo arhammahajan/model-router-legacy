@@ -114,8 +114,8 @@ func TestG2CAbsentIDsMintScopedCompat(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range calls {
 		id := c.(map[string]any)["id"].(string)
-		if !strings.HasPrefix(id, "g2c-call-") {
-			t.Fatalf("minted id must carry the g2c-call- scope, got %q", id)
+		if !strings.HasPrefix(id, "gemini-compat-call-") {
+			t.Fatalf("minted id must carry the gemini-compat-call- scope, got %q", id)
 		}
 		if seen[id] {
 			t.Fatalf("minted ids must be unique: %v", calls)
@@ -124,7 +124,7 @@ func TestG2CAbsentIDsMintScopedCompat(t *testing.T) {
 	}
 	// A supplied id colliding with the first minted suffix must not collide.
 	v2 := g2cTranslate(t, `{"candidates":[{"content":{"role":"model","parts":[
-		{"functionCall":{"name":"f","args":{},"id":"g2c-call-0"}},
+		{"functionCall":{"name":"f","args":{},"id":"gemini-compat-call-0"}},
 		{"functionCall":{"name":"f","args":{}}}]},"finishReason":"STOP"}],
 		"usageMetadata":`+g2cUsage(5, 3)+`}`)
 	ch2 := v2["choices"].([]any)[0].(map[string]any)
