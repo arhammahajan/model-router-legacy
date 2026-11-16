@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -270,6 +272,31 @@ func TestNativePreservesUnknownFields(t *testing.T) {
 	}
 }
 
+func TestNativeAliasRewritePreservesLargeNumbers(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,` +
+			`"model":"llama3.1","choices":[]}`))
+	}
+	// 2^53+1 is not exactly representable as float64; a map[string]any
+	// rewrite would silently change it to 9007199254740992.
+	reqBody := `{"model":"native-llama","messages":[{"role":"user","content":"Hi"}],` +
+		`"mystery_field":{"nested":[9007199254740993]}}`
+	status, _, data := post(t, h.router.URL+"/v1/chat/completions", reqBody, nil)
+	if status != 200 {
+		t.Fatalf("status=%d body=%s", status, data)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !strings.Contains(string(h.lastBody), "9007199254740993") {
+		t.Fatalf("large integer not preserved byte-exactly: %s", h.lastBody)
+	}
+	if strings.Contains(string(h.lastBody), "9007199254740992") {
+		t.Fatalf("float64 precision loss in alias rewrite: %s", h.lastBody)
+	}
+}
+
 func TestNativeByteIdenticalWhenAliasMatches(t *testing.T) {
 	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
 	h.handler = func(w http.ResponseWriter, r *http.Request) {
@@ -315,8 +342,7 @@ func TestLossyDropsWithHeader(t *testing.T) {
 	}
 }
 
-func TestTranslatedSSE(t *testing.T) {
-	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+func TestTranslatedSSE(t *testing.T) {	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
 	h.handler = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
@@ -469,4 +495,118 @@ model = "x"
 	if got := <-first; got != 200 {
 		t.Fatalf("first request status=%d", got)
 	}
+}
+
+func TestTranslatedDropsCrossDialectHeaders(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	status, _, data := post(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"claude-haiku","messages":[{"role":"user","content":"Hi"}]}`,
+		map[string]string{
+			"Openai-Beta":     "assistants=v2",
+			"Connection":      "X-Private",
+			"X-Private":       "s3cr3t",
+			"X-Session-Id":    "sess-1",
+			"Idempotency-Key": "k-1",
+		})
+	if status != 200 {
+		t.Fatalf("status=%d body=%s", status, data)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, k := range []string{"Openai-Beta", "X-Private", "X-Session-Id", "Idempotency-Key", "Connection"} {
+		if v := h.lastHeaders.Get(k); v != "" {
+			t.Fatalf("inbound %q must not reach Anthropic (got %q)", k, v)
+		}
+	}
+}
+
+func TestTranslatedErrorSanitizedWithRetryAfter(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"sk-secret prompt hello"}}`))
+	}
+	status, headers, data := post(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"claude-haiku","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 429 {
+		t.Fatalf("status=%d body=%s", status, data)
+	}
+	if strings.Contains(string(data), "sk-secret") || strings.Contains(string(data), "prompt hello") {
+		t.Fatalf("translated error must not echo upstream body: %s", data)
+	}
+	if headers.Get("Retry-After") != "2" {
+		t.Fatalf("Retry-After must be forwarded, got %q", headers.Get("Retry-After"))
+	}
+}
+
+func TestNativeResponseHeadersFiltered(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Set-Cookie", "sess=1")
+		w.Header().Set("Authorization", "Bearer upstream-secret")
+		w.Header().Set("Connection", "X-Evil")
+		w.Header().Set("X-Evil", "1")
+		w.Header().Set("Content-Encoding", "identity")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,"model":"llama3.1","choices":[]}`))
+	}
+	status, headers, _ := post(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"llama3.1","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 200 {
+		t.Fatalf("status=%d", status)
+	}
+	for _, k := range []string{"Set-Cookie", "Authorization", "X-Evil", "Content-Encoding"} {
+		if v := headers.Get(k); v != "" {
+			t.Fatalf("response header %q must not be forwarded (got %q)", k, v)
+		}
+	}
+}
+
+func TestNativeGzipUpstreamDecoded(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzipBytes(t, `{"id":"c","object":"chat.completion","created":1,"model":"llama3.1","choices":[]}`)
+		_, _ = w.Write(gz)
+	}
+	status, headers, data := post(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"llama3.1","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 200 {
+		t.Fatalf("status=%d body=%s", status, data)
+	}
+	if headers.Get("Content-Encoding") != "" {
+		t.Fatalf("Content-Encoding must be stripped after decode, got %q", headers.Get("Content-Encoding"))
+	}
+	if !strings.Contains(string(data), `"model":"llama3.1"`) {
+		t.Fatalf("gzip body not decoded: %q", data)
+	}
+}
+
+func TestNativeUnsupportedEncodingRefused(t *testing.T) {
+	h := newHarness(t, writeRouterCfg(t, "http://placeholder", ""))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "br")
+		_, _ = w.Write([]byte(`xxx`))
+	}
+	status, _, _ := post(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"llama3.1","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if status != 502 {
+		t.Fatalf("unsupported encoding must be 502, got %d", status)
+	}
+}
+
+func gzipBytes(t *testing.T, s string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

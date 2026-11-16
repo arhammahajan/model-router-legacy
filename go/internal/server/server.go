@@ -54,14 +54,24 @@ func New(cfg *config.Config) *Server {
 	return s
 }
 
-// Handler returns the instrumented mux with connection admission.
+// CloseIdleConnections closes idle upstream keep-alive connections.
+func (s *Server) CloseIdleConnections() {
+	s.up.CloseIdleConnections()
+}
+
+// Handler returns the instrumented mux with handler-level admission.
+//
+// max_connections bounds concurrent handlers after headers are read, not raw
+// accepted connections at the listener (Python bounds accepts). Raw listener
+// admission remains unimplemented; this handler bound prevents generation
+// pile-up but does not claim the full listener-level contract.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case s.conns <- struct{}{}:
 			defer func() { <-s.conns }()
 		default:
-			writeChatError(w, protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
+			s.writeChatError(w, protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
 				Msg: "Server is overloaded, try again later"})
 			return
 		}
@@ -69,7 +79,7 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// HTTPServer builds the net/http server with header timeouts. Body and
+// HTTPServer builds the net/http server with header/idle bounds. Body and
 // write deadlines are enforced per request, not via server-wide timeouts
 // that would kill long SSE streams.
 func (s *Server) HTTPServer(addr string) *http.Server {
@@ -77,6 +87,8 @@ func (s *Server) HTTPServer(addr string) *http.Server {
 		Addr:              addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: time.Duration(s.cfg.Server.HeaderReadTimeout * float64(time.Second)),
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 }
 
@@ -111,7 +123,11 @@ func clientKey(h http.Header) string {
 	return strings.TrimSpace(h.Get("Api-Key"))
 }
 
-func writeChatError(w http.ResponseWriter, rerr protocol.RouterError) {
+func (s *Server) writeChatError(w http.ResponseWriter, rerr protocol.RouterError) {
+	writeChatErrorWithTimeout(w, rerr, time.Duration(s.cfg.Server.WriteTimeout*float64(time.Second)))
+}
+
+func writeChatErrorWithTimeout(w http.ResponseWriter, rerr protocol.RouterError, timeout time.Duration) {
 	typ := "invalid_request_error"
 	if rerr.Status >= 500 {
 		typ = "api_error"
@@ -124,27 +140,27 @@ func writeChatError(w http.ResponseWriter, rerr protocol.RouterError) {
 			"code":    rerr.Code,
 		},
 	})
+	rc := http.NewResponseController(w)
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(rerr.Status)
 	_, _ = w.Write(body)
 }
 
-// upstreamDetail renders a non-retried upstream error status with a bounded,
-// sanitized excerpt of the upstream body (sanitized again at write time).
-func upstreamDetail(status int, body []byte) *protocol.RouterError {
+// upstreamDetail renders a non-retried translated upstream error status.
+// The message is a stable sanitized status only: raw upstream bodies can
+// echo secrets or prompt text, so they are never copied into translated
+// errors. Native errors preserve status+body via body forwarding instead.
+func upstreamDetail(status int, _ []byte) *protocol.RouterError {
 	code := "api_error"
 	if status < 500 {
 		code = "invalid_request_error"
 	}
-	msg := fmt.Sprintf("Upstream returned HTTP %d", status)
-	if len(body) > 0 {
-		excerpt := body
-		if len(excerpt) > 1024 {
-			excerpt = excerpt[:1024]
-		}
-		msg += ": " + string(excerpt)
-	}
-	return &protocol.RouterError{Status: status, Code: code, Msg: msg}
+	return &protocol.RouterError{Status: status, Code: code,
+		Msg: fmt.Sprintf("Upstream returned HTTP %d", status)}
 }
 
 func sanitize(s string) string {
@@ -223,24 +239,35 @@ func (s *Server) resolveModel(name string) (*config.Model, *config.Provider, *pr
 
 // --- endpoints ---
 
+func (s *Server) writeJSON(w http.ResponseWriter, status int, body []byte) {
+	rc := http.NewResponseController(w)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	s.writeJSON(w, 200, []byte(`{"status":"ok"}`))
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	if !s.ready.Load() {
-		w.WriteHeader(503)
-		_, _ = w.Write([]byte(`{"status":"not ready"}`))
+		s.writeJSON(w, 503, []byte(`{"status":"not ready"}`))
 		return
 	}
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	s.writeJSON(w, 200, []byte(`{"status":"ok"}`))
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
+		s.writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return
 	}
 	data := []any{}
@@ -248,24 +275,29 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		data = append(data, map[string]any{"id": m.Name, "object": "model", "owned_by": "model-router"})
 	}
 	body, _ := json.Marshal(map[string]any{"object": "list", "data": data})
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body)
+	s.writeJSON(w, 200, body)
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/v1/messages") || r.URL.Path == "/messages" {
-		writeAnthropicError(w, 404, "not_found", "Not implemented in this build (milestone 2: Chat ingress only)")
+		s.writeAnthropicError(w, 404, "not_found", "Not implemented in this build (milestone 2: Chat ingress only)")
 		return
 	}
-	writeChatError(w, protocol.RouterError{Status: 404, Code: "not_found",
+	s.writeChatError(w, protocol.RouterError{Status: 404, Code: "not_found",
 		Msg: "Not implemented in this build (milestone 2: Chat ingress only)"})
 }
 
-func writeAnthropicError(w http.ResponseWriter, status int, typ, msg string) {
+func (s *Server) writeAnthropicError(w http.ResponseWriter, status int, typ, msg string) {
 	body, _ := json.Marshal(map[string]any{
 		"type":  "error",
 		"error": map[string]any{"type": typ, "message": msg},
 	})
+	rc := http.NewResponseController(w)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
@@ -278,36 +310,49 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		log.Printf("route=chat status=%d duration_ms=%d", status, time.Since(start).Milliseconds())
 	}()
+	// Absolute upstream deadline starts here so preparation (read/decode/
+	// encode) counts against the same budget as attempts, backoff and stream
+	// consumption, per the design.
+	deadline := start.Add(time.Duration(s.cfg.Retry.Deadline * float64(time.Second)))
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
 	if r.Method != http.MethodPost {
 		status = 405
-		writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
+		s.writeChatError(w, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return
 	}
 	if !s.authed(r) {
 		status = 401
-		writeChatError(w, protocol.RouterError{Status: 401, Code: protocol.CodeUnauthorized, Msg: "Invalid API key"})
+		s.writeChatError(w, protocol.RouterError{Status: 401, Code: protocol.CodeUnauthorized, Msg: "Invalid API key"})
 		return
 	}
 	// Generation slot: no waiting queue; overload is an immediate 503.
+	// The slot is held for the whole request and released on every exit,
+	// including cancellation and deadline expiry.
 	select {
 	case s.gens <- struct{}{}:
 		defer func() { <-s.gens }()
+	case <-ctx.Done():
+		status = 504
+		s.writeChatError(w, protocol.RouterError{Status: 504, Code: "request_deadline_exceeded",
+			Msg: "Overall upstream request deadline exceeded; generation may have been accepted and billed."})
+		return
 	default:
 		status = 503
-		writeChatError(w, protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
+		s.writeChatError(w, protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
 			Msg: "Server is overloaded, try again later"})
 		return
 	}
 	body, rerr := s.readBody(w, r)
 	if rerr != nil {
 		status = rerr.Status
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return
 	}
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(body, &probe); err != nil {
 		status = 400
-		writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
+		s.writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
 			Msg: "'body' must be a JSON object"})
 		return
 	}
@@ -316,19 +361,19 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	model, provider, rerr := s.resolveModel(modelName)
 	if rerr != nil {
 		status = rerr.Status
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return
 	}
 	if provider.Dialect == config.DialectOpenAIChat {
-		status = s.serveNative(w, r, provider, model, body)
+		status = s.serveNative(w, r.WithContext(ctx), provider, model, body)
 		return
 	}
 	if provider.Dialect == config.DialectAnthropic {
-		status = s.serveTranslated(w, r, provider, model, body)
+		status = s.serveTranslated(w, r.WithContext(ctx), provider, model, body)
 		return
 	}
 	status = 400
-	writeChatError(w, protocol.RouterError{Status: 400, Code: "unsupported_route",
+	s.writeChatError(w, protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented in this build; use a same-protocol route", provider.Dialect)})
 }
 
@@ -340,28 +385,36 @@ func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.P
 	upstreamBody := body
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(body, &probe); err != nil {
-		writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
+		s.writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
 			Msg: "'body' must be a JSON object"})
 		return 400
 	}
 	var modelName string
 	_ = json.Unmarshal(probe["model"], &modelName)
 	if modelName == "" {
-		writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
+		s.writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
 			Msg: "A model ID is required"})
 		return 400
 	}
 	if modelName != model.Upstream {
-		var obj map[string]any
+		// Preserve every other byte exactly: decode into raw messages so
+		// large JSON integers (e.g. 2^53+1) never pass through float64.
+		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(body, &obj); err != nil {
-			writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
+			s.writeChatError(w, protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest,
 				Msg: "'body' must be a JSON object"})
 			return 400
 		}
-		obj["model"] = model.Upstream
+		nameBytes, err := json.Marshal(model.Upstream)
+		if err != nil {
+			s.writeChatError(w, protocol.RouterError{Status: 500, Code: "encoding_error",
+				Msg: "failed to encode upstream request"})
+			return 500
+		}
+		obj["model"] = nameBytes
 		rewritten, err := json.Marshal(obj)
 		if err != nil {
-			writeChatError(w, protocol.RouterError{Status: 500, Code: "encoding_error",
+			s.writeChatError(w, protocol.RouterError{Status: 500, Code: "encoding_error",
 				Msg: "failed to encode upstream request"})
 			return 500
 		}
@@ -371,21 +424,20 @@ func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.P
 	_ = json.Unmarshal(probe["stream"], &wantStream)
 	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
 	if rerr != nil {
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	headers := transport.OutboundHeaders(r.Header, p, "chat")
-	deadline := time.Now().Add(time.Duration(s.cfg.Retry.Deadline * float64(time.Second)))
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	defer cancel()
-	res, rerr := s.up.Do(ctx, p, s.cfg.Retry, url, headers, upstreamBody, wantStream, s.cfg.Server.MaxBodyBytes)
+	// r.Context already carries the absolute handler deadline established in
+	// handleChat, so preparation time counts against the same budget.
+	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, wantStream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {
 			// Native upstream errors keep their status and body; only
 			// framing/credential headers are filtered.
 			return s.copyNativeBody(w, res)
 		}
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	if wantStream {
@@ -401,10 +453,30 @@ func filteredResponseHeaders(h http.Header) map[string]string {
 		"proxy-authorization": true, "te": true, "trailer": true,
 		"transfer-encoding": true, "upgrade": true,
 		"content-length": true, "content-encoding": true, "set-cookie": true,
+		"cookie": true, "authorization": true, "x-api-key": true,
+		"api-key": true, "x-goog-api-key": true,
+		"x-claude-code-session-id": true, "session-id": true, "session_id": true,
+		"thread-id": true, "conversation_id": true, "x-session-id": true,
+		"x-mavis-session-id": true, "x-opencode-session": true,
+	}
+	nominated := map[string]bool{}
+	for name, values := range h {
+		if !strings.EqualFold(name, "connection") {
+			continue
+		}
+		for _, v := range values {
+			for _, token := range strings.Split(v, ",") {
+				token = strings.ToLower(strings.TrimSpace(token))
+				if token != "" {
+					nominated[token] = true
+				}
+			}
+		}
 	}
 	out := map[string]string{}
 	for name, values := range h {
-		if drop[strings.ToLower(name)] || len(values) == 0 {
+		lower := strings.ToLower(name)
+		if drop[lower] || nominated[lower] || len(values) == 0 {
 			continue
 		}
 		out[name] = values[0]
@@ -415,7 +487,7 @@ func filteredResponseHeaders(h http.Header) map[string]string {
 func (s *Server) copyNativeBody(w http.ResponseWriter, res *transport.Result) int {
 	data := res.Body
 	if int64(len(data)) > s.cfg.Server.MaxBodyBytes {
-		writeChatError(w, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad,
+		s.writeChatError(w, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad,
 			Msg: "Upstream response exceeds the size bound"})
 		return 502
 	}
@@ -425,21 +497,34 @@ func (s *Server) copyNativeBody(w http.ResponseWriter, res *transport.Result) in
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/json")
 	}
+	rc := http.NewResponseController(w)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
 	w.WriteHeader(res.Status)
 	_, _ = w.Write(data)
+	// Reset for keep-alive reuse: a stale write deadline must not apply to
+	// the next request on this connection.
 	return res.Status
 }
 
 func (s *Server) copyNativeStream(w http.ResponseWriter, r *http.Request, res *transport.Result) int {
+	defer res.Stream.Close()
 	for name, value := range filteredResponseHeaders(res.Header) {
 		w.Header().Set(name, value)
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(res.Status)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
-	dw := &deadlineWriter{w: w, rc: rc,
-		timeout: time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))}
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
+	w.WriteHeader(res.Status)
+	dw := &deadlineWriter{w: w, rc: rc, timeout: timeout}
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := res.Stream.Read(buf)
@@ -448,11 +533,20 @@ func (s *Server) copyNativeStream(w http.ResponseWriter, r *http.Request, res *t
 				// Downstream gone: cancel upstream and stop without markers.
 				return 200
 			}
-			rc.Flush()
+			if ferr := rc.Flush(); ferr != nil {
+				// Downstream flush failed: stop feeding and release upstream.
+				return 200
+			}
+			if timeout > 0 {
+				rc.SetWriteDeadline(time.Now().Add(timeout))
+			}
 		}
 		if err != nil {
 			// EOF ends the stream as the upstream framed it; a truncation
 			// simply stops without a synthetic success marker.
+			if ferr := rc.Flush(); ferr != nil {
+				return 200
+			}
 			return 200
 		}
 		select {
@@ -470,34 +564,34 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatRequest(body, lim)
 	if rerr != nil {
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	upstreamBody, rerr := protocol.EncodeAnthropicRequest(gen, model.Upstream)
 	if rerr != nil {
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
 	if rerr != nil {
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	headers := transport.OutboundHeaders(r.Header, p, "chat")
-	deadline := time.Now().Add(time.Duration(s.cfg.Retry.Deadline * float64(time.Second)))
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	defer cancel()
-	res, rerr := s.up.Do(ctx, p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
+	// r.Context already carries the absolute handler deadline established in
+	// handleChat, so preparation time counts against the same budget.
+	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {
+			forwardRetryHints(w, res.Header)
 			rerr = upstreamDetail(res.Status, res.Body)
 		}
-		writeChatError(w, *rerr)
+		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
 	defer func() {
@@ -509,15 +603,15 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 	if !gen.Stream {
 		translated, rerr := protocol.TranslateAnthropicJSON(res.Body, model.Name, lim)
 		if rerr != nil {
-			writeChatError(w, *rerr)
+			s.writeChatError(w, *rerr)
 			return rerr.Status
 		}
+		forwardRetryHints(w, res.Header)
 		w.Header().Set("Content-Type", "application/json")
 		if lossHeader != "" {
 			w.Header().Set("x-model-router-loss", lossHeader)
 		}
-		w.WriteHeader(200)
-		_, _ = w.Write(translated)
+		s.writeJSON(w, 200, translated)
 		return 200
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -525,30 +619,73 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 	if lossHeader != "" {
 		w.Header().Set("x-model-router-loss", lossHeader)
 	}
+	forwardRetryHints(w, res.Header)
 	w.WriteHeader(200)
+	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
-	dw := &deadlineWriter{w: w, rc: rc,
-		timeout: time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))}
+	if timeout > 0 {
+		rc.SetWriteDeadline(time.Now().Add(timeout))
+		defer rc.SetWriteDeadline(time.Time{})
+	}
+	dw := &deadlineWriter{w: w, rc: rc, timeout: timeout}
+	flushFailed := false
 	tr := &protocol.SSETranslator{PublicModel: model.Name,
 		IncludeUsage: gen.StreamIncludeUsage, Limits: lim}
-	if rerr := tr.Translate(res.Stream, dw, func() { rc.Flush() }); rerr != nil {
+	if rerr := tr.Translate(res.Stream, dw, func() {
+		if err := rc.Flush(); err != nil {
+			flushFailed = true
+		}
+		if timeout > 0 {
+			rc.SetWriteDeadline(time.Now().Add(timeout))
+		}
+	}); rerr != nil || flushFailed || dw.failed {
 		// Headers are committed (or the downstream write failed):
 		// terminate without a synthetic success marker. The client sees
-		// a truncated stream, never a fake finish.
+		// a truncated stream, never a fake finish. Cancel upstream work.
+		res.Stream.Close()
 		return 200
 	}
 	return 200
 }
 
+// forwardRetryHints copies only retry/rate-limit hints to the downstream
+// error/OK headers; upstream bodies and other headers are never trusted.
+func forwardRetryHints(w http.ResponseWriter, h http.Header) {
+	if v := h.Get("Retry-After"); v != "" {
+		w.Header().Set("Retry-After", v)
+	}
+	for name, values := range h {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "ratelimit") && len(values) > 0 {
+			// Header names are validated by the transport's bounded parser;
+			// keep the first value only.
+			w.Header().Set(http.CanonicalHeaderKey(name), values[0])
+		}
+	}
+}
+
 // deadlineWriter enforces the per-write downstream deadline: a slow client
-// cannot stall a generation indefinitely.
+// cannot stall a generation indefinitely. A failed write or flush is sticky:
+// the SSE translator stops on the first downstream failure and the handler
+// cancels upstream work.
 type deadlineWriter struct {
 	w       http.ResponseWriter
 	rc      *http.ResponseController
 	timeout time.Duration
+	failed  bool
 }
 
 func (d *deadlineWriter) Write(p []byte) (int, error) {
-	d.rc.SetWriteDeadline(time.Now().Add(d.timeout))
-	return d.w.Write(p)
+	if d.failed {
+		return 0, fmt.Errorf("downstream write failed")
+	}
+	if d.timeout > 0 {
+		d.rc.SetWriteDeadline(time.Now().Add(d.timeout))
+	}
+	n, err := d.w.Write(p)
+	if err != nil {
+		d.failed = true
+		return n, err
+	}
+	return n, nil
 }
