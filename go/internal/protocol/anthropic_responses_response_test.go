@@ -166,18 +166,40 @@ func TestR2ATerminalMapping(t *testing.T) {
 	if b := mustTranslateR2A(t, inc); b["stop_reason"] != "max_tokens" {
 		t.Fatalf("bad stop: %v", b["stop_reason"])
 	}
-	// Failed never fakes completion; other incomplete reasons have no mapping.
+	// Failed never fakes completion; unknown incomplete reasons have no
+	// mapping.
 	failed := `{"id":"resp_1","object":"response","created_at":1746989954.0,"model":"up-model",
 		"status":"failed","error":{"code":"x","message":"y"},"incomplete_details":null,
 		"output":[` + text + `],"usage":{` + r2aUsageFull + `}}`
 	mustFailR2A(t, failed)
-	badInc := `{"id":"resp_1","object":"response","created_at":1746989954.0,"model":"up-model",
+	// Incomplete content_filter renders the Anthropic refusal terminal.
+	// The legacy pair row failed this; the unified row maps it exactly
+	// like the Chat row does (chat_to_anthropic_response.go maps
+	// content_filter to refusal, and EncodeAnthropicResponse maps the
+	// canonical ContentFilter finish to refusal). Deliberate cutover
+	// change: refusal, not a 502.
+	filtInc := `{"id":"resp_1","object":"response","created_at":1746989954.0,"model":"up-model",
 		"status":"incomplete","error":null,"incomplete_details":{"reason":"content_filter"},
 		"output":[` + text + `],"usage":{` + r2aUsageFull + `}}`
-	mustFailR2A(t, badInc)
-	// Empty completion is invalid, not an end_turn.
-	mustFailR2A(t, r2aResp(r2aUsageFull, text[:0]+`{"type":"message","id":"m1","status":"completed",
+	if b := mustTranslateR2A(t, filtInc); b["stop_reason"] != "refusal" {
+		t.Fatalf("bad stop: %v", b["stop_reason"])
+	}
+	// Empty completion (a message with no parts) renders end_turn with one
+	// empty text block. The legacy pair row failed text-less call-less
+	// output; the unified row allows zero-item output as Stop (the
+	// Chat and Gemini rows already rendered stop there). Deliberate
+	// cutover change: end_turn, not a 502. A missing/null output array
+	// still fails at source decode.
+	empty := mustTranslateR2A(t, r2aResp(r2aUsageFull, text[:0]+`{"type":"message","id":"m1","status":"completed",
 		"role":"assistant","content":[]}`, ""))
+	if empty["stop_reason"] != "end_turn" {
+		t.Fatalf("bad stop: %v", empty["stop_reason"])
+	}
+	emptyContent := empty["content"].([]any)
+	if len(emptyContent) != 1 || emptyContent[0].(map[string]any)["type"] != "text" ||
+		emptyContent[0].(map[string]any)["text"] != "" {
+		t.Fatalf("empty completion must render one empty text block: %v", empty["content"])
+	}
 }
 
 func TestR2AEmptyArgsAndIdentities(t *testing.T) {

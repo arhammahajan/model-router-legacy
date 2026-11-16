@@ -1,4 +1,12 @@
 // Responses -> Anthropic usage accounting and envelope validation.
+//
+// Streaming-row owners: the complete-JSON path now decodes via
+// DecodeResponsesResponse (parseResponsesIRUsage) plus
+// EncodeAnthropicResponse, and only the Responses streaming terminal
+// (responses_to_anthropic_stream_terminal.go) and streaming state machine
+// (responses_to_anthropic_stream_state.go) still call r2aParseUsage and
+// r2aValidateResponseEnvelope. They stay until the streaming row
+// migrates; do not add new callers.
 package protocol
 
 import (
