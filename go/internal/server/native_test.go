@@ -272,15 +272,23 @@ func TestResponsesByteIdenticalWhenAliasMatches(t *testing.T) {
 
 func TestResponsesCrossDialectRefusedBeforeUpstream(t *testing.T) {
 	h := newNativeHarness(t, nativeCfg(t))
-	// Responses -> Chat and Responses -> Anthropic are now bridged; gemini
-	// remains without a codec and must be refused before any upstream I/O.
+	// All Responses pairs are now bridged (Chat, Anthropic, Gemini), so
+	// there is no still-unbridged Responses direction. Responses -> Gemini
+	// routes through the codec: a diagnosed loss is refused as
+	// translation_loss in strict mode before any upstream I/O, never as
+	// unsupported_route. Still-unbridged refusal coverage lives on the
+	// Gemini<->Anthropic pair (TestAnthropicCrossDialectRefused and
+	// TestGeminiToAnthropicRefusedBeforeUpstream).
 	status, _, data := postNative(t, h.router.URL+"/v1/responses",
-		`{"model":"gem-flash","input":"Hi"}`, nil)
+		`{"model":"gem-flash","input":"Hi","parallel_tool_calls":false}`, nil)
 	if status != 400 {
-		t.Fatalf("cross-dialect must be 400, got %d body %s", status, data)
+		t.Fatalf("bridged strict loss must be 400, got %d body %s", status, data)
 	}
-	if !strings.Contains(string(data), "unsupported_route") {
-		t.Fatalf("expected unsupported_route code: %s", data)
+	if !strings.Contains(string(data), "translation_loss") {
+		t.Fatalf("expected translation_loss (routed, not unsupported_route): %s", data)
+	}
+	if strings.Contains(string(data), "unsupported_route") {
+		t.Fatalf("bridged Responses->Gemini must not report unsupported_route: %s", data)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -340,8 +348,8 @@ func TestAnthropicNativeUnknownFields(t *testing.T) {
 
 func TestAnthropicCrossDialectRefused(t *testing.T) {
 	h := newNativeHarness(t, nativeCfg(t))
-	// anthropic->chat is now bridged; gemini remains without a codec and
-	// must be refused before any upstream I/O.
+	// Anthropic->Chat and Anthropic->Responses are bridged; Gemini remains
+	// the still-unbridged direction and must be refused before any I/O.
 	status, _, data := postNative(t, h.router.URL+"/v1/messages",
 		`{"model":"gem-flash","max_tokens":8,"messages":[{"role":"user","content":"Hi"}]}`, nil)
 	if status != 400 {

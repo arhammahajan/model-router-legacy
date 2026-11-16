@@ -260,8 +260,8 @@ func TestGeminiToChatCredentialIsolation(t *testing.T) {
 }
 
 // Gemini ingress -> Chat upstream: pairs without a codec still refuse
-// pre-I/O in the Gemini shape (Gemini<->Anthropic/Responses remain
-// unbridged).
+// pre-I/O in the Gemini shape (Gemini<->Anthropic remains unbridged;
+// Gemini<->Responses is bridged by serveGeminiToResponses).
 func TestGeminiToAnthropicRefusedBeforeUpstream(t *testing.T) {
 	h := newGeminiBridgeHarness(t, geminiBridgeCfg(t))
 	status, _, data := postGeminiBridge(t, h.router.URL+"/v1beta/models/gem-x:generateContent",

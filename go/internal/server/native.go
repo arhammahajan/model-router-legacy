@@ -12,7 +12,9 @@
 // Anthropic ingress -> Responses upstream (serveAnthropicToResponses) and
 // Responses ingress -> Anthropic upstream (serveResponsesToAnthropic).
 // Chat ingress -> Gemini upstream (serveChatToGemini) and Gemini ingress ->
-// Chat upstream (serveGeminiToChat). Any other pair plugs into
+// Chat upstream (serveGeminiToChat). Responses ingress -> Gemini upstream
+// (serveResponsesToGemini) and Gemini ingress -> Responses upstream
+// (serveGeminiToResponses). Any other pair plugs into
 // dispatchNativeOrTranslated below.
 package server
 
@@ -228,7 +230,9 @@ func (s *Server) startPreamble(w http.ResponseWriter, r *http.Request, ingress s
 // "anthropic_to_responses" (Anthropic ingress -> Responses upstream),
 // "responses_to_anthropic" (Responses ingress -> Anthropic upstream),
 // "chat_to_gemini" (Chat ingress -> Gemini upstream),
-// "gemini_to_chat" (Gemini ingress -> Chat upstream), or a
+// "gemini_to_chat" (Gemini ingress -> Chat upstream),
+// "responses_to_gemini" (Responses ingress -> Gemini upstream),
+// "gemini_to_responses" (Gemini ingress -> Responses upstream), or a
 // *RouterError for an explicit pre-I/O refusal in the ingress shape.
 func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *protocol.RouterError) {
 	if routeDialect == ingress {
@@ -257,6 +261,12 @@ func dispatchNativeOrTranslated(ingress string, routeDialect string) (string, *p
 	}
 	if ingress == config.DialectGemini && routeDialect == config.DialectOpenAIChat {
 		return "gemini_to_chat", nil
+	}
+	if ingress == config.DialectOpenAIResponses && routeDialect == config.DialectGemini {
+		return "responses_to_gemini", nil
+	}
+	if ingress == config.DialectGemini && routeDialect == config.DialectOpenAIResponses {
+		return "gemini_to_responses", nil
 	}
 	return "", &protocol.RouterError{Status: 400, Code: "unsupported_route",
 		Msg: fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", routeDialect)}
