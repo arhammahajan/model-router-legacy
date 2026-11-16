@@ -17,19 +17,11 @@ import (
 	"github.com/model-router/model-router-go/internal/protocol"
 )
 
-// DefaultNativeSourceOrder mirrors the reviewed Python baseline order:
+// defaultNativeSourceOrder mirrors the reviewed Python baseline order:
 // the default extraction priority for native identity headers.
-var DefaultNativeSourceOrder = []string{
+var defaultNativeSourceOrder = [...]string{
 	"x-claude-code-session-id", "session-id", "session_id", "thread-id",
 	"conversation_id", "x-session-id", "x-mavis-session-id",
-}
-
-// nativeSet is the closed set of reviewed native identity headers plus the
-// router-owned token, which is consumed on emission but never selected.
-var nativeSet = map[string]bool{
-	"x-claude-code-session-id": true, "session-id": true, "session_id": true,
-	"thread-id": true, "conversation_id": true, "x-session-id": true,
-	"x-mavis-session-id": true,
 }
 
 // Session is one request-scoped affinity selection. Has reports whether an
@@ -148,7 +140,7 @@ func PrepareSession(p *config.Provider, hdr http.Header, body []byte, translated
 	// this keeps direct callers consistent.
 	sources := p.SessionSourceHeaders
 	if sources == nil {
-		sources = DefaultNativeSourceOrder
+		sources = defaultNativeSourceOrder[:]
 	}
 	// Ordered unique validation set: destination, configured sources,
 	// then every remaining reviewed native in baseline order.
@@ -165,7 +157,7 @@ func PrepareSession(p *config.Provider, hdr http.Header, body []byte, translated
 	for _, s := range sources {
 		add(strings.ToLower(s))
 	}
-	for _, n := range DefaultNativeSourceOrder {
+	for _, n := range defaultNativeSourceOrder {
 		add(n)
 	}
 	enabled := map[string]bool{p.SessionHeader: true}

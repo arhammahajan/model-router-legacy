@@ -81,7 +81,7 @@ func copyProvider(p *config.Provider) *config.Provider {
 		}
 	}
 	if p.SessionSourceHeaders != nil {
-		out.SessionSourceHeaders = append([]string(nil), p.SessionSourceHeaders...)
+		out.SessionSourceHeaders = append([]string{}, p.SessionSourceHeaders...)
 	}
 	if p.CountTokens != nil {
 		b := *p.CountTokens
