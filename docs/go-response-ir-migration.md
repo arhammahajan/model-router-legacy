@@ -474,3 +474,21 @@ and reusable Anthropic/Responses target event encoders. Their replaced pair-owne
 Chat parsing must be deleted during cutover. The Gemini target follows with its
 reviewed native malformed-call terminal. Independent cross-target stream wire
 contracts are delegated separately. No runtime stream migration is claimed here.
+
+## Independent Chat-source stream wire contracts
+
+`da7e781` integrates twelve fixtures from `3d2e116`. Usage, tool, and reasoning
+scripts are byte-identical across their three target clients. Assertions cover
+cache subtraction/detailing, scalar reasoning mapping/refusal, fragmented exact
+bigints, empty tool objects, malformed-call native outcomes, and opaque call IDs.
+Root verified the script identity and ran all twelve against a fresh binary:
+eleven pass; `response_ir_chat_stream_opaque_anthropic` remains intentionally red
+because the legacy stream translator applies tool-name grammar to an opaque ID.
+The 78 runner units pass. The contract agent's full run is 233/234, with all
+222 prior fixtures green. No assertion was relaxed to make the migration pass.
+
+Reusable Anthropic, Responses, and Gemini event-encoder cutovers are delegated
+in separate worktrees. They must use the shared Chat source/pipeline and delete
+the old source-validation state. The opaque-ID contract is an acceptance gate
+for the Anthropic cutover, not a new source policy. Runtime streams are unchanged
+in main until those reviewed cuts land.

@@ -41,10 +41,14 @@ Architecture correction (priority before further feature expansion):
   callers: canonical empty args counted, unknown finish diagnostics value-free,
   malformed calls carried as typed facts, optional logical indices explicit.
   Root tightened index ownership and malformed-state finality; race suite passes.
-- [ ] Runtime Chat-source streaming cutover: reusable Anthropic and Responses
-  target event encoders are delegated in isolated worktrees. Gemini target
-  follows; independent cross-target contracts run in parallel. Delete replaced
-  pair-owned parsing on each cutover. No runtime stream migration claimed yet.
+- [x] Independent Chat-source stream contracts integrated: 12 new fixtures
+  replay identical usage/tools/reasoning scripts across three targets. Local
+  subset check is 11 green plus one intentional red for legacy Anthropic opaque
+  call-ID rejection. The assertion remains strict; it gates the runtime cutover.
+- [ ] Runtime Chat-source streaming cutover: reusable Anthropic, Responses,
+  and Gemini target event encoders are delegated in separate worktrees. Delete
+  replaced pair-owned parsing on each cutover. No runtime stream migration
+  claimed yet; the expanded external suite has one known migration-contract red.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
