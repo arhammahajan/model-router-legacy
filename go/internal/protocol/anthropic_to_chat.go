@@ -104,6 +104,100 @@ func responseString(obj map[string]json.RawMessage, key string) (string, *Router
 	return s, nil
 }
 
+// anthropicUsage is the parsed scalar token accounting from one Anthropic
+// usage object (complete Message, message_start or message_delta).
+type anthropicUsage struct {
+	input, creation, read, output             int
+	hasInput, hasCreation, hasRead, hasOutput bool
+}
+
+// prompt returns the honest Chat prompt total. Per the Messages API, total
+// input tokens are the summation of input_tokens,
+// cache_creation_input_tokens and cache_read_input_tokens: reporting only
+// input_tokens would underreport cached traffic.
+func (u anthropicUsage) prompt() (int, *RouterError) {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	p := u.input + u.creation
+	if p < u.input || p < u.creation {
+		return 0, bad
+	}
+	p += u.read
+	if p < u.input || p < u.creation || p < u.read {
+		return 0, bad
+	}
+	return p, nil
+}
+
+// usageNullAbsent lists documented usage members that carry no token
+// accounting of their own. An explicit null means the feature is unused and
+// is accepted as absent; any non-null value names an unmapped billing
+// feature (server tool counts, tier/speed/geo, token breakdown objects) and
+// fails closed rather than being silently dropped.
+var usageNullAbsent = map[string]bool{
+	"cache_creation": true, "output_tokens_details": true,
+	"server_tool_use": true, "service_tier": true,
+	"speed": true, "inference_geo": true,
+}
+
+// parseAnthropicUsage validates one Anthropic usage object and returns its
+// scalar components. requireInput/requireOutput select which of
+// input_tokens/output_tokens must be present as non-null integers (a complete
+// Message needs both; message_start needs input; message_delta needs
+// output). The cache scalars are optional everywhere with missing/null
+// meaning zero, because plain responses and streams commonly carry them as
+// zeros even with no caching. Malformed counters (negative, fractional,
+// quoted, overflowing), unknown members and non-null unmapped billing
+// members are 502: usage is never underreported or silently trimmed.
+func parseAnthropicUsage(raw json.RawMessage, what string, requireInput, requireOutput bool) (anthropicUsage, *RouterError) {
+	var u anthropicUsage
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return u, bad
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sortStrings(keys)
+	for _, k := range keys {
+		v := obj[k]
+		switch k {
+		case "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens":
+			if isNull(v) {
+				continue // absent
+			}
+			n, rerr := responseInt(v)
+			if rerr != nil {
+				return u, rerr
+			}
+			switch k {
+			case "input_tokens":
+				u.input, u.hasInput = n, true
+			case "output_tokens":
+				u.output, u.hasOutput = n, true
+			case "cache_creation_input_tokens":
+				u.creation, u.hasCreation = n, true
+			case "cache_read_input_tokens":
+				u.read, u.hasRead = n, true
+			}
+		default:
+			if usageNullAbsent[k] && isNull(v) {
+				continue
+			}
+			return u, &RouterError{Status: 502, Code: CodeUpstreamBad,
+				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", what+"."+k)}
+		}
+	}
+	if requireInput && !u.hasInput {
+		return u, bad
+	}
+	if requireOutput && !u.hasOutput {
+		return u, bad
+	}
+	return u, nil
+}
+
 // TranslateAnthropicJSON converts one Anthropic Messages response into a Chat
 // Completions response for the public model name.
 func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
@@ -162,23 +256,15 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 	if !ok {
 		return nil, bad
 	}
-	usage, rerr := strictObject(rawUsage, map[string]bool{"input_tokens": true, "output_tokens": true}, "response.usage")
+	u, rerr := parseAnthropicUsage(rawUsage, "response.usage", true, true)
 	if rerr != nil {
 		return nil, rerr
 	}
-	rawIn, okIn := usage["input_tokens"]
-	rawOut, okOut := usage["output_tokens"]
-	if !okIn || !okOut {
-		return nil, bad
-	}
-	inTokens, rerr := responseInt(rawIn)
+	inTokens, rerr := u.prompt()
 	if rerr != nil {
 		return nil, rerr
 	}
-	outTokens, rerr := responseInt(rawOut)
-	if rerr != nil {
-		return nil, rerr
-	}
+	outTokens := u.output
 	rawContent, ok := obj["content"]
 	if !ok || isNull(rawContent) {
 		return nil, bad
@@ -280,6 +366,16 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 	if total < inTokens || total < outTokens {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
+	usageOut := map[string]any{
+		"prompt_tokens":     inTokens,
+		"completion_tokens": outTokens,
+		"total_tokens":      total,
+	}
+	if u.read > 0 {
+		// Cached input is already inside prompt_tokens; surface the
+		// cached share the way Chat readers expect it.
+		usageOut["prompt_tokens_details"] = map[string]any{"cached_tokens": u.read}
+	}
 	out := map[string]any{
 		"id":      newChatID(false),
 		"object":  "chat.completion",
@@ -288,11 +384,7 @@ func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte,
 		"choices": []any{map[string]any{
 			"index": 0, "message": message, "finish_reason": finish,
 		}},
-		"usage": map[string]any{
-			"prompt_tokens":     inTokens,
-			"completion_tokens": outTokens,
-			"total_tokens":      total,
-		},
+		"usage": usageOut,
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
@@ -343,23 +435,26 @@ type SSETranslator struct {
 	IncludeUsage bool
 	Limits       Limits
 
-	id           string
-	created      int64
-	started      bool
-	sawStart     bool
-	sawDelta     bool
-	sawStop      bool
-	inputSeen    bool
-	outputSeen   bool
-	blocks       map[int]*streamBlock
-	seenIdx      map[int]bool
-	toolOrdinal  map[int]int
-	toolCount    int
-	totalArgs    int
-	frameBytes   int
-	inputTokens  int
-	outputTokens int
-	stopReason   string
+	id            string
+	created       int64
+	started       bool
+	sawStart      bool
+	sawDelta      bool
+	sawStop       bool
+	inputSeen     bool
+	outputSeen    bool
+	blocks        map[int]*streamBlock
+	seenIdx       map[int]bool
+	toolOrdinal   map[int]int
+	toolCount     int
+	totalArgs     int
+	frameBytes    int
+	inputTokens   int
+	inputBase     int
+	cacheCreation int
+	cacheRead     int
+	outputTokens  int
+	stopReason    string
 }
 
 type streamBlock struct {
@@ -415,6 +510,10 @@ func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *Route
 		}
 		if line == "" {
 			if eventName == "" && len(dataLines) == 0 {
+				// A blank, comment-only or leading frame carries no event:
+				// drop it and restart frame accounting so keepalives never
+				// accumulate toward the frame bound.
+				t.frameBytes = 0
 				continue
 			}
 			if rerr := emit(); rerr != nil {
@@ -574,23 +673,60 @@ func (t *SSETranslator) handleStart(ev sseEvent, w io.Writer, flush func()) *Rou
 	if rerr != nil {
 		return rerr
 	}
+	// The documented message_start shape carries the full Message envelope
+	// with empty content and null stop fields. Minimal senders may omit the
+	// descriptive members, so those are validated when present; the identity
+	// (id) and the accounting (usage) are always required, so an arbitrary
+	// envelope never passes as a start.
+	if _, rerr := responseString(msg, "id"); rerr != nil {
+		return bad
+	}
+	if rawT, ok := msg["type"]; ok && !isNull(rawT) {
+		var typ string
+		if err := json.Unmarshal(rawT, &typ); err != nil || typ != "message" {
+			return bad
+		}
+	}
+	if rawRole, ok := msg["role"]; ok && !isNull(rawRole) {
+		var role string
+		if err := json.Unmarshal(rawRole, &role); err != nil || role != "assistant" {
+			return bad
+		}
+	}
+	if rawModel, ok := msg["model"]; ok && !isNull(rawModel) {
+		if _, rerr := responseString(msg, "model"); rerr != nil {
+			return bad
+		}
+	}
+	if rawContent, ok := msg["content"]; ok && !isNull(rawContent) {
+		var blocks []json.RawMessage
+		if err := json.Unmarshal(rawContent, &blocks); err != nil || len(blocks) != 0 {
+			return bad
+		}
+	}
+	for _, k := range []string{"stop_reason", "stop_sequence"} {
+		if rawS, ok := msg[k]; ok && !isNull(rawS) {
+			return bad
+		}
+	}
 	rawUsage, ok := msg["usage"]
 	if !ok || isNull(rawUsage) {
 		return bad
 	}
-	usage, rerr := strictObject(rawUsage, map[string]bool{"input_tokens": true}, "message_start.message.usage")
+	u, rerr := parseAnthropicUsage(rawUsage, "message_start.message.usage", true, false)
 	if rerr != nil {
 		return rerr
 	}
-	rawIn, ok := usage["input_tokens"]
-	if !ok {
-		return bad
-	}
-	inTokens, rerr := responseInt(rawIn)
+	prompt, rerr := u.prompt()
 	if rerr != nil {
 		return rerr
 	}
-	t.inputTokens = inTokens
+	t.inputBase, t.cacheCreation, t.cacheRead = u.input, u.creation, u.read
+	t.inputTokens = prompt
+	// The start output count is informational only: the terminal
+	// message_delta carries the cumulative authoritative total, which
+	// overwrites this without summing.
+	t.outputTokens = u.output
 	t.inputSeen = true
 	t.sawStart = true
 	return t.ensureStarted(w, flush)
@@ -628,7 +764,7 @@ func (t *SSETranslator) handleBlockStart(ev sseEvent, w io.Writer, flush func())
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream reused a content block index"}
 	}
-	if len(t.seenIdx) >= t.Limits.MaxToolCalls {
+	if len(t.seenIdx) >= t.Limits.MaxStreamBlocks {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stream exceeds the content block bound"}
 	}
@@ -947,19 +1083,28 @@ func (t *SSETranslator) handleMessageDelta(ev sseEvent) *RouterError {
 	if !ok || isNull(rawUsage) {
 		return bad
 	}
-	usage, rerr := strictObject(rawUsage, map[string]bool{"output_tokens": true}, "message_delta.usage")
+	u, rerr := parseAnthropicUsage(rawUsage, "message_delta.usage", false, true)
 	if rerr != nil {
 		return rerr
 	}
-	rawOut, ok := usage["output_tokens"]
-	if !ok {
-		return bad
+	// Delta counts are cumulative authoritative totals, never increments:
+	// the output count overwrites, and any input components present refresh
+	// the start values rather than adding to them.
+	if u.hasInput {
+		t.inputBase = u.input
 	}
-	outTokens, rerr := responseInt(rawOut)
+	if u.hasCreation {
+		t.cacheCreation = u.creation
+	}
+	if u.hasRead {
+		t.cacheRead = u.read
+	}
+	prompt, rerr := anthropicUsage{input: t.inputBase, creation: t.cacheCreation, read: t.cacheRead}.prompt()
 	if rerr != nil {
 		return rerr
 	}
-	t.outputTokens = outTokens
+	t.inputTokens = prompt
+	t.outputTokens = u.output
 	t.outputSeen = true
 	return nil
 }
@@ -996,11 +1141,15 @@ func (t *SSETranslator) handleMessageStop(w io.Writer, flush func()) *RouterErro
 		if total < t.inputTokens || total < t.outputTokens {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 		}
-		payload["usage"] = map[string]any{
+		usage := map[string]any{
 			"prompt_tokens":     t.inputTokens,
 			"completion_tokens": t.outputTokens,
 			"total_tokens":      total,
 		}
+		if t.cacheRead > 0 {
+			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": t.cacheRead}
+		}
+		payload["usage"] = usage
 	}
 	if rerr := t.writeChunk(w, flush, payload); rerr != nil {
 		return rerr

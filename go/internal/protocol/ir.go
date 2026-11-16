@@ -111,6 +111,11 @@ type Limits struct {
 	MaxStreamArgsChars int
 	// MaxToolCalls bounds reconstructed tool calls per response.
 	MaxToolCalls int
+	// MaxStreamBlocks bounds the total distinct content-block indices opened
+	// per SSE stream. Text blocks carry no tool identity but still allocate
+	// block state and index records, so the total (not just the tool count)
+	// needs an explicit bound.
+	MaxStreamBlocks int
 	// MaxFrameBytes bounds one SSE frame line.
 	MaxFrameBytes int
 }
@@ -121,6 +126,7 @@ func DefaultLimits() Limits {
 		MaxArgsChars:       1_000_000,
 		MaxStreamArgsChars: 8_000_000,
 		MaxToolCalls:       1024,
+		MaxStreamBlocks:    1024,
 		MaxFrameBytes:      8_000_000,
 	}
 }

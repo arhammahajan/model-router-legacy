@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -488,7 +489,13 @@ func TestResponseStrictness(t *testing.T) {
 			t.Fatalf("expected 502 for %s, got %v", raw, rerr)
 		}
 	}
-	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":5}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":1.5}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":"5"}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":-1}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"server_tool_use":{"web_search_requests":1}}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":2}}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"service_tier":"standard"}`, ""))
+	must502(base(okContent, `{"input_tokens":1,"output_tokens":2,"mystery":null}`, ""))
 	must502(base(okContent, `{"input_tokens":-1,"output_tokens":2}`, ""))
 	must502(base(okContent, `{"input_tokens":1.5,"output_tokens":2}`, ""))
 	must502(base(okContent, `{"input_tokens":"1","output_tokens":2}`, ""))
@@ -714,4 +721,225 @@ func TestStreamEventsAfterStop(t *testing.T) {
 	if _, rerr := runStream(t, upstream, DefaultLimits()); rerr == nil {
 		t.Fatalf("events after message_stop must fail")
 	}
+}
+
+// --- review regressions: standard Anthropic usage shape ---
+
+// standardStart builds a realistic message_start with the full documented
+// Message envelope: id/type/role/model, empty content, null stop fields and
+// a usage object carrying both input and output counts.
+func standardStart(usage string) string {
+	return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":" +
+		"{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\"," +
+		"\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":" + usage + "}}\n\n"
+}
+
+func textBlockFlow(text string) string {
+	return "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + text + "\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+}
+
+func TestSSEStandardUsageStart(t *testing.T) {
+	// The documented basic shape: start carries input and output counts and
+	// no cache members at all.
+	upstream := standardStart(`{"input_tokens":25,"output_tokens":1}`) +
+		textBlockFlow("Hello!") +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":15}}\n\n" +
+		streamStop()
+	out, rerr := runStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("standard start must translate: %v", rerr)
+	}
+	for _, want := range []string{`"content":"Hello!"`, `"finish_reason":"stop"`,
+		`"prompt_tokens":25`, `"completion_tokens":15`, `"total_tokens":40`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stream lacks %s: %s", want, out)
+		}
+	}
+	if !strings.HasSuffix(out, "data: [DONE]\n\n") {
+		t.Fatalf("missing terminator: %s", out)
+	}
+	if strings.Contains(out, "prompt_tokens_details") {
+		t.Fatalf("no cached share, so no details are expected: %s", out)
+	}
+}
+
+func TestSSEStandardUsageCachedZeros(t *testing.T) {
+	// Plain traffic commonly carries the cache scalars as zeros even with
+	// no caching; they must be accepted and change nothing.
+	upstream := standardStart(`{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}`) +
+		textBlockFlow("hey") +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n" +
+		streamStop()
+	out, rerr := runStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("zero cache scalars must translate: %v", rerr)
+	}
+	for _, want := range []string{`"content":"hey"`, `"prompt_tokens":5`, `"completion_tokens":2`, "data: [DONE]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stream lacks %s: %s", want, out)
+		}
+	}
+}
+
+func TestSSEStandardUsageCachedNonzero(t *testing.T) {
+	// Nonzero cache counts are honestly accounted: the Chat prompt total is
+	// the summation of all input components, with the cached share detailed.
+	upstream := standardStart(`{"input_tokens":6,"cache_creation_input_tokens":2,"cache_read_input_tokens":4,"output_tokens":0}`) +
+		textBlockFlow("hey") +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\n" +
+		streamStop()
+	out, rerr := runStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("cached start must translate: %v", rerr)
+	}
+	for _, want := range []string{`"prompt_tokens":12`, `"completion_tokens":5`, `"total_tokens":17`, `"cached_tokens":4`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stream lacks honest accounting %s: %s", want, out)
+		}
+	}
+}
+
+func TestSSECumulativeOutputAuthoritative(t *testing.T) {
+	// Delta counts are cumulative totals, not increments: repeated deltas
+	// overwrite, and the final delta wins. Summing would report 1+5+15=21.
+	upstream := standardStart(`{"input_tokens":25,"output_tokens":1}`) +
+		textBlockFlow("Hi") +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null,\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":15}}\n\n" +
+		streamStop()
+	out, rerr := runStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("repeated deltas must translate: %v", rerr)
+	}
+	if !strings.Contains(out, `"completion_tokens":15`) {
+		t.Fatalf("final delta must be authoritative: %s", out)
+	}
+	if !strings.Contains(out, `"prompt_tokens":25`) {
+		t.Fatalf("prompt must not absorb output counts: %s", out)
+	}
+}
+
+func TestSSEStartEnvelopeValidation(t *testing.T) {
+	goodText := textBlockFlow("hey") +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n" +
+		streamStop()
+	mustFail := func(name, start string) {
+		t.Helper()
+		out, rerr := runStream(t, start+goodText, DefaultLimits())
+		if rerr == nil || rerr.Status != 502 {
+			t.Fatalf("%s must fail with 502, got %v", name, rerr)
+		}
+		if strings.Contains(out, "[DONE]") || strings.Contains(out, "hey") {
+			t.Fatalf("%s must not emit content or success: %s", name, out)
+		}
+	}
+	msg := func(inner string) string {
+		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":" + inner + "}\n\n"
+	}
+	usage := `"usage":{"input_tokens":5,"output_tokens":0}`
+	mustFail("wrong role", msg(`{"id":"m","type":"message","role":"user","content":[],"usage":`+usage+`}`))
+	mustFail("wrong type", msg(`{"id":"m","type":"text","role":"assistant","content":[],"usage":`+usage+`}`))
+	mustFail("non-empty content", msg(`{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"x"}],"usage":`+usage+`}`))
+	mustFail("start stop reason", msg(`{"id":"m","type":"message","role":"assistant","content":[],"stop_reason":"end_turn","usage":`+usage+`}`))
+	mustFail("missing identity", msg(`{"type":"message","role":"assistant","content":[],"usage":`+usage+`}`))
+	mustFail("missing usage", msg(`{"id":"m","type":"message","role":"assistant","content":[]}`))
+	mustFail("malformed cache counter", msg(`{"id":"m","usage":{"input_tokens":5,"output_tokens":0,"cache_read_input_tokens":-1}}`))
+	mustFail("fractional output counter", msg(`{"id":"m","usage":{"input_tokens":5,"output_tokens":1.5}}`))
+	mustFail("unmapped billing member", msg(`{"id":"m","usage":{"input_tokens":5,"output_tokens":0,"server_tool_use":{"web_search_requests":1}}}`))
+	// The legacy minimal envelope (identity plus input-only usage) stays
+	// supported so existing scripted upstreams keep working.
+	out, rerr := runStream(t, msg(`{"id":"m","usage":{"input_tokens":5}}`)+goodText, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("minimal start must stay supported: %v", rerr)
+	}
+	if !strings.Contains(out, `"prompt_tokens":5`) {
+		t.Fatalf("minimal start usage wrong: %s", out)
+	}
+}
+
+func TestStreamKeepaliveFrameReset(t *testing.T) {
+	// Comment-only keepalive frames carry no event and must not accumulate
+	// toward the frame bound across an otherwise idle stream. The bound
+	// stays above the largest single documented frame so ordinary traffic
+	// is unaffected.
+	lim := DefaultLimits()
+	lim.MaxFrameBytes = 512
+	var sb strings.Builder
+	sb.WriteString(streamStart("8"))
+	for i := 0; i < 50; i++ {
+		sb.WriteString(": keepalive\n\n")
+	}
+	sb.WriteString(textBlockFlow("hey"))
+	sb.WriteString(streamDelta("end_turn"))
+	sb.WriteString(streamStop())
+	out, rerr := runStream(t, sb.String(), lim)
+	if rerr != nil {
+		t.Fatalf("keepalives must not trip the frame bound: %v", rerr)
+	}
+	if !strings.Contains(out, `"content":"hey"`) || !strings.Contains(out, "data: [DONE]") {
+		t.Fatalf("stream incomplete: %s", out)
+	}
+}
+
+func TestStreamTotalBlockBound(t *testing.T) {
+	// Total distinct block indices are bounded even when every block is a
+	// cheap text block carrying no tool identity.
+	lim := DefaultLimits()
+	lim.MaxStreamBlocks = 3
+	var sb strings.Builder
+	sb.WriteString(streamStart("8"))
+	for i := 0; i < 4; i++ {
+		sb.WriteString("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":" +
+			strconv.Itoa(i) + ",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+	}
+	out, rerr := runStream(t, sb.String(), lim)
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("block flood must fail with 502, got %v", rerr)
+	}
+	if strings.Contains(out, "[DONE]") {
+		t.Fatalf("bounded stream must not succeed: %s", out)
+	}
+}
+
+func TestResponseJSONStandardUsage(t *testing.T) {
+	base := func(usage string) string {
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5",` +
+			`"content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":` + usage + `}`
+	}
+	check := func(raw, prompt, completion, total string, cached bool) {
+		t.Helper()
+		out, rerr := TranslateAnthropicJSON([]byte(raw), "public", DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("standard usage must translate: %v", rerr)
+		}
+		s := string(out)
+		for _, want := range []string{`"prompt_tokens":` + prompt, `"completion_tokens":` + completion, `"total_tokens":` + total} {
+			if !strings.Contains(s, want) {
+				t.Fatalf("usage lacks %s: %s", want, s)
+			}
+		}
+		if cached != strings.Contains(s, `"cached_tokens"`) {
+			t.Fatalf("cached details presence wrong (want %v): %s", cached, s)
+		}
+	}
+	// Documented plain shape, with and without zero cache scalars.
+	check(base(`{"input_tokens":25,"output_tokens":1}`), "25", "1", "26", false)
+	check(base(`{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}`), "5", "0", "5", false)
+	// Nonzero cache is honestly summed, never dropped.
+	check(base(`{"input_tokens":6,"cache_creation_input_tokens":2,"cache_read_input_tokens":4,"output_tokens":5}`), "12", "5", "17", true)
+	// Explicit nulls for unmapped billing members mean unused: tolerated.
+	mustDecodeResponse(t, base(`{"input_tokens":1,"output_tokens":2,"service_tier":null,"server_tool_use":null}`))
+	mustFail := func(raw string) {
+		t.Helper()
+		if _, rerr := TranslateAnthropicJSON([]byte(raw), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("expected 502 for %s, got %v", raw, rerr)
+		}
+	}
+	mustFail(base(`{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":-1}`))
+	mustFail(base(`{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":1.5}`))
+	mustFail(base(`{"input_tokens":1,"output_tokens":"2"}`))
+	mustFail(base(`{"input_tokens":1}`))
+	mustFail(base(`{"input_tokens":1,"output_tokens":2,"output_tokens_details":{"thinking_tokens":1}}`))
 }
