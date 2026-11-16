@@ -5,6 +5,7 @@ package transport
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -34,13 +35,74 @@ var dropRequestHeaders = map[string]bool{
 	"content-length": true, "authorization": true, "x-api-key": true,
 	"api-key": true, "x-goog-api-key": true,
 	"x-model-router-reasoning-effort": true,
-	"x-goog-user-project":             true, "x-goog-quota-user": true,
-	"cookie":       true,
+	"x-goog-user-project": true, "x-goog-quota-user": true,
+	"cookie": true,
 	"content-type": true, "content-encoding": true, "content-md5": true,
 	"content-digest": true, "repr-digest": true, "digest": true,
 	"content-range": true, "content-location": true, "content-language": true,
 	"etag": true, "last-modified": true, "signature": true,
 	"signature-input": true,
+}
+
+// authHeaderNames are scrubbed before the selected configured credential is
+// applied, so a provider static header can never leave a second credential
+// beside x-api-key/Authorization.
+var authHeaderNames = map[string]bool{
+	"authorization": true, "x-api-key": true, "api-key": true,
+	"x-goog-api-key": true,
+}
+
+// sessionHeaderNames are never forwarded from inbound: session affinity is
+// not implemented in this build, so arbitrary client session IDs must not
+// reach the upstream under any name.
+var sessionHeaderNames = map[string]bool{
+	"x-claude-code-session-id": true, "session-id": true, "session_id": true,
+	"thread-id": true, "conversation_id": true, "x-session-id": true,
+	"x-mavis-session-id": true, "x-opencode-session": true,
+}
+
+// idempotencyHeaderNames are never forwarded: a client replay key must not
+// let the hidden HTTP layer or the upstream treat a generation as replayable.
+var idempotencyHeaderNames = map[string]bool{
+	"idempotency-key": true, "x-idempotency-key": true,
+}
+
+// translationOptIns are the only client-controlled headers on a bridged
+// (cross-dialect) request, keyed by destination dialect. Wrong-dialect
+// opt-ins (e.g. openai-beta to Anthropic) are dropped.
+var translationOptIns = map[string]map[string]bool{
+	config.DialectAnthropic:     {"anthropic-version": true, "anthropic-beta": true},
+	config.DialectOpenAIChat:    {"openai-beta": true},
+	config.DialectOpenAIResponses: {"openai-beta": true},
+	config.DialectGemini:        {},
+}
+
+// ingressDialect maps the server ingress label to its dialect.
+func ingressDialect(ingress string) string {
+	if ingress == "chat" {
+		return config.DialectOpenAIChat
+	}
+	return ingress
+}
+
+// connectionNominated collects Connection-nominated hop-by-hop headers,
+// including repeated Connection fields.
+func connectionNominated(h http.Header) map[string]bool {
+	out := map[string]bool{}
+	for name, values := range h {
+		if !strings.EqualFold(name, "connection") {
+			continue
+		}
+		for _, v := range values {
+			for _, token := range strings.Split(v, ",") {
+				token = strings.ToLower(strings.TrimSpace(token))
+				if token != "" {
+					out[token] = true
+				}
+			}
+		}
+	}
+	return out
 }
 
 // UpstreamURL joins base_url and the generation path for a dialect,
@@ -84,15 +146,55 @@ func AuthHeaders(p *config.Provider) map[string]string {
 }
 
 // OutboundHeaders builds the upstream request headers from inbound client
-// headers plus trusted provider headers and auth. Client auth, hop-by-hop
-// and representation headers are dropped; provider headers win over inbound
-// opt-ins; auth wins last.
+// headers plus trusted provider headers and auth.
+//
+//   - Connection-nominated headers are always stripped.
+//   - Native (same-dialect) requests forward reviewed non-credential inbound
+//     headers; bridged requests forward only destination-dialect opt-ins.
+//   - Arbitrary inbound session and idempotency identities are never forwarded.
+//   - All auth names are scrubbed before the selected configured credential
+//     is applied, so provider statics cannot leave a second credential.
+//   - Framing (Content-Type/Accept-Encoding) is enforced last.
 func OutboundHeaders(inbound http.Header, p *config.Provider, ingress string) map[string]string {
+	nominated := connectionNominated(inbound)
+	dest := p.Dialect
+	src := ingressDialect(ingress)
+	native := dest == src
+
+	// Provider-configured session names are also treated as session headers
+	// for inbound filtering (defensive; config rejects session wiring).
+	extraSession := map[string]bool{}
+	if p.SessionHeader != "" {
+		extraSession[strings.ToLower(p.SessionHeader)] = true
+	}
+	for _, s := range p.SessionSourceHeaders {
+		extraSession[strings.ToLower(s)] = true
+	}
+
+	allowedTranslated := translationOptIns[dest]
+
 	out := map[string]string{}
 	for name, values := range inbound {
 		lower := strings.ToLower(name)
-		if dropRequestHeaders[lower] || lower == "user-agent" {
+		if lower == "user-agent" {
 			continue
+		}
+		if dropRequestHeaders[lower] || nominated[lower] {
+			continue
+		}
+		if sessionHeaderNames[lower] || extraSession[lower] {
+			continue
+		}
+		if idempotencyHeaderNames[lower] {
+			continue
+		}
+		if authHeaderNames[lower] {
+			continue
+		}
+		if !native {
+			if !allowedTranslated[lower] {
+				continue
+			}
 		}
 		if len(values) > 0 && values[0] != "" {
 			out[http.CanonicalHeaderKey(name)] = values[0]
@@ -105,10 +207,17 @@ func OutboundHeaders(inbound http.Header, p *config.Provider, ingress string) ma
 	for name, value := range p.Headers {
 		out[http.CanonicalHeaderKey(name)] = value
 	}
+	// Scrub every auth name (inbound leftovers cannot exist, but provider
+	// statics can) before applying the single selected credential.
+	for name := range out {
+		if authHeaderNames[strings.ToLower(name)] {
+			delete(out, name)
+		}
+	}
 	for name, value := range AuthHeaders(p) {
 		out[http.CanonicalHeaderKey(name)] = value
 	}
-	if ingress == "chat" || p.Dialect == config.DialectAnthropic {
+	if dest == config.DialectAnthropic {
 		found := false
 		for name := range out {
 			if strings.ToLower(name) == "anthropic-version" {
@@ -116,29 +225,54 @@ func OutboundHeaders(inbound http.Header, p *config.Provider, ingress string) ma
 				break
 			}
 		}
-		if p.Dialect == config.DialectAnthropic && !found {
+		if !found {
 			out["Anthropic-Version"] = protocol.AnthropicVersion
 		}
 	}
+	// Trusted statics cannot override the serialized body's framing.
 	out["Content-Type"] = "application/json"
+	out["Accept-Encoding"] = "identity"
 	return out
 }
 
 // Client is an upstream HTTP client with redirects disabled and the
 // deadline/retry policy. Transport is immutable during a request.
+//
+// The underlying http.Transport is dedicated (never http.DefaultTransport)
+// so request cancellation cannot close another request's pooled connection,
+// while environment proxy selection is preserved deliberately.
 type Client struct {
-	http *http.Client
+	http      *http.Client
+	transport *http.Transport
 }
 
 // NewClient builds the shared upstream client. Redirects are disabled:
 // a redirect must never provide an alternate path around credential,
 // URL and retry rules.
 func NewClient() *Client {
-	return &Client{http: &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
+	tr := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	return &Client{
+		transport: tr,
+		http: &http.Client{
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
-	}}
+	}
+}
+
+// CloseIdleConnections closes idle upstream keep-alive connections.
+func (c *Client) CloseIdleConnections() {
+	if c == nil || c.transport == nil {
+		return
+	}
+	c.transport.CloseIdleConnections()
 }
 
 // Result is one completed upstream attempt. For non-2xx statuses that
@@ -152,14 +286,39 @@ type Result struct {
 	Failed bool
 }
 
+// streamBody keeps the stream request context alive until the caller closes
+// the body: cancelling on return would close the streaming connection while
+// the handler is still consuming it.
+type streamBody struct {
+	rc     io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (s *streamBody) Read(p []byte) (int, error) { return s.rc.Read(p) }
+
+func (s *streamBody) Close() error {
+	err := s.rc.Close()
+	s.cancel()
+	return err
+}
+
 // Do sends body under the absolute deadline, retrying only eligible failures
 // before any output commitment. Retry-After is honored as a minimum wait
 // within the deadline. An ambiguous send/read failure, a truncated response
 // or started downstream output is never retried.
+//
+// The incoming context should already carry the absolute request deadline
+// (set at handler entry so preparation time counts). Do caps it by
+// now+retry.Deadline for callers without one. Per-attempt socket work is
+// bounded by the provider timeout clamped to the remaining budget.
 func (c *Client) Do(ctx context.Context, p *config.Provider, retry config.Retry,
 	url string, headers map[string]string, body []byte, stream bool, maxBytes int64,
 ) (*Result, *protocol.RouterError) {
-	deadline := time.Now().Add(time.Duration(retry.Deadline * float64(time.Second)))
+	deadline, ok := ctx.Deadline()
+	cap := time.Now().Add(time.Duration(retry.Deadline * float64(time.Second)))
+	if !ok || cap.Before(deadline) {
+		deadline = cap
+	}
 	attempt := 0
 	for {
 		attempt++
@@ -200,35 +359,60 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 	url string, headers map[string]string, body []byte, stream bool, deadline time.Time,
 	maxBytes int64,
 ) (*Result, bool, *attemptError) {
-	timeout := time.Until(deadline)
-	if timeout <= 0 {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
 		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 504,
 			Code: "request_deadline_exceeded",
 			Msg:  "Overall upstream request deadline exceeded; generation may have been accepted and billed."}}
 	}
-	// Per-attempt socket timeout is the smaller of provider timeout and the
-	// remaining absolute deadline. For streams the request carries the
-	// parent context directly: cancelling a derived context on return
-	// would close the streaming connection (the body outlives this
-	// function). The absolute deadline and client disconnect still apply.
+	perAttempt := remaining
+	if p.Timeout > 0 {
+		if d := time.Duration(p.Timeout * float64(time.Second)); d < perAttempt {
+			perAttempt = d
+		}
+	}
 	reqCtx := ctx
 	var cancel context.CancelFunc = func() {}
-	if !stream {
-		var c context.Context
-		c, cancel = context.WithTimeout(ctx, timeout)
-		reqCtx = c
+	if stream {
+		// The stream context must live until the caller closes the body;
+		// ownership of cancel moves to the streamBody wrapper below.
+		var sc context.Context
+		sc, cancel = context.WithTimeout(ctx, perAttempt)
+		reqCtx = sc
+	} else {
+		var nc context.Context
+		nc, cancel = context.WithTimeout(ctx, perAttempt)
+		reqCtx = nc
+		defer cancel()
 	}
-	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
+		if stream {
+			cancel()
+		}
 		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
 			Code: protocol.CodeUpstreamBad, Msg: "Upstream request failed"}}
 	}
+	// Disable hidden replay: the default Transport replays requests with
+	// GetBody on reused-connection failures. Generations must never replay
+	// except through the explicit status/pre-send policy below.
+	req.GetBody = nil
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if stream {
+			cancel()
+		}
+		// Context deadlines (provider timeout or absolute deadline) are 504
+		// precommit failures, never retried as ambiguous.
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, context.Canceled) || isTimeout(err) {
+			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 504,
+				Code: "request_deadline_exceeded",
+				Msg:  "Overall upstream request deadline exceeded; generation may have been accepted and billed."}}
+		}
 		// Only failures where nothing was sent are eligible for retry, and
 		// only when connect_errors is enabled; anything after the request
 		// left is ambiguous and never replayed.
@@ -237,21 +421,42 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 	}
 	if isRedirect(resp.StatusCode) {
 		resp.Body.Close()
+		if stream {
+			cancel()
+		}
 		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
 			Code: protocol.CodeUpstreamBad, Msg: "Upstream redirect refused"}}
 	}
 	if resp.StatusCode == 429 || resp.StatusCode >= 500 {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"))
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		b, rerr := readBounded(resp.Body, 64*1024, resp.Header.Get("Content-Encoding"))
 		resp.Body.Close()
+		if rerr != nil {
+			if stream {
+				cancel()
+			}
+			// A truncated error body is ambiguous: never retry.
+			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
+				Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}}
+		}
 		if retryableStatus(retry, resp.StatusCode) {
-			return nil, true, &attemptError{
+			if stream {
+				cancel()
+			}
+			// Materialize the bounded body so final exhaustion can
+			// preserve status/body/Retry-After; intermediate retries
+			// discard it by looping.
+			return &Result{Status: resp.StatusCode, Header: resp.Header,
+					Body: b, Failed: true}, true, &attemptError{
 				RouterError: upErr(resp.StatusCode),
 				retryAfter:  ra,
 			}
 		}
 		if stream {
-			// Error statuses never stream: materialize the bounded body.
+			// Error statuses never stream: cancel the header context only
+			// when the body is materialized; the returned Failed result
+			// carries no open stream.
+			cancel()
 			return &Result{Status: resp.StatusCode, Header: resp.Header,
 					Body: b, Failed: true}, false,
 				&attemptError{RouterError: upErr(resp.StatusCode), retryAfter: ra}
@@ -261,18 +466,35 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 			&attemptError{RouterError: upErr(resp.StatusCode), retryAfter: ra}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		b, rerr := readBounded(resp.Body, 64*1024, resp.Header.Get("Content-Encoding"))
 		resp.Body.Close()
+		if stream {
+			cancel()
+		}
+		if rerr != nil {
+			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
+				Code: protocol.CodeUpstreamBad, Msg: "Upstream response was truncated"}}
+		}
 		return &Result{Status: resp.StatusCode, Header: resp.Header,
 				Body: b, Failed: true}, false,
 			&attemptError{RouterError: upErr(resp.StatusCode)}
 	}
 	if stream {
-		return &Result{Status: resp.StatusCode, Header: resp.Header, Stream: resp.Body}, false, nil
+		if enc := resp.Header.Get("Content-Encoding"); enc != "" &&
+			!strings.EqualFold(strings.TrimSpace(enc), "identity") {
+			// Refuse compressed streams: Content-Encoding is stripped on
+			// forwarding, so compressed bytes would corrupt the client.
+			resp.Body.Close()
+			cancel()
+			return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
+				Code: protocol.CodeUpstreamBad, Msg: "Upstream response encoding is not supported"}}
+		}
+		wrapped := &streamBody{rc: resp.Body, cancel: cancel}
+		return &Result{Status: resp.StatusCode, Header: resp.Header, Stream: wrapped}, false, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	b, rerr := readBounded(resp.Body, maxBytes+1, resp.Header.Get("Content-Encoding"))
 	resp.Body.Close()
-	if err != nil {
+	if rerr != nil {
 		// A truncated response is never retried: the generation might have
 		// been accepted and billed.
 		return nil, false, &attemptError{RouterError: &protocol.RouterError{Status: 502,
@@ -285,6 +507,33 @@ func (c *Client) attempt(ctx context.Context, p *config.Provider, retry config.R
 	return &Result{Status: resp.StatusCode, Header: resp.Header, Body: b}, false, nil
 }
 
+// readBounded reads r bounded before and after decompression. Only identity
+// (or absent) and gzip are accepted; anything else is refused before commit.
+func readBounded(r io.Reader, max int64, contentEncoding string) ([]byte, error) {
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	switch enc {
+	case "", "identity":
+		b, err := io.ReadAll(io.LimitReader(r, max+1))
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
+	case "gzip":
+		gr, err := gzip.NewReader(r)
+		if err != nil {
+			return nil, err
+		}
+		defer gr.Close()
+		b, err := io.ReadAll(io.LimitReader(gr, max+1))
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
+	default:
+		return nil, errors.New("unsupported content-encoding")
+	}
+}
+
 func isRedirect(status int) bool {
 	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
@@ -295,6 +544,19 @@ func retryableStatus(r config.Retry, status int) bool {
 		if s == status {
 			return true
 		}
+	}
+	return false
+}
+
+// isTimeout reports network timeouts that must surface as 504, never retry.
+func isTimeout(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Timeout() {
+		return true
 	}
 	return false
 }
