@@ -422,3 +422,428 @@ func TestAnthropicEncodeNonStreamOmitsUsage(t *testing.T) {
 		t.Fatalf("no tools must mean no tools key: %s", out)
 	}
 }
+
+func mustTranslateChatJSON(t *testing.T, raw string) []byte {
+	t.Helper()
+	out, rerr := TranslateChatJSONToAnthropic([]byte(raw), "public", DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("translate failed: %v", rerr)
+	}
+	return out
+}
+
+func TestChatJSONToAnthropicText(t *testing.T) {
+	raw := `{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"up",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"Hi there"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`
+	out := mustTranslateChatJSON(t, raw)
+	var body struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Model   string `json:"model"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Type != "message" || body.Role != "assistant" || body.Model != "public" {
+		t.Fatalf("envelope wrong: %s", out)
+	}
+	if !strings.HasPrefix(body.ID, "msg_") {
+		t.Fatalf("id wrong: %q", body.ID)
+	}
+	if len(body.Content) != 1 || body.Content[0].Text != "Hi there" {
+		t.Fatalf("content wrong: %s", out)
+	}
+	if body.StopReason != "end_turn" {
+		t.Fatalf("stop wrong: %q", body.StopReason)
+	}
+	if body.Usage.Input != 10 || body.Usage.Output != 5 {
+		t.Fatalf("usage wrong: %+v", body.Usage)
+	}
+}
+
+func TestChatJSONToAnthropicTools(t *testing.T) {
+	raw := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"up",
+		"choices":[{"index":0,"message":{"role":"assistant","content":null,
+			"tool_calls":[{"id":"call_1","type":"function",
+				"function":{"name":"get_time","arguments":"{\"tz\":\"UTC\"}"}}]},
+			"finish_reason":"tool_calls"}],
+		"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19,
+			"prompt_tokens_details":{"cached_tokens":4,"audio_tokens":0}}}`
+	out := mustTranslateChatJSON(t, raw)
+	var body struct {
+		Content []struct {
+			Type  string          `json:"type"`
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content"`
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
+			Input     int `json:"input_tokens"`
+			Output    int `json:"output_tokens"`
+			CacheRead int `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.StopReason != "tool_use" {
+		t.Fatalf("stop wrong: %q", body.StopReason)
+	}
+	if len(body.Content) != 1 || body.Content[0].Type != "tool_use" {
+		t.Fatalf("content wrong: %s", out)
+	}
+	tc := body.Content[0]
+	if tc.ID != "call_1" || tc.Name != "get_time" || string(tc.Input) != `{"tz":"UTC"}` {
+		t.Fatalf("identity lost: %+v", tc)
+	}
+	if body.Usage.Input != 12 || body.Usage.Output != 7 || body.Usage.CacheRead != 4 {
+		t.Fatalf("usage wrong: %+v", body.Usage)
+	}
+	if strings.Contains(string(out), "UTC\"}") && !strings.Contains(string(out), `"input":{"tz":"UTC"}`) {
+		t.Fatalf("args not verbatim: %s", out)
+	}
+}
+
+func TestChatJSONStopMapping(t *testing.T) {
+	base := func(finish, message string) string {
+		return `{"id":"c","object":"chat.completion","created":1,"model":"up",
+			"choices":[{"index":0,"message":` + message + `,"finish_reason":"` + finish + `"}],
+			"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	}
+	msg := `{"role":"assistant","content":"x"}`
+	check := func(finish, want string) {
+		t.Helper()
+		out := mustTranslateChatJSON(t, base(finish, msg))
+		if !strings.Contains(string(out), `"stop_reason":"`+want+`"`) {
+			t.Fatalf("%s must map to %s: %s", finish, want, out)
+		}
+	}
+	check("stop", "end_turn")
+	check("length", "max_tokens")
+	check("content_filter", "refusal")
+	// A tool call coerces a bare stop into tool_use.
+	toolMsg := `{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function",
+		"function":{"name":"a","arguments":"{}"}}]}`
+	out := mustTranslateChatJSON(t, base("stop", toolMsg))
+	if !strings.Contains(string(out), `"stop_reason":"tool_use"`) {
+		t.Fatalf("tool calls must coerce stop: %s", out)
+	}
+	// Refusal text is preserved with the refusal stop.
+	refMsg := `{"role":"assistant","content":null,"refusal":"cannot help"}`
+	out = mustTranslateChatJSON(t, base("content_filter", refMsg))
+	if !strings.Contains(string(out), `"stop_reason":"refusal"`) || !strings.Contains(string(out), "cannot help") {
+		t.Fatalf("refusal wrong: %s", out)
+	}
+}
+
+func TestChatJSONRejectsUnrepresentable(t *testing.T) {
+	base := func(choice, usage string) string {
+		return `{"id":"c","object":"chat.completion","created":1,"model":"up",` +
+			`"choices":[` + choice + `],"usage":` + usage + `}`
+	}
+	msg := `{"role":"assistant","content":"hi"}`
+	usage := `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`
+	must502 := func(raw string) {
+		t.Helper()
+		if _, rerr := TranslateChatJSONToAnthropic([]byte(raw), "public", DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("expected 502 for %s, got %v", raw, rerr)
+		}
+	}
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"},{"index":1,"message":`+msg+`,"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"function_call"}`, usage))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"bogus"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"user","content":"hi"},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi","logprobs":{}},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi","audio":{}},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi","function_call":{}},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi","annotations":[{"type":"x"}]},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi","name":"bob"},"finish_reason":"stop"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi",
+		"tool_calls":[{"id":"c1","type":"custom","function":{"name":"a","arguments":"{}"}}]},"finish_reason":"tool_calls"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi",
+		"tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"[1]"}}]},"finish_reason":"tool_calls"}`, usage))
+	must502(base(`{"index":0,"message":{"role":"assistant","content":"hi",
+		"tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}},
+			{"id":"c1","type":"function","function":{"name":"b","arguments":"{}"}}]},"finish_reason":"tool_calls"}`, usage))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`, `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"mystery":1}`))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`, `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,
+		"completion_tokens_details":{"reasoning_tokens":3}}`))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`, `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,
+		"prompt_tokens_details":{"audio_tokens":2}}`))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`, `{"prompt_tokens":1}`))
+	must502(base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`, `{"prompt_tokens":1.5,"completion_tokens":1,"total_tokens":2}`))
+	// Zero-valued details are harmless and accepted.
+	mustTranslateChatJSON(t, base(`{"index":0,"message":`+msg+`,"finish_reason":"stop"}`,
+		`{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,
+			"prompt_tokens_details":null,"completion_tokens_details":{"reasoning_tokens":0}}`))
+	// Large integers in tool arguments survive exactly.
+	out := mustTranslateChatJSON(t, base(`{"index":0,"message":{"role":"assistant","content":null,
+		"tool_calls":[{"id":"c1","type":"function","function":{"name":"n","arguments":"{\"n\":9007199254740993}"}}]},
+		"finish_reason":"tool_calls"}`, usage))
+	if !strings.Contains(string(out), "9007199254740993") {
+		t.Fatalf("integers not preserved: %s", out)
+	}
+	// Unknown top-level members fail closed.
+	must502(`{"id":"c","object":"chat.completion","created":1,"model":"up","choices":[],
+		"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2},"mystery":1}`)
+}
+
+func runChatStream(t *testing.T, upstream string, lim Limits) (string, *RouterError) {
+	t.Helper()
+	var sb strings.Builder
+	tr := &ChatToAnthropicSSETranslator{PublicModel: "public", Limits: lim}
+	rerr := tr.Translate(strings.NewReader(upstream), &sb, nil)
+	return sb.String(), rerr
+}
+
+func chatChunk(delta, finish, usage string) string {
+	ch := `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":` + delta
+	if finish == "" {
+		ch += `,"finish_reason":null`
+	} else {
+		ch += `,"finish_reason":"` + finish + `"`
+	}
+	ch += `}]}`
+	if usage != "" {
+		ch += `,"usage":` + usage
+	}
+	return "data: " + ch + "\n\n"
+}
+
+func chatUsageChunk(usage string) string {
+	return "data: " + `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"up","choices":[],"usage":` + usage + "}\n\n"
+}
+
+func TestChatSSETextLifecycle(t *testing.T) {
+	usage := `{"prompt_tokens":25,"completion_tokens":15,"total_tokens":40}`
+	upstream := chatChunk(`{"role":"assistant","content":""}`, "", "") +
+		chatChunk(`{"content":"Hello"}`, "", "") +
+		chatChunk(`{"content":"!"}`, "", "") +
+		chatChunk(`{}`, "stop", "") +
+		chatUsageChunk(usage) +
+		"data: [DONE]\n\n"
+	out, rerr := runChatStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("stream failed: %v", rerr)
+	}
+	for _, want := range []string{
+		`event: message_start`, `"input_tokens":0`, `"output_tokens":0`,
+		`event: content_block_start`, `"index":0`, `"type":"text"`,
+		`"text_delta"`, `"text":"Hello"`, `"text":"!"`,
+		`event: content_block_stop`, `event: message_delta`,
+		`"stop_reason":"end_turn"`,
+		`"input_tokens":25`, `"output_tokens":15`,
+		`event: message_stop`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stream lacks %s:\n%s", want, out)
+		}
+	}
+	// Event order: start < block_start < deltas < block_stop < delta < stop.
+	order := []string{"message_start", "content_block_start", "content_block_delta",
+		"content_block_stop", "message_delta", "message_stop"}
+	last := -1
+	for _, ev := range order {
+		i := strings.Index(out, "event: "+ev)
+		if i < 0 || i < last {
+			t.Fatalf("event order wrong at %s:\n%s", ev, out)
+		}
+		last = i
+	}
+}
+
+func TestChatSSEFragmentedParallelTools(t *testing.T) {
+	usage := `{"prompt_tokens":30,"completion_tokens":20,"total_tokens":50}`
+	upstream := chatChunk(`{"role":"assistant"}`, "", "") +
+		chatChunk(`{"tool_calls":[{"index":0,"id":"call_A","type":"function","function":{"name":"get_time","arguments":""}}]}`, "", "") +
+		chatChunk(`{"tool_calls":[{"index":1,"id":"call_B","type":"function","function":{"name":"calc","arguments":""}}]}`, "", "") +
+		chatChunk(`{"tool_calls":[{"index":0,"function":{"arguments":"{\"tz\":"}}]}`, "", "") +
+		chatChunk(`{"tool_calls":[{"index":1,"function":{"arguments":"{\"n\":9007199254740993}"}},{"index":0,"function":{"arguments":"\"UTC\"}"}}]}`, "", "") +
+		chatChunk(`{}`, "tool_calls", "") +
+		chatUsageChunk(usage) +
+		"data: [DONE]\n\n"
+	out, rerr := runChatStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("stream failed: %v", rerr)
+	}
+	for _, want := range []string{
+		`"id":"call_A"`, `"name":"get_time"`, `"id":"call_B"`, `"name":"calc"`,
+		`9007199254740993`, `"stop_reason":"tool_use"`,
+		`"input_tokens":30`, `"output_tokens":20`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stream lacks %s:\n%s", want, out)
+		}
+	}
+	// Fragments of one call accumulate into ordered deltas.
+	if strings.Index(out, `"call_A"`) > strings.Index(out, `"call_B"`) {
+		t.Fatalf("tool order not preserved:\n%s", out)
+	}
+}
+
+func TestChatSSEEmptyArgTool(t *testing.T) {
+	usage := `{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}`
+	upstream := chatChunk(`{"tool_calls":[{"index":0,"id":"to_1","type":"function","function":{"name":"ping","arguments":""}}]}`, "", "") +
+		chatChunk(`{}`, "tool_calls", "") +
+		chatUsageChunk(usage) +
+		"data: [DONE]\n\n"
+	out, rerr := runChatStream(t, upstream, DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("empty-arg tool must succeed: %v", rerr)
+	}
+	if !strings.Contains(out, `"id":"to_1"`) || !strings.Contains(out, `"stop_reason":"tool_use"`) {
+		t.Fatalf("tool identity missing:\n%s", out)
+	}
+}
+
+func TestChatSSETruncationFails(t *testing.T) {
+	// EOF before DONE.
+	upstream := chatChunk(`{"content":"Hi"}`, "", "") +
+		chatChunk(`{}`, "stop", "")
+	if _, rerr := runChatStream(t, upstream, DefaultLimits()); rerr == nil {
+		t.Fatalf("truncated stream must fail")
+	}
+	// DONE without finish.
+	upstream = chatChunk(`{"content":"Hi"}`, "", "") + "data: [DONE]\n\n"
+	out, rerr := runChatStream(t, upstream, DefaultLimits())
+	if rerr == nil {
+		t.Fatalf("DONE without finish must fail")
+	}
+	if strings.Contains(out, "message_stop") {
+		t.Fatalf("must not emit success marker:\n%s", out)
+	}
+	// Finish without terminal usage: accounting never arrived, so the
+	// translation fails instead of underreporting zeros.
+	upstream = chatChunk(`{"content":"Hi"}`, "", "") +
+		chatChunk(`{}`, "stop", "") + "data: [DONE]\n\n"
+	if _, rerr := runChatStream(t, upstream, DefaultLimits()); rerr == nil {
+		t.Fatalf("missing usage must fail")
+	}
+}
+
+func TestChatSSEUnrepresentableFails(t *testing.T) {
+	usage := `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`
+	term := chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	mustFail := func(name, first string) {
+		t.Helper()
+		out, rerr := runChatStream(t, first+term, DefaultLimits())
+		if rerr == nil || rerr.Status != 502 {
+			t.Fatalf("%s must fail with 502, got %v", name, rerr)
+		}
+		if strings.Contains(out, "message_stop") {
+			t.Fatalf("%s must not succeed:\n%s", name, out)
+		}
+	}
+	mustFail("multichoice", "data: "+`{"id":"c","object":"chat.completion.chunk","created":1,"model":"u",
+		"choices":[{"index":0,"delta":{},"finish_reason":null},{"index":1,"delta":{},"finish_reason":null}]}`+"\n\n")
+	mustFail("refusal", chatChunk(`{"refusal":"no"}`, "", ""))
+	mustFail("function_call", chatChunk(`{"function_call":{"name":"f","arguments":"{}"}}`, "", ""))
+	mustFail("audio", chatChunk(`{"audio":{"id":"a"}}`, "", ""))
+	mustFail("bad-finish", chatChunk(`{}`, "function_call", ""))
+	mustFail("dup-finish", chatChunk(`{}`, "stop", "")+chatChunk(`{}`, "stop", ""))
+	mustFail("content-after-finish", chatChunk(`{}`, "stop", "")+chatChunk(`{"content":"late"}`, "", ""))
+	mustFail("dup-id", chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":""}}]}`, "", "")+
+		chatChunk(`{"tool_calls":[{"index":1,"id":"c1","function":{"name":"b","arguments":""}}]}`, "", ""))
+	mustFail("bad-args", chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":"[1]"}}]}`, "", ""))
+	mustFail("unknown-top", "data: "+`{"id":"c","mystery":1}`+"\n\n")
+	mustFail("unknown-delta", chatChunk(`{"content":"x","bogus":1}`, "", ""))
+	mustFail("bad-usage", chatChunk(`{}`, "stop", "")+
+		chatUsageChunk(`{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"mystery":1}`)+
+		"data: [DONE]\n\n")
+	// Reasoning accounting has no representation.
+	mustFail("reasoning-usage", chatChunk(`{}`, "stop", "")+
+		chatUsageChunk(`{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,
+			"completion_tokens_details":{"reasoning_tokens":3}}`)+
+		"data: [DONE]\n\n")
+}
+
+func TestChatSSEBounds(t *testing.T) {
+	usage := `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`
+	term := chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	// Overlong frame.
+	lim := DefaultLimits()
+	lim.MaxFrameBytes = 64
+	if _, rerr := runChatStream(t, chatChunk(`{"content":"hi"}`, "", "")+term, lim); rerr == nil {
+		t.Fatalf("overlong frame must fail")
+	}
+	// Oversized tool arguments.
+	lim = DefaultLimits()
+	lim.MaxArgsChars = 8
+	big := chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":"{\"k\":\"0123456789\"}"}}]}`, "", "")
+	if _, rerr := runChatStream(t, big+term, lim); rerr == nil {
+		t.Fatalf("oversized args must fail")
+	}
+	// Too many tool calls.
+	lim = DefaultLimits()
+	lim.MaxToolCalls = 1
+	two := chatChunk(`{"tool_calls":[{"index":0,"id":"c1","function":{"name":"a","arguments":""}}]}`, "", "") +
+		chatChunk(`{"tool_calls":[{"index":1,"id":"c2","function":{"name":"b","arguments":""}}]}`, "", "")
+	if _, rerr := runChatStream(t, two+term, lim); rerr == nil {
+		t.Fatalf("too many calls must fail")
+	}
+}
+
+type failingWriter struct{ n int }
+
+func (f *failingWriter) Write(p []byte) (int, error) {
+	f.n++
+	if f.n > 1 {
+		return 0, errTestDownstream
+	}
+	return len(p), nil
+}
+
+var errTestDownstream = errTestDownstreamNew()
+
+func errTestDownstreamNew() error { return &testDownstreamError{} }
+
+type testDownstreamError struct{}
+
+func (e *testDownstreamError) Error() string { return "downstream unavailable" }
+
+func TestChatSSEWriterFailure(t *testing.T) {
+	usage := `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`
+	upstream := chatChunk(`{"content":"Hello, this is a long enough first write to commit"}`, "", "") +
+		chatChunk(`{"content":"more"}`, "", "") +
+		chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	tr := &ChatToAnthropicSSETranslator{PublicModel: "public", Limits: DefaultLimits()}
+	fw := &failingWriter{}
+	if rerr := tr.Translate(strings.NewReader(upstream), fw, nil); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("writer failure must 502, got %v", rerr)
+	}
+}
+
+func TestChatSSEUpstreamErrorEvent(t *testing.T) {
+	// Pre-commit error: nothing was written, so no Anthropic error event.
+	out, rerr := runChatStream(t, "data: "+`{"error":{"code":500,"message":"boom"}}`+"\n\n", DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("upstream error must 502, got %v", rerr)
+	}
+	if out != "" {
+		t.Fatalf("pre-commit error must emit nothing: %q", out)
+	}
+	// Post-commit error: an Anthropic error event, then failure.
+	usage := `{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`
+	upstream := chatChunk(`{"content":"hi"}`, "", "") +
+		"data: " + `{"error":{"code":500,"message":"boom"}}` + "\n\n" +
+		chatChunk(`{}`, "stop", "") + chatUsageChunk(usage) + "data: [DONE]\n\n"
+	out, rerr = runChatStream(t, upstream, DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("post-commit error must 502, got %v", rerr)
+	}
+	if !strings.Contains(out, "event: error") || strings.Contains(out, "message_stop") {
+		t.Fatalf("post-commit error must emit error event only:\n%s", out)
+	}
+}
