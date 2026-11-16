@@ -1,0 +1,45 @@
+{
+  "name": "anthropic_to_gemini_malformed",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages",
+    "body": {
+      "model": "bridge-gem",
+      "max_tokens": 16,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hi"
+            },
+            {
+              "type": "mystery_block",
+              "foo": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "upstream": {
+    "raw_body": {}
+  },
+  "expect": {
+    "status": 400,
+    "client_body": {
+      "paths": {
+        "type": "error"
+      }
+    },
+    "upstream": {
+      "path": "/v1beta/models/gemini-2.0-flash:generateContent",
+      "exact_requests": 0
+    },
+    "client_text_absent": [
+      "same-protocol route"
+    ]
+  }
+}
