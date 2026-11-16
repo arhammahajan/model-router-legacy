@@ -37,12 +37,14 @@ Architecture correction (priority before further feature expansion):
 - [x] Shared JSON-array framing delivers each complete object immediately,
   with a separate bare close frame gating terminal success. Bounds, truncation,
   separator checks, and no-overread regressions pass; six-package race suite green.
-- [ ] Runtime streaming through the shared event IR: source Chat decoder
-  corrections and independent cross-target contracts are delegated; no stream
-  cutover claimed.
-  Initial Chat source artifact is held outside main: review reproduced a raw
-  finish-value error leak and uncounted empty tool arguments. Correction also
-  carries malformed-tool and logical-index facts explicitly for target policy.
+- [x] Shared Chat event source codec reviewed and integrated without runtime
+  callers: canonical empty args counted, unknown finish diagnostics value-free,
+  malformed calls carried as typed facts, optional logical indices explicit.
+  Root tightened index ownership and malformed-state finality; race suite passes.
+- [ ] Runtime Chat-source streaming cutover: reusable Anthropic and Responses
+  target event encoders are delegated in isolated worktrees. Gemini target
+  follows; independent cross-target contracts run in parallel. Delete replaced
+  pair-owned parsing on each cutover. No runtime stream migration claimed yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

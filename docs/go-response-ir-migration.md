@@ -413,7 +413,7 @@ callers yet.
 
 ## Streaming source review checkpoint
 
-The initial Chat source stream artifact (`242b873`) is held outside main.
+The initial Chat source stream artifact (`242b873`) was held outside main.
 Root probes reproduce two failures: unknown finish values appear in error
 messages, and empty-object tool fallback succeeds under a one-byte aggregate
 argument bound. The correction must emit and count canonical `{}` once.
@@ -421,8 +421,8 @@ argument bound. The correction must emit and count canonical `{}` once.
 Before runtime cutover, the source must also carry malformed-tool classification
 and logical tool indices as typed facts. Global source refusal would erase
 Gemini's reviewed malformed-call terminal; hiding indices in opaque item IDs
-would make target encoders parse identity strings. The correction is delegated;
-no runtime stream caller is migrated or accepted yet.
+would make target encoders parse identity strings. The correction is now integrated as recorded below; no runtime stream caller
+is migrated or accepted yet.
 
 ## Independent complete-response review acceptance
 
@@ -454,3 +454,23 @@ and stalled delivery, exact frame bounds, valid closure without EOF reads, and
 truncated arrays without success (one abort after commitment). Build/vet/format
 and the full six-package race suite pass. The framing remains unwired to runtime
 streams; Chat source corrections and cross-target stream contracts are pending.
+
+## Shared Chat event source accepted (unwired)
+
+`96e6ea1` integrates the additive source artifact; `612e2b4` integrates reviewed
+corrections from `8a75a19`. The source emits canonical `{}` argument bytes once
+under both argument bounds, static unknown-finish diagnostics, and typed
+`MalformedToolEvent` facts for destination policy. Logical tool indices travel
+explicitly on tool block openings rather than requiring item-ID parsing.
+
+Root `f379207` expresses optional indices with pointer presence, snapshots
+indices at lifecycle boundaries, returns fresh summary indices, and refuses
+argument fragments after malformed classification. Regressions cover the
+classification finality and alias isolation. Build/vet/formatting and the full
+six-package race suite pass. The codec has no runtime callers yet.
+
+The next runtime units select this source decoder, shared framing and pipeline,
+and reusable Anthropic/Responses target event encoders. Their replaced pair-owned
+Chat parsing must be deleted during cutover. The Gemini target follows with its
+reviewed native malformed-call terminal. Independent cross-target stream wire
+contracts are delegated separately. No runtime stream migration is claimed here.
