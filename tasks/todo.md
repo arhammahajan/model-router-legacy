@@ -26,8 +26,13 @@ Architecture correction (priority before further feature expansion):
   shared decoder and target encoders; replaced pair-owned parsing is deleted.
   Complete tool inputs require objects; Anthropic-to-Gemini name validation
   remains enforced. Full 222-case conformance and six-package race suite pass.
-- [ ] Gemini and Responses complete-response runtime cutovers; then migrate
-  runtime streaming through the shared event IR.
+- [x] Gemini and Responses complete-response runtime cutovers: all four
+  source rows now use shared IR target encoders and delete replaced pair logic.
+  Gemini compatibility metadata has explicit provider/router provenance.
+  Combined six-package race suite, 222 external cases, and 78 runner tests pass.
+- [ ] Independent review of the combined complete-response cutovers.
+- [ ] Runtime streaming through the shared event IR: source Chat event decoder
+  and immediate JSON-array framing are delegated; no stream cutover claimed.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

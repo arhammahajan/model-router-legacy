@@ -179,24 +179,14 @@ whitespace-only rejected uniformly; the aggregate
 three targets (previously Gemini-only). Streams are untouched and
 migrate separately.
 
-## Staged next source rows (not runtime cutovers)
+## Complete-source migration status
 
-Anthropic decoder artifact `66b5409` supplies one source-only
-`DecodeAnthropicResponse`, preserving ordered blocks, cache presence and finish
-provenance. Root follow-up `ee3c76d` removes an upstream enum value from error
-diagnostics, with a failing-before/passing-after regression. Both commits are
-integrated. The Anthropic runtime cutover and legacy JSON deletion are now
-accepted; see Unit 3 below.
+Chat, Anthropic, Gemini, and Responses complete-response rows are now wired
+through their shared source decoders and target encoders. Units 1–5 below record
+the deletions, preserved semantics, and reviewed behavior changes. Gemini metadata
+has explicit provider/router provenance; a compatibility prefix alone never
+claims provider ownership. All runtime stream paths remain pending migration.
 
-Gemini artifact `28cf514` is committed in its isolated worktree; root follow-up
-`9fbadeb` makes unknown-stop diagnostics value-free. Source tests and race checks
-pass there. Its runtime cutover is assigned and must explicitly preserve the
-distinction between provider-reported metadata and router-generated compatibility
-identities; a text prefix alone is not provenance. Neither commit is wired into
-runtime yet. The Responses source decoder is integrated additively; its runtime
-cutover is assigned independently.
-Each cutover must switch all affected callers and delete its replaced pair-owned
-JSON validation.
 ## 8. Unit 2 landed: shared source-neutral target encoders (this revision)
 
 `EncodeAnthropicResponse` / `EncodeResponsesResponse` /
@@ -411,3 +401,11 @@ with value-free diagnostics) plus the decoder-level usage-null pin in
 zero/cache/reasoning/refusal/long-ID/bigint tests all green; full
 `build/vet/gofmt/go test ./... -race` + 222 external + 78 runner green.
 Streams baseline unchanged (same stream cases green).
+
+## Combined acceptance checkpoint
+
+The integrated four-source complete-response migration passes build, vet,
+formatting, the full six-package race suite, all 222 external conformance cases,
+and 78 runner unit tests. An independent delegated review remains pending.
+Streaming source-decoder and framing work is isolated and has no runtime
+callers yet.
