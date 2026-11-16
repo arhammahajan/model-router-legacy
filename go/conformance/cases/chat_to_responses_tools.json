@@ -113,9 +113,7 @@
       "__contains__": "9007199254740993"
      },
      "input.2.call_id": "call_1",
-     "input.2.output": {
-      "__contains__": "noon"
-     }
+     "input.2.output": "noon"
     }
    }
   },

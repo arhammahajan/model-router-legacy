@@ -827,9 +827,6 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'messages.content' must be a string, array or null"}
 			}
-			if s != "" {
-				m.Texts = append(m.Texts, TextContent{Text: s})
-			}
 		}
 		var content string
 		for _, t := range m.Texts {
