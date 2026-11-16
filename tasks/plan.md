@@ -72,7 +72,7 @@ No `map[string]any` IR: typed IR in `internal/protocol`; native alias rewrites u
    go test -count=1 ./... && go test -race -count=1 ./...
    python3 ../go/conformance/run.py --backend go --go-bin "$PWD/model-router-go"  # 30/30, baseline 18 green
    ```
-   [done in this worktree; raw-listener admission stays handler-level, like M2]
+   [done in this worktree; raw-listener admission integrated (f3fc9a9, HTTP/1 socket scope, distinct conns/gens semaphores, synchronous 500ms bounded 503) plus Gemini decode-once, ingress-aware handler 503, and count slot-bypass proof; reverse codec stays unrouted]
 
 ## Next ordered roadmap (not claimed done)
 
@@ -116,7 +116,6 @@ artifacts + rollback doc. No full-rewrite claims before then.
 
 ## Notes for parallel agents
 
-- Raw listener-level connection admission (agent 1) stays unimplemented here; `max_connections`
-  remains a handler-level bound — mark integration pending, not complete.
+- Raw listener admission is implemented here (f3fc9a9, HTTP/1 socket scope with distinct handler/gens semaphores; best-effort synchronous 500ms bounded 503 with empty shape before endpoint known). Handler-level 503 selects the ingress envelope by path.
 - Reverse Anthropic→Chat codec (agent 3 wave) is NOT routed in this worktree even if its files
   exist side-by-side; routing happens only after parent review/integration.

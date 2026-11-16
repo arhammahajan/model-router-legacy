@@ -45,8 +45,19 @@ Milestone-3 native slice (this worktree, 6fd0cb3 + focused commits):
 - [x] Shared seam dispatchNativeOrTranslated (Chat->Anthropic only bridge; reverse codec NOT routed pending parent)
 - [x] Ingress-native errors (OpenAI/Anthropic/google.rpc.Status shapes) + auth across all endpoints
 - [x] Wire/runtime tests (server + transport incl. race) + 12 new conformance cases (30/30 vs Go; baseline 18 green)
-- [ ] Raw listener admission integration (agent 1 concurrent; pending, not complete here)
-- [ ] Reverse Anthropic->Chat codec routing (agent 3 wave; NOT routed until parent integrates)
-- [ ] Milestone-3 remaining 11 cross-dialect pairs, then milestones 4-6 per plan.md roadmap (not claimed)
+- [x] Raw listener admission integrated (f3fc9a9): HTTP/1 socket scope,
+  distinct handler (`conns`) vs generation (`gens`) semaphores, best-effort
+  synchronous minimal 503 with 500ms bounded write documented as limitation
+  (empty shape before endpoint known; handler 503 selects ingress envelope).
+- [ ] Reverse Anthropic->Chat codec routing (separate worker; NOT routed until parent integrates)
+- [x] Focused review corrections (this worktree): Gemini EscapedPath
+  single-decode (literal %2F alias vs slash alias, encoded-slash once,
+  traversal/query encodings cannot escape, plain / and : preserved; matches
+  Python urlsplit path + single unquote); handler 503 selects
+  Anthropic/Gemini/OpenAI envelope by endpoint prefix without parsing bodies
+  (raw-listener 503 stays empty); count_tokens bypass proven under held gens
+  with no generation-endpoint call, unsupported count takes no slot, slots
+  recovered; go test -race + 30/30 conformance green.
+- [ ] Milestone-3 remaining 11 cross-dialect pairs, then milestones 4-6 per plan.md roadmap (not claimed; reverse codec stays unrouted)
 
 Milestones 3–6: native slice done; 11 cross pairs + operational parity + tools + cutover remain (see plan.md).

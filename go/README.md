@@ -53,8 +53,11 @@ Ingress dispatch on the resolved route:
 - same dialect → **native passthrough** (byte-identical unless the public
   model alias differs from the upstream ID, in which case only the top-level
   `model` field is rewritten via bounded `RawMessage`; large integers never
-  pass through float64). Gemini also maps the public name to the upstream
-  model path segment with traversal/query escaping.
+  pass through float64). Gemini decodes `EscapedPath` exactly once (matching
+  Python `urlsplit().path` + single `unquote`); raw `/` and `%2F` resolve to
+  the same `/` model, literal `%2F` sequences route to the percent alias, and
+  traversal/query encodings cannot escape the route. The public name maps to
+  the upstream model path segment with traversal/query escaping.
 - Chat ingress + `anthropic` route → **translated** (typed IR, strict/lossy
   policy; the one bridged pair in this build).
 - any other cross-dialect pair → HTTP 400 `unsupported_route` in the
@@ -159,13 +162,19 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
   Upstream `Content-Encoding` is decoded bounded (`gzip`) or refused
   (`br` et al.) before commit; encoded bytes are never forwarded with the
   encoding stripped.
-- Admission: `max_connections` is a handler-level bound after headers (raw
-  listener admission remains unimplemented); `max_generations` (no queue;
-  overload is an immediate HTTP 503 `overloaded`). HTTP server sets
-  `ReadHeaderTimeout`, `IdleTimeout` (60s) and `MaxHeaderBytes` (1MiB); body
-  and downstream write deadlines are per-request and reset for keep-alive
-  reuse. Downstream flush failures cancel upstream work and terminate the
-  stream without a success marker.
+- Admission: `max_connections` is enforced at two distinct layers with
+  separate semaphores: raw-socket `LimitListener` admission at accept time
+  (f3fc9a9, HTTP/1 scope: each accepted TCP socket holds one slot until
+  Close, including idle keep-alive and partial-header connections; overload
+  never queues — the extra socket gets a best-effort synchronous minimal
+  503 with `Retry-After: 1` and is closed in the accept loop, write bounded by
+  500ms so a slow peer cannot stall accepts; no per-rejection goroutine) plus
+  the handler-level `conns` bound after headers (ingress-aware 503 envelope)
+  and the `gens` generation bound (no queue; overload is an immediate HTTP
+  503 `overloaded`). HTTP server sets `ReadHeaderTimeout`, `IdleTimeout`
+  (60s) and `MaxHeaderBytes` (1MiB); body and downstream write deadlines are
+  per-request and reset for keep-alive reuse. Downstream flush failures
+  cancel upstream work and terminate the stream without a success marker.
 - Upstream error statuses are preserved downstream (native: status+body;
   translated: status with a stable sanitized message — raw upstream bodies
   are never copied into translated errors). Retry/rate-limit hints are the
@@ -193,9 +202,14 @@ by `max_body_bytes` for non-streams and the absolute deadline for streams);
 
 ## Limits remaining (not full milestones 1–4)
 
-- Raw listener-level connection admission is unimplemented; `max_connections`
-  bounds handlers after headers. Bearer `bearer_session_compat=true` is
-  rejected at startup until affinity lands (milestone 4).
+- Raw listener admission is implemented (HTTP/1 socket scope only; it does
+  not cap per-stream multiplexing). Its 503 is an empty minimal reply sent
+  before the endpoint is known, so it carries no ingress envelope; the
+  handler-level 503 selects the Anthropic / Gemini / OpenAI envelope by path.
+  The synchronous 500ms bounded write is the documented limitation (best
+  effort, not a full non-blocking contract). Bearer
+  `bearer_session_compat=true` is rejected at startup until affinity lands
+  (milestone 4).
 - Usage accounting is implemented: ordinary tool JSON numbers stay exact (no
   float64 round-trip); standard Anthropic `usage` input/output/cache scalars
   are validated with cumulative accounting (terminal `message_delta` output

@@ -31,10 +31,18 @@ type geminiCall struct {
 	method string
 }
 
-// parseGeminiPath parses the request path for generation methods. It accepts
-// the /v1beta and /v1 version prefixes as well as version-less /models/ and
-// /tunedModels/ forms. It returns ok=false when the path is not a
-// "<resource>:<Method>" shape at all.
+// parseGeminiPath parses an escaped request path for generation methods. The
+// input must be r.URL.EscapedPath(): net/http has already decoded URL.Path
+// once, so unescaping Path again would double-decode legitimate "%2F"
+// sequences in model aliases. EscapedPath preserves the wire encoding and a
+// single PathUnescape here decodes exactly once, matching Python's
+// urlsplit(self.path).path + unquote(name) single decode. Splitting on "/"
+// before decoding keeps an encoded "%2F" inside the name (both raw "/" and
+// "%2F" resolve to the same "/" model, per the baseline); splitting on the
+// last ":" before decoding keeps an encoded "%3A" inside the name instead of
+// treating it as the method separator. It accepts the /v1beta and /v1
+// version prefixes as well as version-less /models/ and /tunedModels/ forms.
+// It returns ok=false when the path is not a "<resource>:<Method>" shape.
 func parseGeminiPath(path string) (geminiCall, bool) {
 	rest := path
 	for _, prefix := range []string{"/v1beta", "/v1"} {
@@ -106,7 +114,7 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		fail(405, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return
 	}
-	call, ok := parseGeminiPath(r.URL.Path)
+	call, ok := parseGeminiPath(r.URL.EscapedPath())
 	if !ok {
 		fail(404, protocol.RouterError{Status: 404, Code: "unknown_route",
 			Msg: "Unknown route or unsupported Gemini method; generateContent and streamGenerateContent are supported"})

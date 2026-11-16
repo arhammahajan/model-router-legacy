@@ -62,22 +62,45 @@ func (s *Server) CloseIdleConnections() {
 
 // Handler returns the instrumented mux with handler-level admission.
 //
-// max_connections bounds concurrent handlers after headers are read, not raw
-// accepted connections at the listener (Python bounds accepts). Raw listener
-// admission remains unimplemented; this handler bound prevents generation
-// pile-up but does not claim the full listener-level contract.
+// max_connections bounds concurrent handlers after headers are read. The raw
+// listener (LimitListener) separately bounds accepted TCP sockets including
+// idle keep-alive and partial-header connections (HTTP/1 scope); its overload
+// reply is intentionally an empty 503 with Retry-After before the endpoint is
+// known, so it carries no ingress envelope. This handler bound selects the
+// ingress envelope from the request path without parsing untrusted bodies:
+// Anthropic paths get the Anthropic shape, Gemini paths the google.rpc
+// shape, everything else (Chat, Responses, /v1/models list, liveness) the
+// shared OpenAI shape. The slot is never held on rejection.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case s.conns <- struct{}{}:
 			defer func() { <-s.conns }()
 		default:
-			s.writeChatError(w, protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
+			s.writeIngressError(w, overloadIngress(r.URL.Path), protocol.RouterError{Status: 503, Code: protocol.CodeOverloaded,
 				Msg: "Server is overloaded, try again later"})
 			return
 		}
 		s.mux.ServeHTTP(w, r)
 	})
+}
+
+// overloadIngress selects the error envelope for handler-level 503s by
+// endpoint prefix only. /v1/models (exact) is the OpenAI list endpoint and
+// stays Chat-shaped; /v1/models/ (prefix) and every /v1beta/ path are Gemini.
+func overloadIngress(path string) string {
+	if path == "/v1/messages" || path == "/messages" ||
+		strings.HasPrefix(path, "/v1/messages/") || strings.HasPrefix(path, "/messages/") {
+		return config.DialectAnthropic
+	}
+	if strings.HasPrefix(path, "/v1beta/") ||
+		strings.HasPrefix(path, "/v1/models/") || strings.HasPrefix(path, "/v1/tunedModels/") ||
+		strings.HasPrefix(path, "/models/") || strings.HasPrefix(path, "/tunedModels/") ||
+		path == "/v1beta/models" || path == "/v1beta/tunedModels" ||
+		path == "/v1/tunedModels" || path == "/models" || path == "/tunedModels" {
+		return config.DialectGemini
+	}
+	return config.DialectOpenAIChat
 }
 
 // HTTPServer builds the net/http server with header/idle bounds. Body and
