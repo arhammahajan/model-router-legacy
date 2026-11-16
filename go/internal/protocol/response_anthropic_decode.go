@@ -195,7 +195,7 @@ func decodeAnthropicFinish(stop string) (Finish, *RouterError) {
 		return Finish{Kind: FinishRefusal, Raw: stop}, nil
 	default:
 		return Finish{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream stop reason %q has no representation", stop)}
+			Msg: "Upstream stop reason has no representation"}
 	}
 }
 

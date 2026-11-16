@@ -425,3 +425,11 @@ func TestAnthropicIRSourceVsDestConstraints(t *testing.T) {
 		t.Fatalf("source-valid calls lost: %#v", resp.Items)
 	}
 }
+
+func TestAnthropicIRUnknownStopValueFree(t *testing.T) {
+	secret := "private-upstream-stop-value"
+	err := anthIRFail(t, anthIRRaw(secret, `[]`, anthIRUsage(1, 1)))
+	if strings.Contains(err.Msg, secret) {
+		t.Fatal("unknown upstream enum leaked into diagnostic")
+	}
+}
