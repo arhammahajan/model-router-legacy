@@ -167,7 +167,9 @@ Architecture correction (priority before further feature expansion):
   integrated and race-clean. No full M4 claim yet.
 - [ ] Freeze bearer session compatibility against source authentication,
   session identity, body consumption, and effort-forwarding semantics;
-  design is delegated. Runtime support remains rejected pending review.
+  initial proposal is recorded but not frozen. Source review found endpoint,
+  token-case, key admission, hash-encoding, precedence, and capability-provenance
+  corrections; revision is delegated. Runtime support remains rejected.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

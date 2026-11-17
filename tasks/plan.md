@@ -250,7 +250,10 @@ vet, formatting, 341/341 external cases, and 78 runner units pass. Independent
 review found no implementation issues; its adversarial regression tests are
 integrated and race-clean. Fixture usage and native alias inconsistencies are
 corrected. The next source-grounded design unit is bearer session compatibility,
-including auth, affinity, body consumption, and effort forwarding; it is delegated.
+including auth, affinity, body consumption, and effort forwarding. Its initial
+proposal is recorded but not frozen: source corrections and the trusted
+capability-contract prerequisite for effort forwarding require revision.
+Revision is delegated; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
 The current suite passes 341 external cases plus 78 runner units; the runner
 remains the source of truth for totals. Route override acceptance is complete.
