@@ -1,8 +1,8 @@
 # Finish the Go rewrite
 
-The runtime at `04c4abb` passes the 570-case HTTP suite, six additional tool
-boundary HTTP cases run separately, and the full eleven-package race suite.
-Build and vet pass. The conformance runner has 78 passing self-tests.
+The runtime at `c332dfe` passes the 576-case HTTP suite and the full
+eleven-package race suite. Build and vet pass. The conformance runner has
+78 passing self-tests.
 The user requested completion on 2026-11-18. Historical slice evidence remains
 in `todo.md`; the current work is tracked here and in
 [`go-rewrite-completion-gates.md`](../docs/go-rewrite-completion-gates.md).
