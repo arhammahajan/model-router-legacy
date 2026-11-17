@@ -103,6 +103,8 @@ Architecture correction (priority before further feature expansion):
 - [ ] Redundant legacy endpoint/timeout alias slice: implementation and
   independent external contracts delegated. Accept equivalence only; divergent
   routes/timeouts remain startup errors and provider runtime state stays single.
+  Nine independent contracts are ready outside main; a fresh binary rejects
+  all nine on api_base during offline validation, proving the pre-change red.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
