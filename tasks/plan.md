@@ -262,7 +262,11 @@ evidence, and snapshot-derived freshness. Implementation, closed semantic types,
 Root fixed caller-owned overrides escaping the snapshot and empty lists
 rendering null; no review findings remain. Final 360/360 external cases,
 78 runner units, full eleven-package race suite, vet, and formatting pass.
-Reviewed catalog acquisition and provenance is the next delegated design unit.
+Reviewed catalog acquisition and provenance contract is frozen: exact-ID and
+dialect gates, config-owned offline asset validation, immutable source evidence,
+review TTL independent of availability refresh, and route-only cache identity.
+Implementation and independent HTTP contracts are delegated; runtime integration
+is pending.
 Catalog/llama capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.

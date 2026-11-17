@@ -181,8 +181,12 @@ Architecture correction (priority before further feature expansion):
   eleven-package race suite, vet, and formatting pass. Source acquisition
   and typed effort mapping are separate followups; bearer compatibility stays
   startup-rejected until its full enabled path is supported and reviewed.
-- [ ] Freeze reviewed catalog capability acquisition and provenance contract;
-  design is delegated. No source acquisition runtime is implemented yet.
+- [x] Freeze reviewed catalog capability acquisition and provenance contract:
+  explicit source opt-in, exact-ID/dialect gates, immutable bundled evidence,
+  independent review TTL, original availability timestamps, route-only cache.
+- [ ] Implement reviewed catalog acquisition and independent HTTP contracts;
+  implementation and fixture workers are delegated. No acquisition runtime
+  is integrated yet; llama acquisition and effort admission remain separate.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
