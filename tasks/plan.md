@@ -237,7 +237,9 @@ bounded restore, alias normalization, and security-review findings around string
 encoding and credential admission. Independent security and final lifecycle
 reviews are accepted, with full nine-package race tests and 298/298 external
 cases passing. The next design unit covers cached diagnostics, readiness, and
-CLI read-path parity; it is delegated. Full M4 parity remains incomplete.
+CLI read-path parity. Root held its first draft for source facts and coherent
+status/clock/scheduling ownership; revision is delegated. Full M4 parity remains
+incomplete.
 The current suite passes 298 external cases plus 78 runner units, including the
 independently reviewed llama slice; the
 runner remains the source of truth for totals.

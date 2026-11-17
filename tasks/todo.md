@@ -148,8 +148,10 @@ Architecture correction (priority before further feature expansion):
   with no additional findings; full nine-package race suite, 298/298 external
   cases, and 78 runner units pass. No full M4 or production claim.
 - [ ] Freeze operational diagnostics/readiness/CLI read-path parity contract;
-  design is delegated. Preserve the Python diagnostics schema and source-owned
-  status; model/capability enrichment remains a separate slice.
+  first draft is held for source corrections: cache expiration counts, exact
+  llama modes, alias-aware route counts, per-server versus aggregate staleness,
+  and one-snapshot status/clock/scheduling ownership. Revision is delegated.
+  Model/capability enrichment remains separate; no read-path runtime change yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
