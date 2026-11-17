@@ -97,7 +97,9 @@ Architecture correction (priority before further feature expansion):
   eleven independent contracts integrated. Legacy headers affect translation
   only, preserve native behavior, and use the shared transport emission seam.
   Full race suite, vet, 245/245 external cases, and 78 runner units pass.
-- [ ] Independent review of the legacy header config/transport/snapshot boundary.
+- [x] Independent review of the legacy header config/transport/snapshot boundary
+  accepted with no findings; adversarial config and transport probes integrated
+  and verified with race detection.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

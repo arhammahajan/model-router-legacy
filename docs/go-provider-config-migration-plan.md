@@ -400,3 +400,22 @@ retains only the merged legacy maps, separate from native `Headers`;
 before provider headers and existing auth/session emission. Snapshots copy the
 new map on ingest and return. Full six-package race tests, vet, 245/245 external
 cases, and 78 runner units pass. Independent boundary review remains pending.
+
+Independent boundary review is accepted with no findings; its adversarial
+config/transport tests are integrated as `920cb0a` and pass under race detection.
+
+## 11. Reviewed endpoint-alias slice
+
+Next, admit redundant legacy aliases without introducing split routing:
+`litellm_kwargs.api_base` is accepted only when its validated, suffix-expanded
+generation endpoint equals the provider base's generation endpoint. Reuse one
+pure URL derivation implementation for both startup comparison and transport;
+do not copy suffix rules into each config or bridge path. Keep the declared
+provider base unchanged (including first-party count-token capability checks).
+No URL equivalence beyond existing trailing-slash/suffix rules is implied.
+
+`litellm_kwargs.timeout` is accepted only when finite, positive, and equal to the
+effective provider timeout, including its default. Divergence fails startup with
+guidance to use the provider-level setting. These aliases never create a second
+endpoint or timeout, and never change native/translated/retry behavior. Credential,
+SDK, retry, fallback, YAML, and per-route dialect features remain outside this slice.
