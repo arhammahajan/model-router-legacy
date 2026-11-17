@@ -40,7 +40,9 @@ in `todo.md`; the current work is tracked here and in
   results. Complete and streamed HTTP cases pass, including truncation before
   a call is complete. The reviewed path preserves mixed call order and rejects
   mismatched or unsolicited custom calls using the request's tool bindings.
-  Responses ingress emulation for foreign backends is in progress.
+  Responses ingress emulation covers Chat, Anthropic, and Gemini, including
+  namespaced custom calls. It reports approximation and validates exact string
+  restoration. Chat ingress emulation to Anthropic and Gemini is in progress.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
