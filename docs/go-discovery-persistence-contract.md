@@ -1,6 +1,8 @@
 # Go discovery persistence contract (M4 slice)
 
-Status: held for root corrections below; no implementation. No parity/production claim.
+Status: frozen proposal for root review; no implementation until root
+freezes. No parity/production claim. Revises and replaces the §3/§4/§6
+sketch held in `c419fae`; no contradictory appendix is kept.
 Scope: smallest useful optional `[discovery_cache]` slice grounded in
 Python `config.py` / `discovery.py` at HEAD. Owns only this file.
 
@@ -10,15 +12,15 @@ Source evidence (stable `git show HEAD`, working tree untouched):
 (`_discovery_cache_identity/sanitizer/_cache_text/_cache_contract/
 _cache_metadata/_atomic_discovery_cache_write/_cached_route/_load/
 _write_discovery_cache`, `refresh_catalog/refresh_llama_cpp`,
-`_publish_registry`, retained `_load_llama_cpp`),
+`_publish_registry`), `model_router/common.py` (`ErrorSanitizer`),
 `model_router/constants.py` (`DISCOVERY_CACHE_VERSION=1`,
 `DISCOVERY_CACHE_MAX_BYTES=8MiB`); original design
 `/home/arhammahajan/dev/model-router/docs/rewrite-system-design.md`
 §10 (read-only). Go: `internal/config/{config,catalog,llama}.go`,
-`internal/router/registry.go`, `internal/discovery/{worker,llama,
-fetch}.go`, `cmd/model-router/main.go`, `internal/server/server.go`.
-HEAD `975123d` (review `975123d`), prior `9e73ec0/6c392ad/539ed74/
-4cf5c96/a3785c92/f1157bd`.
+`internal/router/registry.go` (`PublishCatalog/PublishLlama`,
+`buildSnapshot`, `copyCatalogEntries/copyLlamaLayer`),
+`internal/discovery/{worker,llama,fetch}.go`,
+`cmd/model-router/main.go`, `internal/server/server.go`.
 
 ## 1. Python semantics to preserve
 
@@ -27,23 +29,20 @@ Config: `[discovery_cache]` absent = disabled. Present requires
 <= threading.TIMEOUT_MAX`; `0` is a startup error, not "always
 expired" (`_config_number` without `zero=True`; default `86400` only
 applies once the table exists). Unknown keys rejected by
-`_config_table`. Go must mirror: absent = nil/disabled, `0`/negative/
-non-finite/oversize = startup error with a value-free message, unknown
-keys = error pointing at `discovery_cache` with the existing
-"later milestone" hint removed.
+`_config_table`. Go mirrors: absent = nil/disabled, `0`/negative/
+non-finite/oversize = startup error value-free, unknown keys = error.
 
 Identity: `sha256(canonical JSON)` over providers (full `vars()`,
 incl `base_url/api_key/headers/timeout/litellm_kwargs`), explicit
-models (`name/provider/upstream/dialect/enabled`), catalog
-(`url/headers/model_providers/rules[pattern,flags,provider]/
-metadata_source`), llama (`servers[]` full vars incl
-`url/api_key/headers`, global `headers/prefix/expose_aliases/
-context_fallback/limit_overrides`). Order matters for llama servers.
-Excluded: discovery intervals, ingress auth, retry. Only the hex digest
-reaches disk. Any credential/URL/header rotation therefore invalidates
-(`load=configuration_changed`, fall through to network). Go must hash
-the same logical inputs from its validated structs, never the raw TOML,
-and must never persist secrets: digest only.
+models, catalog (`url/headers/model_providers/rules/metadata_source`),
+llama (`servers[]` full vars in order, global
+`headers/prefix/expose_aliases/context_fallback/limit_overrides`).
+Excluded: intervals, ingress auth, retry. Only the hex digest reaches
+disk. Any credential/URL/header rotation invalidates
+(`load=configuration_changed`, fall through to network). Go hashes
+the same logical inputs from validated structs, never raw TOML, and
+persists digest only. Exact fingerprint projection is required; no
+claim of hash-byte compatibility with Python is made.
 
 File: `expanduser()` path; read with
 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`; `fstat` requires regular file,
@@ -65,30 +64,16 @@ Future/negative/non-finite times are invalid.
 
 Publication: constructor does `_load_discovery_cache()` then forced
 `refresh_llama_cpp` then forced `refresh_catalog`, synchronously,
-before any background thread (`start()` owns the thread). Load
-publishes one immutable snapshot first; live refresh then overwrites
-per source. Catalog success (even valid-empty) replaces, including
-empty (a valid empty catalog clears retained routes); catalog failure
-retains previous with `error` + backoff. Llama success publishes per
-server; later per-server failure retains that server's last-good
-routes as stale (`reachable=False,stale=True,cached=True` carried over
-`last_success/succeeded_at`, error set); initial failure leaves the
-provider inactive. Llama writes cache only when `reachable>0` or no
-servers; catalog writes on every success. Monotonic `RefreshState`
-drives staleness; wall `succeeded_at` drives disk age only.
-
-Security projection: persist generated capability facts only
-(`_cache_contract` over `router_metadata.FIELDS` + llama limit
-fields, minus `sampling.dry_sequence_breakers.*`), never arbitrary
-upstream `metadata/props`. Every persisted string must pass
-`_cache_text`: `str`, nonempty, `len<=2048`, no `https?://`, and
-unchanged by the secret sanitizer (which covers `_config_secrets` +
-URL user/password + query values). URLs and unknown query/header
-names are therefore dropped, never rewritten. `sources{}` keeps only
-`{retrieved_at,stale_after_seconds,verification,endpoint,available,
-applicable}` scalars. Metadata keeps only `engine in {llama.cpp,
-strata}`, numeric limits, safe `display_name`, `capabilities in
-{text,image}`, and `llama_cpp{mode,status,n_ctx}` scalars.
+before any background thread. Load publishes one immutable snapshot
+first; live refresh then overwrites per source. Catalog success (even
+valid-empty) replaces, including empty; failure retains previous with
+`error` + backoff. Llama success publishes per server; later
+per-server failure retains last-good as stale
+(`reachable=False,stale=True,cached=True`, `last_success/
+succeeded_at` carried over); initial failure leaves inactive. Llama
+writes only when `reachable>0` or no servers; catalog writes on every
+success. Monotonic `RefreshState` drives staleness; wall
+`succeeded_at` drives disk age only.
 
 ## 2. Go constraints (do not violate)
 
@@ -108,185 +93,245 @@ strata}`, numeric limits, safe `display_name`, `capabilities in
   bounded fleet attempt per source then the existing 0/1 shape.
 - Workers own retained state: catalog failure retains via "publish
   nothing"; llama failure retains via `active` + `retained` maps that
-  commit only with a validated `PublishLlama` (`6c392ad`).
+  commit only with a validated `PublishLlama`.
 
-## 3. Recommended conservative slice: route-only cache
+## 3. Frozen API (minimal typed units, migrate callers)
 
-Persist routes only (`name/provider/upstream/aliases[]` +
-`succeeded_at`), no metadata/capabilities. Rationale: it is the only
-projection available today without a capability IR, fake IR, or
-secret/URL heuristic. Listing/display differences are explicit:
-restored rows render with empty metadata (no `display_name`,
-`context_window`, `limits`, `router` contract) until the first live
-probe enriches them; `/v1/models` shape is unchanged, fields are just
-absent. A future narrow projection (engine + numeric limits +
-safe display name) needs its own review; do not add `store-ignore`
-controls or regex secret claims in this slice. Label delta:
-Python restores projected capabilities; Go restores routability only.
-
-Schema: `schema_version: 2` (`go-discovery-cache/2`), `identity:
-hex`, `catalog: {succeeded_at, models[]}|null`,
-`llama: {index: {succeeded_at, models[]}}`, `8MiB` cap shared with
-Python. A Python `v1` file loads as `incompatible` (network path),
-never parsed. Go never writes `v1`.
-
-## 4. Seam and ownership (keeps `server.New` I/O-free)
-
-New module `internal/discovery/cache.go` (pure + one owner), no
-parallel state, no config-reload framework:
+New module `internal/discovery/cache.go` (pure validation + one
+owner). No parallel state, no config-reload framework. Caller
+migration, not duplication: `PublishCatalog/PublishLlama` gain an
+explicit wall-clock `successAt` parameter (live probes pass probe
+completion wall time; restore passes the decoded disk time, §4), and
+the registry stores per-layer success times next to the staged
+layers (`catAt` + `catOK`; `llamaAt map[provider]wall`):
 
 ```go
 type DiscoveryCacheConfig struct { Path string; MaxAgeSeconds float64 }
-func LoadDiscoveryCache(path string, maxAge float64, nowWall func() float64) (CachedInventory, CacheStatus, error)
+type CachedRoute struct { ID string; Aliases []string } // IDs only, §5/§6
+type CachedUnit struct { At float64; Routes []CachedRoute }
 type CachedInventory struct { Catalog *CachedUnit; Llama map[int]*CachedUnit }
-type CachedUnit struct { At float64; Entries []router.CatalogEntry; LlamaEntries []router.LlamaEntry }
-func (s *CacheStore) Load(reg *router.Registry, catW *Worker, llamaW *LlamaWorker) CacheStatus
-func (s *CacheStore) SaveFromSnapshot(snap *router.Snapshot) error // called by workers post-publish
+
+func (r *Registry) RestoreCached(cat []CatalogEntry, catAt float64, catOK bool,
+    layer LlamaLayer, llamaAt map[string]float64) error
+func (r *Registry) ExportDiscovery() (cat []CatalogEntry, catAt float64, catOK bool,
+    layer LlamaLayer, llamaAt map[string]float64)
+func LoadDiscoveryCache(path string, maxAge float64, nowWall float64) (CachedInventory, CacheStatus, error)
+func (s *CacheStore) Restore(reg *Registry, catW *Worker, llamaW *LlamaWorker) CacheStatus
+func (s *CacheStore) NotifyDirty()
 ```
 
-Ownership: `CacheStore` (config path + identity hex + short mutex for
-save-vs-save) is built and owned by `main`. `Registry` stays the only
-publication path (`PublishCatalog/PublishLlama` validate; failures
-change neither layer nor pointer). Workers own per-source retained
-maps and the save call; the store owns file bytes, perms, and fsync.
-`server` only exposes `Registry()`; no filesystem import.
+`ExportDiscovery` returns deep copies of the staged source layers
+(catalog entries incl. `Upstream`, per-server llama entries incl.
+per-server aliases) plus their original wall success times, copied
+under the short publish mutex. It never reads `Snapshot.Models()`:
+the public list merges servers, drops hidden per-server routes,
+aliases, and collision detail, and carries no timestamps. Saves
+use the exported times verbatim and never advance TTL.
 
-Transaction (load): `read+stat -> size/digest/shape/version/identity/
-time/row validation -> PublishCatalog(cached) -> PublishLlama(stale)
--> seed worker retained`. Save and live publish never interleave
-partially: validate fully, then one `Publish*` per source under the
-registry mutex; concurrent fresh updates win because load happens
-strictly before the first network attempt (see §5), and later saves
-read `Registry.Current()` under no extra lock (snapshot is immutable).
+## 4. One transactional restore (no partial publication)
 
-Diagram: `main: Load file -> Validate -> PublishCatalog(empty|rows) ->
-PublishLlama(stale layer) -> Seed retained -> Network RefreshOnce*
--> Publish* (fresh) -> Save*`. `*` = per source; catalog and llama
-stay independent; a failed fresh publish retains the restored layer.
+Restore is exactly one validated build plus one atomic pointer store:
 
-Llama seeding (required): after a successful cached `PublishLlama`,
-`main` (or `Load`) copies each restored server's entries into the
-llama worker's `active=true` + `retained[name]=entries` under the
-worker's existing `stateMu`, before any `RefreshOnce`. Otherwise the
-first failed probe sees `active=false` and drops restored routes,
-defeating the cache. Catalog needs no seeding (failure retains by
-doing nothing; success replaces, even with empty). Seeding only marks
-`UnreachableStale`, never `Reachable`, so readiness stays honest.
+1. `LoadDiscoveryCache` decodes and validates everything (shape,
+   version, identity, per-unit times, every route ID/alias per §6)
+   into a `CachedInventory` before touching the registry.
+2. `Restore` reconstructs candidate layers using trusted config only
+   (§5), then calls `RestoreCached` once. `RestoreCached` validates
+   both layers, runs one `buildSnapshot`, and only then assigns the
+   staged layers, the per-layer success times, and the snapshot
+   pointer together under the publish mutex.
+3. Any validation/build failure leaves the pointer and both staged
+   layers unchanged (`load=invalid`, empty seed, proceed to
+   network). Two sequential `Publish*` calls are forbidden for
+   restore: they would publish catalog while llama fails.
+4. Only after `RestoreCached` succeeds does `Restore` seed llama
+   worker retention from the restored inventory: for each restored
+   server, `active=true` + `retained[name]=entries` under the
+   worker's existing `stateMu`, marked `UnreachableStale`, never
+   `Reachable`. Unseeded, the first failed probe would see
+   `active=false` and drop restored routes. Catalog needs no
+   seeding (failure retains by publishing nothing; empty success
+   clears, mirroring Python). Fresh per-source failure after
+   restore retains the restored layer with its original success
+   time; success replaces it and carries the new probe time.
 
-## 5. Startup / refresh / shutdown order
+## 5. Exact route-only disk schema (v2)
+
+Go schema `go-discovery-cache/2`, `schema_version: 2`. A Python `v1`
+file loads as `incompatible` (network path), never parsed. Go never
+writes `v1`. Endpoints, keys, headers, metadata, and capabilities
+are never persisted and never read.
+
+```json
+{"schema_version": 2, "identity": "<hex>",
+ "catalog": {"succeeded_at": 0.0, "models": [{"id": "m", "aliases": []}]} | null,
+ "llama": {"<server-index>": {"succeeded_at": 0.0,
+   "models": [{"id": "m", "aliases": ["<full-alias>"]}]}}}
+```
+
+Provider is implied by section and re-resolved from trusted config,
+never stored: catalog rows re-resolve via `model_providers/rules`
+(the row is skipped when no provider matches, as Python continues);
+llama section `<index>` selects the configured server in order and
+rebuilds provider from `LlamaProviders()`. `name = prefix + id`;
+aliases are full published alias names and must all carry `prefix`
+when `expose_aliases` is set; any alias on a catalog row, or any
+llama alias without the prefix while aliases are exposed, rejects
+the whole file; when aliases are not exposed any stored alias
+rejects the whole file. Duplicate canonical IDs, duplicate aliases,
+alias-vs-canonical collisions, and unknown `llama` index keys
+reject the whole file on read (write and read are coherent:
+save skips unsafe rows per §6, load treats any surviving violation
+as `invalid`, never partial). Hidden per-server layers are
+preserved per index, never merged. `8MiB` cap shared with Python.
+Top-level and per-unit shapes are closed: unknown keys reject.
+
+## 6. Safe-ID admission (route-only is not sanitization)
+
+Every persisted `id`/alias must pass all of: valid UTF-8, `str`,
+nonempty, `len <= 2048` bytes, no case-insensitive `https?://`
+substring (rejects full URLs even with unknown credential parameter
+names), and unchanged by the cache secret sanitizer built only from
+read-validated config. Secret corpus: resolved `api_key` values
+(incl env/file-resolved literals), sensitive header values, and for
+each configured URL (`base_url`, catalog `url`, llama server URLs)
+the percent-decoded `userinfo` (username/password) and
+percent-decoded query values (`parse_qsl(keep_blank_values=True)`
+semantics); bearer-stripped token forms and quote/JSON-encoded
+secret shapes are covered because the sanitizer matches them.
+Admission is omission, never rewrite: an unsafe ID/alias omits that
+row on save (catalog row omitted; llama row omitted) and rejects
+the whole file on load. Conservative false positives (a model ID
+that happens to equal a secret or match a secret pattern) are
+explicitly accepted: the row is dropped, the destination is never
+rewritten. No file errors, paths, bodies, or secrets are logged;
+statuses and log lines are value-free. Credential rotation changes
+the identity digest and invalidates the cache
+(`configuration_changed`).
+
+## 7. Save serialization without FS locks
+
+Capture → encode → write → rename; no registry or worker lock is
+held across filesystem I/O, and the store's writer lock spans only
+its own replace transaction, never a publish:
+
+1. Snapshot pin: `snap := reg.Current()` (atomic load, no lock).
+2. Coherent copy: `ExportDiscovery()` under the short publish
+   mutex; release before encoding. Encoding uses only the copy.
+3. Replace: `CacheStore` serializes saves with its own mutex plus a
+   monotonic sequence: capture `(seq, export)`; encode; `mkdir
+   0700`; `mkstemp` in target dir; `fchmod 0600`; write; file
+   `fsync`; `rename`; dir `fsync`; unlink temp on failure. If a
+   newer sequence completed while this save encoded, the older
+   result is discarded before rename so no older pinned snapshot
+   overwrites a newer save. Write failure sets a value-free status;
+   in-memory state is unaffected.
+
+## 8. Honest filesystem boundary and I/O ownership
+
+`8MiB` byte caps and `O_NONBLOCK` on regular files do not bound
+`read`/`fsync`/`rename` latency. No claim otherwise is made, and
+`syncSave` is never placed on the network-worker stop critical
+path with a bounded-shutdown assertion.
+
+- One minimal cache I/O owner (not a framework): `CacheStore`
+  owns a depth-1 coalesced dirty slot. Network workers only call
+  `NotifyDirty()` after a successful publish; they never write
+  files and never publish from a file goroutine. The owner
+  exports, encodes, and replaces as in §7.
+- Startup read crosses the FS boundary with a context/deadline
+  result handoff: `main` runs the bounded read+validate in a helper
+  and selects on `sigCtx`/deadline. Cancellation abandons the
+  result and proceeds to the network path; it cannot cancel a
+  kernel regular-file syscall already issued, which is stated, not
+  hidden. Load happens before the first probe; on cancel/timeout
+  the load is skipped (`load=skipped`, empty seed).
+- Shutdown: stop new notifications first; bounded best-effort
+  flush of at most one coalesced save inside the existing process
+  drain budget; the process may exit without joining a stalled
+  regular-file syscall. Distinguish explicitly: no new writes are
+  issued after stop, but an already-issued syscall may complete
+  during drain; the file is always atomic old-or-new; a leftover
+  `0600` temp is removed opportunistically at next startup.
+  Process-owned lifetimes only: signal/listen failure performs no
+  late publish. `--validate-config` performs no file or network
+  I/O even with cache configured.
+
+## 9. Startup / refresh / shutdown order
 
 1. Parse+validate config (incl new table) in `config.Load`.
-2. `reg := router.NewRegistry(cfg)`; `srv := server.NewWithRegistry`.
-3. If cache enabled: `store.Load(...)` with wall clock; statuses
-   `missing/incompatible/configuration_changed/loaded/empty/invalid`
-   (plus `expired_sources` count). Any failure → proceed with empty
-   seed; log one value-free line.
-4. `--validate-config`: exit 0 without touching disk or network (even
-   with cache configured). `--check-readiness`: load, then existing
-   bounded `RefreshOnce` per source, then `UsableCount` gate.
-5. Serve path: install signal context first, load, then bounded
-   `RefreshOnce` catalog then llama (existing `catalogBound` /
-   `LlamaFleetBound`), abort on `sigCtx.Err()`, bind, `Start` workers
-   (no-op when `refresh_seconds==0`), `serve` with bounded drain.
-6. Writes: catalog worker saves after each successful publish; llama
-   worker saves only when `reachable>0` (or no servers), mirroring
-   Python. Save serializes from the pinned snapshot's public routes
-   per source (aliases recomputed by identity: same-route names),
-   skips entries failing the route-only string check, writes via
-   temp+`0600`+`fsync`+rename+dirfsync under the store mutex.
-   Write failure sets a status and logs one static line; in-memory
-   state is unaffected.
-7. Shutdown: existing `stopWorkers` (cancel + join) before drain;
-   no shutdown write (avoids extending the drain bound and racing
-   in-flight publishes). Bounded I/O everywhere: client timeouts
-   already bound probes; file I/O is one `8MiB+1` read and one bounded
-   JSON encode; cancel via `sigCtx` for probes, `stopCh` for workers.
+2. `reg := router.NewRegistry(cfg)`; `srv := server.NewWithRegistry`
+   (still I/O-free; no filesystem import in `server`).
+3. Cache enabled: `store.Restore(...)` with wall clock; statuses
+   `missing/incompatible/configuration_changed/loaded/empty/
+   invalid/skipped` plus `expired_sources` count. Any failure →
+   empty seed, one value-free line.
+4. `--validate-config`: exit 0 without disk or network.
+   `--check-readiness`: restore, then bounded `RefreshOnce` per
+   source, then `UsableCount` gate.
+5. Serve: install signal context, restore, bounded `RefreshOnce`
+   catalog then llama, abort on `sigCtx.Err()`, bind, `Start`
+   workers (no-op when `refresh_seconds==0`), serve with the
+   existing bounded drain (`drainTimeout` unchanged).
+6. Writes: catalog notifies after every successful publish; llama
+   notifies only when `reachable>0` (or no servers), mirroring
+   Python. Lock order is fixed: registry publish mutex (brief,
+   copy-out) → worker `stateMu` (seed) → store mutex (replace);
+   never hold one across the next; `attemptMu` TryLock unchanged.
+7. No shutdown write: avoids extending the drain bound and racing
+   in-flight publishes.
 
-Concurrency/locks: registry publish mutex serializes
-load-vs-fresh publications; store mutex serializes save-vs-save;
-worker `attemptMu` (TryLock) + `stateMu` unchanged. No new goroutine
-for cache; no lock held across network or across `os.replace`.
+## 10. Validation rules (exact deltas from the held draft)
 
-## 6. Validation rules (exact)
-
-Path: nonempty after trimming space is rejected at config boundary
-(Python requires `strip()` nonempty); `~`/env expansion follows the
-existing config path rules; parent created `0700`. `max_age_seconds`:
-finite, `0 < v <= maxTimeoutSeconds`, else startup error. File:
+Path: `~`/`~/` expands via home directory only (`expanduser`
+semantics); no environment expansion is performed by the cache
+module itself (config-layer `${VAR}` expansion already happened
+before validation, if at all). Empty-after-trim path is a config
+error; parent created `0700`. `max_age_seconds`: finite,
+`0 < v <= maxTimeoutSeconds`, else startup error. File:
 symlink/non-regular/wrong-uid/group-or-other-bits/oversize →
-`invalid`, no retry. JSON: strict shape
-`{schema_version==2, identity==hex, catalog, llama}`; unknown top
-keys reject; `llama` keys must be a subset of configured server
-indexes (stringified); per-unit `{succeeded_at: finite wall <= now,
-models: list}`; per-row `{id: safe-text, aliases: []safe-text,
-provider implied by unit}`; catalog rows with aliases are invalid
-(Python: duplicate/alias in catalog rejects); llama alias rules reuse
-`checkLlamaLayer`/build (`expose_aliases`, prefix, explicit/llama
-reservation, first-wins). Provider for catalog rows re-resolved
-through trusted `model_providers/rules` at load (never stored);
-llama provider rebuilt from trusted `LlamaProviders()` in configured
-order. Endpoints/keys/headers/dialects never read from disk.
+`invalid`. Per-unit `{succeeded_at: finite wall, 0 <= at <= now,
+models: list}`; per-row `{id: safe, aliases: []safe}`.
 
-## 7. Tests (no live I/O)
+## 11. Tests (hermetic; cache races are new tests, not reuse)
 
-- `config`: table absent=nil; `0`/negative/NaN/Inf/oversize=`error`;
-  unknown key=`error`; `path` empty=`error`. Identity changes when a
-  key/URL/header/rule/prefix/alias flag changes; unchanged when
-  intervals/auth/retry change (rotation test flips one credential and
-  expects `configuration_changed`).
-- `router`: cached catalog publish keeps explicit reservation and
-  llama-wins; cached llama with unknown provider rejects whole layer;
-  stale entries stay unready (`UsableCount` excludes unreachable).
-- `discovery/cache`: hermetic tempdirs only (`t.TempDir`, controlled
-  `HOME/XDG`, `O_NOFOLLOW` symlink case, `0600/0700` bits, `8MiB+1`
-  oversize, `v1`→`incompatible`, rotated-identity→`unchanged`,
-  expired-per-source, future-time invalid, catalog-with-aliases
-  invalid); no repo cache paths read. Worker seeding test: restore
-  then fail probe → retained routes survive with stale state;
-  unseeded → initial failure stays inactive.
-- `CLI`: `--validate-config` performs no file/network I/O even with
-  cache set (assert via read-only dir / closed port); shutdown test
-  asserts no write after `Stop` and no probe outlives the listener.
-- External harness limits: offline hermetic only; no live upstream,
-  no real user cache, no `~/.cache` inspection. Document that
-  concurrency (load-vs-fresh) is covered by the registry's existing
-  race tests, not by timing flakes.
+- `config`: absent=nil; `0`/negative/NaN/Inf/oversize=error;
+  unknown key=error; empty path=error; `~` expands, `$VAR`
+  does not gain a second expansion in the cache module.
+  Rotation test flips one credential/URL/header/rule/prefix and
+  expects `configuration_changed`.
+- `router`: `RestoreCached` with a failing second layer leaves
+  pointer and both staged layers unchanged; `ExportDiscovery`
+  round-trips per-server hidden routes/aliases the public list
+  cannot see; unknown provider rejects the whole restore; stale
+  entries stay unready (`UsableCount` excludes unreachable).
+- `discovery/cache` (new, hermetic tempdirs only: `t.TempDir`,
+  controlled `HOME`, `O_NOFOLLOW` symlink case, `0600/0700` bits,
+  `8MiB+1` oversize, `v1`→`incompatible`,
+  rotated-identity→`configuration_changed`, expired-per-source,
+  future-time invalid, catalog-with-aliases invalid, secret-echo
+  ID omitted on save and rejected on load, full-URL ID rejected):
+  restore-atomicity (fault injected between layers →
+  unchanged), stale-timestamp retention (fresh failure keeps
+  original `At`), save-ordering (older export never overwrites
+  newer; sequence discard asserted). Existing registry race tests
+  are cited as insufficient for file-save ordering and
+  cross-layer restore atomicity; these tests replace that claim.
+- `CLI`: `--validate-config` performs no file/network I/O even
+  with cache set; shutdown test asserts no write after `Stop`
+  and no probe outlives the listener. Offline hermetic only.
 
-## 8. Open choices (no silent defaults)
+## 12. Declared trades vs Python and remaining root choices
 
-1. Route-only vs narrow metadata projection: recommend route-only for
-   this slice; any verbatim-metadata persistence is explicitly out.
-2. Fresh-failure-after-restore for catalog: keep Python (retain
-   restored on failure; empty-success clears). No new "cached" flag in
-   Go readiness: cached catalog counts ready, cached llama counts
-   stale/unready — deliberate, reversible.
-3. No TTL `0`="disabled" special case: `0` stays a config error;
-   disabling is deleting the table. Unresolved: whether a future
-   `max_age_seconds: null` (never expire) is ever wanted — not in
-   this slice.
-
-## 9. Root review — required before implementation
-
-The route-only direction is accepted; the API sketch is not yet frozen.
-
-- Restore both source layers transactionally with one validated build/store;
-  two sequential `Publish*` calls permit partial restoration if the second fails.
-- Export copied source layers and their original success timestamps coherently
-  from registry-owned state. Public `Snapshot.Models()` cannot recover hidden
-  per-server routes/aliases or source timestamps. Saving must not refresh TTLs.
-  Seed llama worker retention only from the successfully restored inventory.
-- Serialize save capture plus replacement so an older pinned snapshot cannot
-  overwrite a newer save. No registry/worker lock held over filesystem I/O;
-  the store's writer lock may span its own replacement transaction.
-- Freeze one exact disk schema: sections 3/6 disagree on persisted provider,
-  upstream, and public names. Re-resolve providers from config, reconstruct
-  prefix/local rename honestly, and define alias/duplicate validation precisely.
-- Define safe-text admission for route IDs and aliases too: known configured
-  secrets/header values and full URLs must not persist. Route-only projection
-  alone does not sanitize IDs. Never rewrite a destination to sanitize it.
-- Byte caps do not bound `read`, `fsync`, or rename duration. State a truthful
-  filesystem responsiveness assumption or an explicit shutdown tradeoff;
-  preserve existing network drain guarantees without an unbounded join claim.
-- Correct path expansion to Python `expanduser` semantics (no implicit env
-  expansion), and add real cache concurrency/restore tests; existing registry
-  race tests do not prove file-save ordering or cross-layer restore atomicity.
+Route-only (no enrichment): restored rows render with empty
+metadata until the first live probe enriches them; `/v1/models`
+shape unchanged, fields absent. Go owns schema v2; Python v1 is
+read as `incompatible`. Bounded best-effort write may exit
+without joining a stalled syscall (file stays atomic old-or-new).
+Exact limits: `8MiB` shared cap, `<=2048`-byte IDs, closed shapes,
+queue depth 1 (coalesced), lock order §9, startup paths §9.
+Remaining for root: confirm route-only for this slice (any
+verbatim-metadata or narrow capability projection needs its own
+review); confirm no TTL `0` special case (`0` stays a config
+error; disabling is deleting the table); confirm stale-llama
+excluded from readiness while restored catalog counts ready.
