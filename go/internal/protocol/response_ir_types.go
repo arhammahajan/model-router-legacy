@@ -283,9 +283,6 @@ func NewToolCallItemWithNamespace(id ItemID, call CallID, namespace, name string
 	if !validOpaqueID(string(id)) || !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 		return ToolCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 	}
-	if strings.TrimSpace(namespace) == "" {
-		namespace = ""
-	}
 	compacted, rerr := CompactArgs(args)
 	if rerr != nil {
 		return ToolCallItem{}, rerr
@@ -496,9 +493,6 @@ func NewBlockOpenWithNamespace(item ItemID, kind BlockKind, call CallID, namespa
 	case BlockTool:
 		if !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
-		}
-		if strings.TrimSpace(namespace) == "" {
-			namespace = ""
 		}
 	default:
 		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad,

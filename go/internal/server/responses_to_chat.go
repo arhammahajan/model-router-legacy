@@ -226,24 +226,41 @@ func sniffCreatedResponseID(p []byte) string {
 // Choice nil and is never echoed as if enforced. With no tools the echo is
 // the documented schema default: tools [] with tool_choice "auto".
 func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.RawMessage) {
-	tools := make([]any, 0, len(gen.Tools))
-	for _, t := range gen.Tools {
+	functionEntry := func(t protocol.ToolDef, name string) map[string]any {
 		strict := false
 		if t.Strict != nil {
 			strict = *t.Strict
 		}
-		entry := map[string]any{
-			"type":   "function",
-			"name":   t.Name,
-			"strict": strict,
-			"parameters": json.RawMessage(
-				append(json.RawMessage(nil), t.Schema...),
-			),
-		}
+		entry := map[string]any{"type": "function", "name": name, "strict": strict,
+			"parameters": json.RawMessage(append(json.RawMessage(nil), t.Schema...))}
 		if t.Description != "" {
 			entry["description"] = t.Description
 		}
-		tools = append(tools, entry)
+		return entry
+	}
+	tools := make([]any, 0, len(gen.Tools))
+	if declarations := gen.ToolPlan.Declarations(); len(declarations) > 0 {
+		for _, declaration := range declarations {
+			if declaration.Namespace == "" {
+				t := gen.Tools[declaration.Start]
+				tools = append(tools, functionEntry(t, t.Name))
+				continue
+			}
+			children := make([]any, 0, declaration.Count)
+			for _, t := range gen.Tools[declaration.Start : declaration.Start+declaration.Count] {
+				source, _ := gen.ToolPlan.SourceFor(t.Name)
+				children = append(children, functionEntry(t, source.Name))
+			}
+			group := map[string]any{"type": "namespace", "name": declaration.Namespace, "tools": children}
+			if declaration.HasDescription {
+				group["description"] = declaration.Description
+			}
+			tools = append(tools, group)
+		}
+	} else {
+		for _, t := range gen.Tools {
+			tools = append(tools, functionEntry(t, t.Name))
+		}
 	}
 	toolsRaw, _ = json.Marshal(tools)
 	var choice any = "auto"
@@ -256,7 +273,12 @@ func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.Ra
 		case "any":
 			choice = "required"
 		case "specific":
-			choice = map[string]any{"type": "function", "name": gen.Choice.Name}
+			selected := map[string]any{"type": "function", "name": gen.Choice.Name}
+			if source, ok := gen.ToolPlan.SourceFor(gen.Choice.Name); ok {
+				selected["name"] = source.Name
+				selected["namespace"] = source.Namespace
+			}
+			choice = selected
 		}
 	}
 	choiceRaw, _ = json.Marshal(choice)

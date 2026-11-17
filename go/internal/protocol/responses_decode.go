@@ -257,10 +257,11 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 	// history before any flattening. Choices, history, and returned calls
 	// share this one plan; provenance comes from its bindings, never from
 	// parsing an alias prefix. A nil/empty plan means no namespaces.
-	nsPlan, flatTools, rerr := BuildResponsesNamespacePlan(top, dest)
+	nsPlan, flatTools, rerr := BuildResponsesNamespacePlan(top)
 	if rerr != nil {
 		return nil, nil, rerr
 	}
+	losses = append(losses, nsPlan.NamespaceLosses()...)
 
 	// input: string shorthand or an ordered array of items. Item order is
 	// preserved one-to-one in the IR; each item becomes exactly one message.
@@ -1115,8 +1116,8 @@ func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, 
 		_ = json.Unmarshal(rawN, &name)
 	}
 	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
-		var ns string
-		if err := json.Unmarshal(rawNS, &ns); err != nil {
+		ns, valid := namespaceString(rawNS)
+		if !valid {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.namespace' must be a string", prefix)}
 		}
@@ -1423,8 +1424,8 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 			_ = json.Unmarshal(rawN, &name)
 		}
 		if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
-			var ns string
-			if err := json.Unmarshal(rawNS, &ns); err != nil {
+			ns, valid := namespaceString(rawNS)
+			if !valid {
 				return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'tool_choice.namespace' must be a string"}
 			}

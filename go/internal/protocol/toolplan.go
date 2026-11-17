@@ -22,8 +22,6 @@ package protocol
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
 )
 
 // ToolIdentity is a source tool identity. Namespace == "" means a plain
@@ -45,11 +43,10 @@ type ToolBinding struct {
 // ToolPlan is an immutable request-scoped namespace plan. Bindings are fixed
 // at Build time; byAlias/bySource are derived indexes, never mutated after.
 type ToolPlan struct {
-	Ingress  Dialect
-	Target   Dialect
-	bindings []ToolBinding
-	byAlias  map[string]ToolIdentity
-	origins  map[string]string
+	bindings     []ToolBinding
+	byAlias      map[string]ToolIdentity
+	origins      map[string]string
+	declarations []ToolDeclaration
 }
 
 // Bindings returns the plan bindings in build order. The returned slice is a
@@ -64,7 +61,7 @@ func (p *ToolPlan) Bindings() []ToolBinding {
 // Empty reports whether the plan carries no namespace bindings (nil plan
 // counts as empty and restores nothing).
 func (p *ToolPlan) Empty() bool {
-	return p == nil || len(p.bindings) == 0
+	return p == nil || (len(p.bindings) == 0 && !p.hasNamespaceDeclarations())
 }
 
 // AliasFor returns the flattened alias for a source identity, if bound.
@@ -112,21 +109,20 @@ func NamespaceAlias(namespace, name string) string {
 // Reserved holds plain top-level names plus non-namespaced history names so
 // an alias can never collide with a real function.
 type ToolPlanBuilder struct {
-	ingress  Dialect
-	target   Dialect
-	reserved map[string]bool
-	seen     map[string]ToolIdentity
-	bindings []ToolBinding
-	origins  map[string]string
+	reserved     map[string]bool
+	seen         map[string]ToolIdentity
+	bindings     []ToolBinding
+	origins      map[string]string
+	declarations []ToolDeclaration
 }
 
 // NewToolPlanBuilder starts a builder for one Responses request.
-func NewToolPlanBuilder(ingress, target Dialect, reserved []string) *ToolPlanBuilder {
+func NewToolPlanBuilder(reserved []string) *ToolPlanBuilder {
 	r := map[string]bool{}
 	for _, n := range reserved {
 		r[n] = true
 	}
-	return &ToolPlanBuilder{ingress: ingress, target: target, reserved: r, seen: map[string]ToolIdentity{}}
+	return &ToolPlanBuilder{reserved: r, seen: map[string]ToolIdentity{}}
 }
 
 // AddNamespaced validates one (namespace, name) child and records its
@@ -190,7 +186,7 @@ func (b *ToolPlanBuilder) Build() *ToolPlan {
 	for k, v := range b.origins {
 		origins[k] = v
 	}
-	return &ToolPlan{Ingress: b.ingress, Target: b.target, bindings: bindings, byAlias: byAlias, origins: origins}
+	return &ToolPlan{bindings: bindings, byAlias: byAlias, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...)}
 }
 
 // RestoreResponse maps flattened upstream tool identities back onto source
@@ -345,156 +341,4 @@ func (p *ToolPlan) restoreEvents(events []ResponseEvent) ([]ResponseEvent, *Rout
 		out = append(out, restored)
 	}
 	return out, nil
-}
-
-// responsesTargetDialect maps the Responses destination policy onto the
-// shared Dialect provenance tag carried by the plan.
-func responsesTargetDialect(dest responsesDestination) Dialect {
-	switch dest {
-	case responsesDestAnthropic:
-		return DialectAnthropic
-	case responsesDestGemini:
-		return DialectGemini
-	default:
-		return DialectChat
-	}
-}
-
-// BuildResponsesNamespacePlan validates Responses namespace groups and
-// mints one immutable plan before history/choice flattening. Plain function
-// names, duplicate children across namespaces, unknown names, and schema or
-// version failures stay strict 400s before any loss. Only type ""/"function"
-// children are admitted in this unit; custom, hosted, versioned, or unknown
-// child types require a same-protocol route. The returned flatTools preserve
-// upstream order with origins tools[i] vs tools[i].tools[j].
-func BuildResponsesNamespacePlan(top map[string]json.RawMessage, dest responsesDestination) (*ToolPlan, []map[string]json.RawMessage, *RouterError) {
-	rawTools, ok := top["tools"]
-	if !ok || isNull(rawTools) {
-		return NewToolPlanBuilder(DialectResponses, responsesTargetDialect(dest), nil).Build(), nil, nil
-	}
-	var arr []map[string]json.RawMessage
-	if err := json.Unmarshal(rawTools, &arr); err != nil {
-		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tools' must contain objects"}
-	}
-	// Reserve plain names and non-namespaced history names first so an
-	// alias can never collide with a real function in either direction.
-	var reserved []string
-	for _, item := range arr {
-		if item == nil {
-			continue
-		}
-		var typ string
-		if raw, ok := item["type"]; ok && !isNull(raw) {
-			_ = json.Unmarshal(raw, &typ)
-		}
-		if typ == "namespace" {
-			continue
-		}
-		if raw, ok := item["name"]; ok && !isNull(raw) {
-			var name string
-			if json.Unmarshal(raw, &name) == nil {
-				reserved = append(reserved, name)
-			}
-		}
-	}
-	if rawInput, ok := top["input"]; ok && !isNull(rawInput) {
-		var items []map[string]json.RawMessage
-		if json.Unmarshal(rawInput, &items) == nil {
-			for _, it := range items {
-				if it == nil {
-					continue
-				}
-				if _, hasNS := it["namespace"]; hasNS && !isNull(it["namespace"]) {
-					var ns string
-					if json.Unmarshal(it["namespace"], &ns) == nil && ns != "" {
-						continue
-					}
-				}
-				if raw, ok := it["name"]; ok && !isNull(raw) {
-					var name string
-					if json.Unmarshal(raw, &name) == nil {
-						reserved = append(reserved, name)
-					}
-				}
-			}
-		}
-	}
-	builder := NewToolPlanBuilder(DialectResponses, responsesTargetDialect(dest), reserved)
-	var flat []map[string]json.RawMessage
-	for i, item := range arr {
-		if item == nil {
-			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'tools' must contain objects"}
-		}
-		var typ string
-		if raw, ok := item["type"]; ok && !isNull(raw) {
-			_ = json.Unmarshal(raw, &typ)
-		}
-		if typ != "namespace" {
-			flatPath := fmt.Sprintf("tools[%d]", len(flat))
-			builder.SetOrigin(flatPath, fmt.Sprintf("tools[%d]", i))
-			flat = append(flat, item)
-			continue
-		}
-		var ns string
-		if raw, ok := item["name"]; ok && !isNull(raw) {
-			_ = json.Unmarshal(raw, &ns)
-		}
-		if ns == "" {
-			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'tools[%d].name' must be a non-empty string", i)}
-		}
-		rawChildren, ok := item["children"]
-		if !ok || isNull(rawChildren) {
-			rawChildren, ok = item["tools"]
-		}
-		var children []map[string]json.RawMessage
-		if !ok || isNull(rawChildren) || json.Unmarshal(rawChildren, &children) != nil {
-			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'tools[%d]' must contain a function tools array", i)}
-		}
-		// The contract field is "tools" (mirroring the Python
-		// flatten_namespaces shape); "children" is accepted as an alias
-		// for forward tolerance but never preferred.
-		for j, child := range children {
-			if child == nil {
-				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: fmt.Sprintf("'tools[%d].tools[%d]' must be a tool object", i, j)}
-			}
-			var childType string
-			if raw, ok := child["type"]; ok && !isNull(raw) {
-				if json.Unmarshal(raw, &childType) != nil {
-					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-						Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", fmt.Sprintf("tools[%d].tools[%d].type", i, j))}
-				}
-			}
-			if childType != "" && childType != "function" {
-				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-					Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", childType)}
-			}
-			var childName string
-			if raw, ok := child["name"]; ok && !isNull(raw) {
-				_ = json.Unmarshal(raw, &childName)
-			}
-			if err := validateToolName(childName); err != nil {
-				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: fmt.Sprintf("'tools[%d].tools[%d].name' %s", i, j, err.Error())}
-			}
-			flatPath := fmt.Sprintf("tools[%d]", len(flat))
-			origin := fmt.Sprintf("tools[%d].tools[%d]", i, j)
-			alias, rerr := builder.AddNamespaced(ns, childName, flatPath, origin)
-			if rerr != nil {
-				return nil, nil, rerr
-			}
-			clone := make(map[string]json.RawMessage, len(child)+1)
-			for k, v := range child {
-				clone[k] = v
-			}
-			quoted, _ := json.Marshal(alias)
-			clone["name"] = json.RawMessage(quoted)
-			flat = append(flat, clone)
-		}
-	}
-	return builder.Build(), flat, nil
 }

@@ -300,9 +300,13 @@ func TestRFAHistoryIdentity(t *testing.T) {
 	decodeRFAExpect(t, `{"model":"m","input":"Hi","tool_choice":{"type":"function","name":"ghost"},
 		"tools":[{"type":"function","name":"a","strict":false}]}`, 400, CodeInvalidRequest)
 	decodeRFAExpect(t, `{"model":"m","input":"Hi","tool_choice":{"type":"function","name":"a"}}`, 400, CodeInvalidRequest)
-	// Namespaced/history-native tools have no bridge mapping.
-	decodeRFAExpect(t, `{"model":"m","input":[
-		{"type":"function_call","call_id":"c1","name":"a","namespace":"ns","arguments":"{}"}]}`, 400, CodeInvalidGeneration)
+	// Historical namespaces bind independently of this turn's declarations.
+	g, losses, rerr := DecodeResponsesForAnthropic([]byte(`{"model":"m","input":[
+		{"type":"function_call","call_id":"c1","name":"a","namespace":"ns","arguments":"{}"}]}`), DefaultLimits())
+	if rerr != nil || len(losses) != 0 || g.ToolPlan == nil || g.Messages[0].ToolCalls[0].Name != NamespaceAlias("ns", "a") {
+		t.Fatalf("namespaced history must retain its explicit binding: %v %v", rerr, losses)
+	}
+	// Hosted and custom types still have no bridge mapping.
 	decodeRFAExpect(t, `{"model":"m","input":"Hi","tools":[{"type":"web_search_preview"}]}`, 400, CodeInvalidGeneration)
 	decodeRFAExpect(t, `{"model":"m","input":"Hi","tools":[{"type":"custom","name":"c"}]}`, 400, CodeInvalidGeneration)
 }

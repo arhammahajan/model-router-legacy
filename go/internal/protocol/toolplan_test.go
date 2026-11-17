@@ -440,7 +440,7 @@ func TestToolPlanCollisionAndUnknown(t *testing.T) {
 	}
 	// Unknown names, hosted/versioned children, and bad schemas fail strict.
 	for name, raw := range map[string]string{
-		"unknown history": `{"model":"m","input":[{"type":"function_call","namespace":"nope","name":"ghost","arguments":"{}","call_id":"c1"}],"tools":[
+		"invalid namespace history": `{"model":"m","input":[{"type":"function_call","namespace":17,"name":"ghost","arguments":"{}","call_id":"c1"}],"tools":[
 			{"type":"namespace","name":"muse","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}]}`,
 		"unknown choice": `{"model":"m","input":"hi","tools":[
 			{"type":"namespace","name":"muse","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}],
