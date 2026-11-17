@@ -136,7 +136,10 @@ Architecture correction (priority before further feature expansion):
   preserve escaped URL spelling. Independent boundary review and its regression
   tests are integrated; full nine-package race tests pass.
 - [ ] Freeze discovery-persistence contract against source and trusted registry
-  layers; design is delegated. No persistence code or cache compatibility claim.
+  layers. Route-only projection is accepted; the draft is held for atomic
+  two-source restoration, coherent source/timestamp export, serialized saves,
+  safe route strings, and filesystem/shutdown corrections. Revision is delegated.
+  No persistence code or cache compatibility claim.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
