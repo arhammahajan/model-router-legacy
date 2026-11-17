@@ -1,6 +1,7 @@
 # Go Llama-Discovery Contract (M4-llama slice)
 
-Status: design only, no code. Base: `68b219d` (catalog slice accepted, dynamic
+Status: design under root correction, not an implementation gate yet. No code.
+Base: `68b219d` (catalog slice accepted, dynamic
 whitespace fix in). This doc owns the smallest next llama-only vertical slice.
 It creates no other files and changes no existing docs/tasks/config/tests.
 Persistence (`[discovery_cache]`), capability/limit enrichment, full model
@@ -272,7 +273,43 @@ list. Payload secrets are never logged; errors are static sentinels + counts.
   `lossy` transport. Nothing silently ignored: every delta startup-behaves
   or documents.
 
-Root review: accept A1–A3, U1–U2 handling, layer-preserving Registry over
-CAS (short mutex publish, lock-free reads), dual-worker lifecycle, and the
-deferral list (persistence, enrichment, full model shape, diagnostics
-detail, per-route dialect, bearer session) before code.
+## 8. Root findings requiring a corrected contract before code
+
+The short publish mutex plus atomic read pin is accepted. The source facts and
+API sketch above require these corrections before implementation:
+
+- Router `loaded|sleeping` filtering gates only optional per-model props probes
+  (`discovery.py:997-1018`), not route publication (`:1182-1260`). Publish valid
+  model IDs regardless of row status; do not silently remove unloaded models.
+- Both strict and lossy compatibility map to existing `Provider.Lossy` and the
+  reviewed translation policy. No new lossy transport implementation is needed.
+- Reject explicitly configured context_fallback and non-empty limit_overrides
+  until enrichment is implemented. An empty overrides table is an exact no-op;
+  do not store configured behavior and then ignore it.
+- Global/server llama headers are generated-provider headers as well as probe
+  headers (`_llama_provider`, `discovery.py:486-496`). They apply on generation
+  through the existing transport seam, with selected credentials winning. They
+  are not catalog-style probe-only credentials. Never use catalog auth here.
+- Preserve current Go listing owned_by="model-router" until the separate P6
+  shape migration. Aliases resolve to canonical model entries and do not add
+  listing rows. Source order is each server's canonical rows first, then its
+  aliases, then the next configured server; collisions are first-wins.
+- Generated providers are constructed from trusted llama config, not accepted
+  as mutable endpoint/header/key objects from worker publication. Registry must
+  validate references against its owned trusted provider inventory. A provider
+  becomes active after a successful probe (including an empty model list), and
+  remains active with stale routes after failure; initial failure must not
+  accidentally enable its dynamic provider/model fallback.
+- Per-server probe timeout is not an entire fleet timeout. Bound each complete
+  probe and the finite startup sweep without canceling later waves merely
+  because the first eight servers used one probe interval. Cancellation still
+  aborts the entire sweep promptly. Keep source probe order and optional props;
+  do not autoload models or perform per-model props fan-out in this slice.
+- Preserve Python's health-status rule (failure at >=400, redirects never
+  followed), models 2xx-only, and optional props object fallback. Explicitly
+  classify any stronger restriction and non-string alias policy before code.
+
+Persistence, enrichment, full model shape, diagnostics detail, per-route dialect,
+and bearer compatibility remain deferred. Whole-probe timeouts and the 4 MiB
+encoded/decoded caps remain accepted hardenings. A1–A3 are not accepted wholesale;
+the corrected source facts and publication/lifecycle APIs must be frozen first.
