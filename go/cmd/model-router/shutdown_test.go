@@ -54,7 +54,7 @@ func TestServeDrainsInflight(t *testing.T) {
 	}
 	stop := make(chan os.Signal, 1)
 	done := make(chan int, 1)
-	go func() { done <- serve(ln, srv, nil, nil, 3*time.Second, stop) }()
+	go func() { done <- serve(ln, srv, nil, nil, nil, 3*time.Second, stop) }()
 
 	// Wait for readiness.
 	addr := ln.Addr().String()

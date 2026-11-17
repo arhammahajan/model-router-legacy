@@ -86,9 +86,31 @@ func run(args []string) int {
 		defer llamaWorker.CloseIdleConnections()
 		defer llamaWorker.Stop()
 	}
+	// Optional persistence owner: one process-owned I/O owner, depth-1
+	// coalesced. Workers only notify after accepted publications.
+	var store *discovery.CacheStore
+	if cfg.DiscoveryCache != nil {
+		store = discovery.NewCacheStore(cfg, srv.Registry())
+		if catWorker != nil {
+			catWorker.CacheAttach(store)
+		}
+		if llamaWorker != nil {
+			llamaWorker.CacheAttach(store)
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			store.Close(ctx)
+		}()
+	}
 	if *checkReady {
-		// One bounded fleet attempt per configured source in order, then
-		// the existing 0/1 exit/payload shapes.
+		// Restore before the bounded fleet attempts, then the existing
+		// 0/1 exit/payload shapes.
+		if store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			store.StartupRestore(ctx, llamaWorker)
+			cancel()
+		}
 		if catWorker != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
 			catWorker.RefreshOnce(ctx)
@@ -115,6 +137,12 @@ func run(args []string) int {
 	defer signal.Stop(ch)
 	sigCtx, sigStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer sigStop()
+	// Cache load happens before the first probe under a 2s handoff
+	// deadline; on cancel/timeout the load is skipped with an empty seed.
+	if store != nil {
+		store.Start()
+		store.StartupRestore(sigCtx, llamaWorker)
+	}
 	if catWorker != nil {
 		// Startup inventory: exactly one attempt, even when
 		// refresh_seconds is 0. Failure retains (empty) routes and
@@ -147,7 +175,7 @@ func run(args []string) int {
 	if llamaWorker != nil {
 		llamaWorker.Start(sigCtx)
 	}
-	return serve(ln, srv, catWorker, llamaWorker, drainTimeout, ch)
+	return serve(ln, srv, catWorker, llamaWorker, store, drainTimeout, ch)
 }
 
 // catalogBound is the whole-attempt bound for startup/readiness probes:
@@ -171,8 +199,10 @@ func stopWorkers(catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker
 // and stops both workers (canceling in-flight probes and joining before
 // the drain bound), drains bounded by timeout, and force-closes remaining
 // connections and idle upstream pools. A nil worker means its source is
-// unconfigured. It returns the process exit code.
-func serve(ln net.Listener, srv *server.Server, catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker, timeout time.Duration, stop <-chan os.Signal) int {
+// unconfigured. The cache closes under the same absolute drain deadline
+// with at most one pending flush and no post-drain flush. It returns the
+// process exit code.
+func serve(ln net.Listener, srv *server.Server, catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker, store *discovery.CacheStore, timeout time.Duration, stop <-chan os.Signal) int {
 	defer srv.CloseIdleConnections()
 	if catWorker != nil {
 		defer catWorker.CloseIdleConnections()
@@ -209,6 +239,9 @@ func serve(ln net.Listener, srv *server.Server, catWorker *discovery.Worker, lla
 	_ = ln.Close()
 	stopWorkers(catWorker, llamaWorker)
 	_ = httpSrv.Shutdown(ctx)
+	if store != nil {
+		store.Close(ctx)
+	}
 	// Forced bound: close anything still open and idle upstream pools.
 	_ = httpSrv.Close()
 	srv.CloseIdleConnections()
