@@ -250,8 +250,6 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 			}
 			continue
 		}
-		w.active[srv.name] = true
-		w.retained[srv.name] = append([]router.LlamaEntry(nil), out.entries...)
 		layer.Servers[srv.name] = router.LlamaServerSnapshot{
 			State:   router.LlamaReachable,
 			Entries: append([]router.LlamaEntry(nil), out.entries...),
@@ -263,6 +261,14 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 		w.lastErr = perr.Error()
 		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, w.models, w.failures)
 		return
+	}
+	// Retained worker state commits with the validated registry layer.
+	// A rejected publication must not activate a provider for later retries.
+	for i, srv := range w.servers {
+		if outcomes[i].err == nil {
+			w.active[srv.name] = true
+			w.retained[srv.name] = append([]router.LlamaEntry(nil), outcomes[i].entries...)
+		}
 	}
 	if failed > 0 {
 		w.failures++
@@ -322,7 +328,11 @@ func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]ro
 	if ctx.Err() != nil {
 		return nil, ErrLlamaHTTP
 	}
-	return w.mapRows(rows), nil
+	entries := w.mapRows(rows)
+	if ctx.Err() != nil {
+		return nil, ErrLlamaHTTP
+	}
+	return entries, nil
 }
 
 // fetchProps attempts GET {base}/props?autoload=false and returns a JSON
