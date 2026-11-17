@@ -231,10 +231,11 @@ and its regression tests are integrated, and generated names preserve escaped
 URL spelling. The persistence contract is the next source-grounded design unit.
 The revised persistence contract is reviewed: route-only v2, atomic restore,
 source-owned original timestamps, serialized safe saves, and bounded process
-handoff around filesystem calls. Implementation is delegated; eight independent
-restart/CLI test groups are integrated in their red phase at the existing
-`[discovery_cache]` startup rejection. CLI controls and runner units remain green;
-no persistence implementation is claimed yet.
+handoff around filesystem calls. Implementation and eight independent restart/CLI
+test groups are integrated and passing. Root corrected writer lifecycle, unified
+bounded restore, alias normalization, and security-review findings around string
+encoding and credential admission. Final lifecycle review and regression checks
+are the acceptance gate; full M4 parity remains incomplete.
 The current suite passes 298 external cases plus 78 runner units, including the
 independently reviewed llama slice; the
 runner remains the source of truth for totals.

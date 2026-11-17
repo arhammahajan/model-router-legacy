@@ -140,11 +140,12 @@ Architecture correction (priority before further feature expansion):
   coherent original timestamps, single-writer saves, safe route strings, and
   bounded process handoff around uninterruptible filesystem calls.
 - [ ] Implement reviewed persistence and independent restart/CLI contracts;
-  implementation is delegated. Eight independent CLI test groups are integrated
-  in their red phase: current Go rejects `[discovery_cache]` before I/O. Root
-  removed dead fixture setup and strengthened offline-cache and prefixed-alias
-  assertions. Existing CLI controls and 78 runner units remain green; no
-  persistence runtime claim yet.
+  implementation and eight independent CLI groups are integrated and passing.
+  Root fixed writer/Close lifecycle, unified bounded restore, and normalized
+  aliases in full public-name order. Independent security review regressions
+  are integrated: strict UTF-8/UTF-16 and credential-pattern/encoded-secret
+  admission are corrected. Full race and external regression checks run;
+  final lifecycle review is in progress. No full M4 or production claim.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

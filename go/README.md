@@ -171,7 +171,7 @@ base remains unchanged for token-count capability checks.
 
 Other legacy kwargs, including credentials, retries, and SDK controls, remain
 startup errors with migration hints. Other unsupported
-tables (`[discovery_cache]`, `[capabilities.*]`, …)
+tables (`[capabilities.*]`, …)
 and unknown keys also fail startup rather than being silently ignored.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
@@ -218,6 +218,25 @@ most eight llama servers concurrently under whole-probe deadlines; the fleet
 bound covers all waves plus scheduling overhead. Both sources publish complete
 snapshots without overwriting each other's layer. Shutdown cancels and joins
 both workers. The llama slice is integrated and independently reviewed.
+
+Optional `[discovery_cache]` accepts `path` and positive `max_age_seconds`
+(default 86400). It stores route IDs, aliases, and original source success times
+in a Go-owned v2 format; Python v1 files are ignored as incompatible. Endpoints,
+credentials, headers, metadata, and capabilities are excluded. Unsafe IDs are
+omitted on save and reject a file on load; destinations are never rewritten.
+Files must be regular, owned by the current user, private, and at most 8 MiB.
+Writes use a private temporary file and atomic replacement.
+
+Cache restore is one transaction before live probes. Restored catalog routes
+count toward readiness; restored llama routes remain stale and unready until
+verified. Failed probes preserve original timestamps; empty success replaces
+the prior inventory. Restored listing metadata is empty until a live refresh.
+`--validate-config` touches neither cache nor network. One background writer
+coalesces saves, and startup reads have a 2s handoff deadline. Shutdown performs
+a best-effort flush within the existing drain budget; issued filesystem calls
+may finish during drain because kernel file I/O cannot be canceled. Hard exit
+can leave a private temporary file. Persistence is integrated; final lifecycle
+review is in progress.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -721,7 +740,7 @@ no provider-opaque ids or signatures beyond exact preservation of supplied
 call ids, no thought controls), translated responses carry the public model
 name as the downstream model identifier (not native ids), and only the
 reviewed harness paths are covered — no full-feature-matrix or production
-validation is claimed. Also deferred: discovery persistence;
+validation is claimed. Also deferred: discovery enrichment;
 bearer-session harness compatibility; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; full CLI
 parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
