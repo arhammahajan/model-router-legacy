@@ -332,8 +332,8 @@ func checkRawCustomLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterE
 		}
 		return nil
 	}
-	var input string
-	if err := json.Unmarshal(rawIn, &input); err != nil {
+	input, valid := decodeUnicodeString(rawIn)
+	if !valid {
 		return rsBad()
 	}
 	if input != s.args.String() {

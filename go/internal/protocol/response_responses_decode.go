@@ -651,9 +651,8 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 			var input string
 			inputOK := true
 			if rawIn, ok := cc["input"]; ok && !isNull(rawIn) {
-				if err := json.Unmarshal(rawIn, &input); err != nil {
-					inputOK = false
-				} else if len(input) > lim.MaxArgsChars {
+				input, inputOK = decodeUnicodeString(rawIn)
+				if inputOK && len(input) > lim.MaxArgsChars {
 					return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 				}
 			}

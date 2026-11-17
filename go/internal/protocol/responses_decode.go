@@ -1095,7 +1095,7 @@ func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, 
 		_ = json.Unmarshal(rawN, &name)
 	}
 	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
-		ns, valid := namespaceString(rawNS)
+		ns, valid := decodeUnicodeString(rawNS)
 		if !valid {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.namespace' must be a string", prefix)}
@@ -1466,7 +1466,7 @@ func decodeResponsesFunctionRef(obj map[string]json.RawMessage, path string, pla
 			Msg: fmt.Sprintf("'%s.name' %s", path, err.Error())}
 	}
 	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
-		ns, valid := namespaceString(rawNS)
+		ns, valid := decodeUnicodeString(rawNS)
 		if !valid {
 			return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.namespace' must be a Unicode string", path)}

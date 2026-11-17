@@ -1,11 +1,8 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"strconv"
-	"unicode/utf8"
 )
 
 // ToolDeclaration retains source declaration boundaries separately from flat
@@ -52,44 +49,6 @@ func (p *ToolPlan) NamespaceLosses() []Loss {
 		}
 	}
 	return losses
-}
-
-// namespaceString rejects invalid Unicode rather than hashing replacement
-// characters. json.Unmarshal alone replaces unpaired UTF-16 surrogates.
-func namespaceString(raw json.RawMessage) (string, bool) {
-	raw = bytes.TrimSpace(raw)
-	var value string
-	if !utf8.Valid(raw) || isNull(raw) || json.Unmarshal(raw, &value) != nil {
-		return "", false
-	}
-	for i := 1; i < len(raw)-1; i++ {
-		if raw[i] != '\\' {
-			continue
-		}
-		i++
-		if raw[i] != 'u' {
-			continue
-		}
-		code, err := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
-		if err != nil {
-			return "", false
-		}
-		i += 4
-		if code >= 0xdc00 && code <= 0xdfff {
-			return "", false
-		}
-		if code >= 0xd800 && code <= 0xdbff {
-			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
-				return "", false
-			}
-			low, err := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
-			if err != nil || low < 0xdc00 || low > 0xdfff {
-				return "", false
-			}
-			i += 6
-		}
-	}
-	return value, true
 }
 
 // BuildResponsesNamespacePlan parses the namespace boundary once. Definitions,
@@ -143,7 +102,7 @@ func BuildResponsesNamespacePlan(top map[string]json.RawMessage) (*ToolPlan, []m
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: origin + ": unsupported namespace field"}
 			}
 		}
-		ns, ok := namespaceString(item["name"])
+		ns, ok := decodeUnicodeString(item["name"])
 		if !ok || ns == "" {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: origin + ".name must be a non-empty Unicode string"}
 		}
@@ -203,7 +162,7 @@ func BuildResponsesNamespacePlan(top map[string]json.RawMessage) (*ToolPlan, []m
 		if !hasNS || isNull(raw) {
 			continue
 		}
-		ns, ok := namespaceString(raw)
+		ns, ok := decodeUnicodeString(raw)
 		if !ok {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("input[%d].namespace must be a Unicode string", i)}
 		}

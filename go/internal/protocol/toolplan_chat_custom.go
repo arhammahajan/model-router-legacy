@@ -1,11 +1,8 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
-	"unicode/utf8"
 )
 
 // Chat custom tool wire (OpenAI Chat Completions freeform):
@@ -20,7 +17,6 @@ import (
 // tools[i]) and returns its typed payload. Malformed shapes are 400s in
 // both modes; unknown format types have no bridge mapping.
 func parseChatCustomSpec(i int, item map[string]json.RawMessage, lim Limits) (name, desc string, format *CustomFormat, rerr *RouterError) {
-	prefix := fmt.Sprintf("tools[%d]", i)
 	for k := range item {
 		switch k {
 		case "type", "custom":
@@ -108,21 +104,21 @@ func parseChatCustomSpec(i int, item map[string]json.RawMessage, lim Limits) (na
 						Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].custom.format.grammar.%s", i, k)}
 				}
 			}
-			var syntax, definition string
+			var syntax string
 			if rawS, ok := gobj["syntax"]; !ok || isNull(rawS) || json.Unmarshal(rawS, &syntax) != nil || (syntax != "lark" && syntax != "regex") {
 				return "", "", nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'tools[%d].custom.format.grammar.syntax' must be 'lark' or 'regex'", i)}
 			}
-			if rawD, ok := gobj["definition"]; !ok || isNull(rawD) || json.Unmarshal(rawD, &definition) != nil || definition == "" {
+			definition, valid := decodeUnicodeString(gobj["definition"])
+			if !valid || definition == "" {
 				return "", "", nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'tools[%d].custom.format.grammar.definition' must be a non-empty string", i)}
 			}
-			if !utf8.ValidString(definition) || len(definition) > lim.MaxArgsChars {
+			if len(definition) > lim.MaxArgsChars {
 				return "", "", nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'tools[%d].custom.format.grammar.definition' exceeds the size bound", i)}
 			}
 			format = &CustomFormat{Type: "grammar", Syntax: syntax, Definition: definition}
-			_ = prefix
 		default:
 			return "", "", nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", "custom")}
@@ -182,14 +178,12 @@ func decodeChatCustomToolCall(mi, ci int, c map[string]json.RawMessage, lim Limi
 	}
 	var input string
 	if rawIn, ok := obj["input"]; ok && !isNull(rawIn) {
-		if err := json.Unmarshal(rawIn, &input); err != nil {
+		var valid bool
+		input, valid = decodeUnicodeString(rawIn)
+		if !valid {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'%s.custom.input' must be a string", prefix)}
 		}
-	}
-	if !utf8.ValidString(input) {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.custom.input' must be a string", prefix)}
 	}
 	if len(input) > lim.MaxArgsChars {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -248,26 +242,3 @@ func customToolResultCallIDs(msgs []Message) map[string]bool {
 	}
 	return out
 }
-
-// isJSONStringRaw reports whether raw is a JSON string literal.
-func isJSONStringRaw(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '"' {
-		return false
-	}
-	var s string
-	return json.Unmarshal(trimmed, &s) == nil
-}
-
-// validateCustomInputString validates a preserved freeform input string.
-func validateCustomInputString(s string, lim Limits) *RouterError {
-	if !utf8.ValidString(s) {
-		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "custom tool input must be a string"}
-	}
-	if len(s) > lim.MaxArgsChars {
-		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "custom tool input exceeds the size bound"}
-	}
-	return nil
-}
-
-var _ = strings.TrimSpace

@@ -144,8 +144,8 @@ func (d *ResponsesStreamDecoder) onCustomDelta(body map[string]json.RawMessage) 
 	if !ok || isNull(rawD) {
 		return nil, rsBad()
 	}
-	var frag string
-	if err := json.Unmarshal(rawD, &frag); err != nil {
+	frag, valid := decodeUnicodeString(rawD)
+	if !valid {
 		return nil, rsBad()
 	}
 	if frag == "" {
@@ -207,8 +207,8 @@ func (d *ResponsesStreamDecoder) onCustomDone(body map[string]json.RawMessage) *
 	if !ok || isNull(rawIn) {
 		return rsBad()
 	}
-	var final string
-	if err := json.Unmarshal(rawIn, &final); err != nil {
+	final, valid := decodeUnicodeString(rawIn)
+	if !valid {
 		return rsBad()
 	}
 	if final != s.args.String() {
@@ -269,8 +269,8 @@ func (d *ResponsesStreamDecoder) validateCustomDoneItem(rawItem json.RawMessage,
 		}
 		return nil
 	}
-	var input string
-	if err := json.Unmarshal(rawIn, &input); err != nil {
+	input, valid := decodeUnicodeString(rawIn)
+	if !valid {
 		return rsBad()
 	}
 	if input != s.args.String() {

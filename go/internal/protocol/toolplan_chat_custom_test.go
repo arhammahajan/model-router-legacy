@@ -305,3 +305,25 @@ func TestResponsesCustomStreamContradictoryDoneFails(t *testing.T) {
 		t.Fatalf("contradictory done must 502, got %v", rerr)
 	}
 }
+
+func TestCustomWireStringsRejectInvalidUnicode(t *testing.T) {
+	const bad = `\ud800`
+	requests := []string{
+		`{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"custom","custom":{"name":"patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"` + bad + `"}}}}]}`,
+		`{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"call_1","type":"custom","custom":{"name":"patch","input":"` + bad + `"}}]},{"role":"tool","tool_call_id":"call_1","content":"done"}]}`,
+	}
+	for _, raw := range requests {
+		if _, _, err := DecodeChatForResponses([]byte(raw), DefaultLimits()); err == nil || err.Status != 400 {
+			t.Fatalf("invalid freeform input or grammar must fail at the request boundary: %v", err)
+		}
+	}
+	complete := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","name":"patch","input":"` + bad + `","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+	if _, err := TranslateResponsesJSONToChat([]byte(complete), "public", DefaultLimits()); err == nil || err.Status != 502 {
+		t.Fatalf("invalid returned input must fail at the complete response boundary: %v", err)
+	}
+	stream := strings.Replace(customStreamFrames(), `"delta":"world"`, `"delta":"`+bad+`"`, 1)
+	out, err := runResponsesToChatStream(t, stream, DefaultLimits())
+	if err == nil || err.Status != 502 || strings.Contains(out, "[DONE]") || strings.Contains(out, `"type":"custom"`) {
+		t.Fatalf("invalid input delta must stop the stream before emitting a custom call: %v %s", err, out)
+	}
+}
