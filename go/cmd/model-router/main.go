@@ -24,7 +24,8 @@ import (
 	"github.com/model-router/model-router-go/internal/server"
 )
 
-const version = "0.1.0"
+// Release builds set this with -ldflags '-X main.version=...'.
+var version = "0.1.0"
 
 // drainTimeout bounds graceful shutdown: in-flight requests may complete
 // within the bound, then remaining connections and idle upstream pools are

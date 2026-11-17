@@ -2,12 +2,13 @@
 
 Architecture correction (priority before further feature expansion):
 
-- [ ] Replace pair-owned response parsing and stream state machines with
+- [x] Replace pair-owned response parsing and stream state machines with
   shared typed response/event IR: one upstream decoder and one client encoder
   per dialect, with explicit destination representability checks. Requests
-  already use `Generation`; response/event paths do not yet meet design §§6/8.
+  use `Generation`; all response/event rows now meet design §§6/8.
   Keep pairwise conformance tests, migrate callers, and delete replaced logic.
-  Typed foundation and the independent semantic-contract audit are integrated.
+  All four source rows and target encoders are integrated and independently
+  audited. The chronological acceptance entries below record the migration.
 - [x] Independent Chat-source complete-response migration baseline: all
   three target encoders covered for zero/audio/reasoning accounting and long
   opaque IDs. Root fixed the Responses JSON call-ID/name validation mixup.

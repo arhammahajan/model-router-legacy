@@ -894,6 +894,24 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
+Development archives are built separately from deployment:
+
+```bash
+python3 scripts/build_release.py --go go --version 0.1.0-dev --out ../dist/go
+python3 scripts/check_release.py ../dist/go/model-router-go-0.1.0-dev-linux-amd64.tar.gz --version 0.1.0-dev
+```
+
+The builder uses cached dependencies only and emits deterministic tarballs,
+`SHA256SUMS`, and a source/toolchain manifest for Linux/macOS amd64/arm64.
+Select `--target OS/ARCH` to build one target. Run the smoke checker with the
+archive matching your host; it extracts and executes the packaged binary with
+an isolated HOME/XDG and dummy config. The Linux amd64 archive passed this check
+locally, and repeated builds produced identical archive bytes. Other targets
+cross-compile; their runtime smoke checks are defined in CI but have not run
+locally. Windows is outside the current Unix-cache platform contract.
+See [installation and rollback](RELEASE.md) and the current
+[completion checklist](../tasks/rewrite-completion.md).
+
 The runner reports 518 passing external cases and remains the source of the
 count. This includes 41 keyless bearer-compatibility contracts. Root regressions
 cover marked-Chat shape/null boundaries, exact surrogate-preserving system
