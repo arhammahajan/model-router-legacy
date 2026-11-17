@@ -216,12 +216,12 @@ boundary review is accepted with no findings. Redundant endpoint/timeout aliases
 are the next slice; equivalent values only, with divergence rejected at startup.
 Equivalent aliases are integrated and pass the seven-package race suite;
 independent boundary review is accepted with no functional findings. The next
-catalog-only refresh/publication contract is reviewed. Implementation and
-independent contracts are underway; the portable regex gate is staged and its
-adversarial review is separate. Catalog runtime support remains unimplemented
-in main until that vertical slice is integrated and verified.
+catalog-only refresh/publication contract and portable regex gate are reviewed.
+Catalog runtime, immutable registry publication, bounded refresh, startup/CLI
+wiring, and 21 independent cases are integrated. Root boundary corrections and
+full nine-package race tests pass; independent catalog boundary review is pending.
 The current accepted suite is
-254 external cases plus 78 runner units; the
+275 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;

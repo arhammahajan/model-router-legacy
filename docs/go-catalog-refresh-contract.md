@@ -1,6 +1,7 @@
 # Go Catalog-Refresh Contract (M4-catalog slice)
 
-Status: design gate. Accepted static slice is `f0a762b` (`internal/router.Snapshot`,
+Status: catalog-only implementation integrated; independent boundary review
+pending. The original accepted static base was `f0a762b` (`internal/router.Snapshot`,
 `server.go` resolve/readiness/models, `cmd/model-router/main.go` lifecycle,
 `internal/transport` policy). Python stable source is
 `HEAD:model_router/{config,discovery,http}.py` (working-copy `gemini.py` ignored).
@@ -151,7 +152,7 @@ type CatalogEntry struct {
 type Snapshot struct { /* existing fields, plus unexported: */
     // catalogEntries in fetch order; catalogIndex name->pos; unmapped set.
 }
-func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) *Snapshot
+func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) (*Snapshot, error)
 // Resolve precedence: explicit (disabled→reserved fault) → catalog hit →
 // catalog-unmapped fault → dynamic provider/id → miss fault.
 func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, ResolveFault)
@@ -307,3 +308,24 @@ refresh work, including startup. Existing server construction must remain free o
 network I/O; composition code explicitly owns startup refresh. Regex
 admission is now encoded by the reviewed helper and regression tests: Go
 compilation alone does not prove Python parity. No silent regex drift.
+
+## 11. Integrated implementation and root corrections
+
+Config/registry (`89cb9c0`), worker/lifecycle (`87f7d1f`), tests (`8d802b7`),
+and 21 independent cases (`8ee36c2`) are integrated. Server construction remains
+I/O-free; runtime catalog support is present, with independent boundary review
+pending. Capability enrichment, llama discovery, persistence and full diagnostics
+remain deferred.
+
+Root regressions corrected refresh after Stop, periodic-loop restart after
+cancellation, trailing JSON, stacked content encodings, cancellation during
+mapping, listener shutdown ordering, and worker cleanup on serve failure.
+Gemini preserves MODEL_ENDPOINT_UNKNOWN; two new readiness fixtures retain the
+already accepted Go `ok` / `not ready` payloads rather than changing them to the
+Python shapes. JSON null metadata_source is absent, non-null enrichment stays
+rejected, and unknown-provider diagnostics do not echo configured values.
+`catalog.StripModelID` now supplies exact Python stripping to config and rows.
+
+The reported unrelated metadata-test flake was reproduced and fixed: generated
+IDs may begin with resp_7, so tests compare the exact upstream ID field rather
+than rejecting that prefix. The corrected test passes 100 repeated runs.

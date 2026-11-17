@@ -171,8 +171,30 @@ base remains unchanged for token-count capability checks.
 
 Other legacy kwargs, including credentials, retries, and SDK controls, remain
 startup errors with migration hints. Other unsupported
-tables (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`, `[capabilities.*]`, …)
+tables (`[llama_cpp]`, `[discovery_cache]`, `[capabilities.*]`, …)
 and unknown keys also fail startup rather than being silently ignored.
+
+`[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
+`refresh_seconds` (default 300s), `model_providers` (exact ID → configured provider),
+and ordered `[[catalog.rules]]` (`match`, `provider`). Exact mapping wins over
+the first matching rule. Patterns use the reviewed portable Python/Go subset;
+unsupported regex constructs fail startup rather than changing routing meaning.
+Non-null `metadata_source` remains rejected until capability enrichment exists.
+
+One bounded catalog GET runs before listening; `refresh_seconds = 0` performs
+that attempt only. Periodic refresh publishes immutable complete snapshots;
+failure retains the previous routes, and a valid empty catalog replaces them.
+Explicit names and aliases, including disabled ones, reserve precedence over
+catalog routes. Catalog rows supply IDs/metadata, never endpoints or credentials.
+Fetches disable redirects, accept identity/gzip only, and cap both encoded and
+decoded bodies at 4 MiB. Catalog credentials never enter generation headers.
+
+Readiness and model listing read cached snapshots without network I/O. Catalog
+staleness does not remove usable routes. `--validate-config` remains offline;
+`--check-readiness` makes one bounded attempt when a catalog is configured and
+keeps the current 0/1 exit shapes. Shutdown closes admission, cancels/joins the
+worker, drains active requests within the existing bound, and closes idle pools.
+The catalog-only slice is integrated; independent boundary review is pending.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -676,15 +698,16 @@ no provider-opaque ids or signatures beyond exact preservation of supplied
 call ids, no thought controls), translated responses carry the public model
 name as the downstream model identifier (not native ids), and only the
 reviewed harness paths are covered — no full-feature-matrix or production
-validation is claimed. Also deferred: discovery, catalogs and persistence;
+validation is claimed. Also deferred: llama discovery and persistence;
 bearer-session harness compatibility; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; full CLI
 parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
-and usable readiness rule shared with the offline CLI are integrated.
+and usable readiness rule are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
-Diagnostics stays deferred to preserve the Python schema, with no refresh
-workers or discovery in this build. Provider session affinity is integrated;
+Diagnostics stays deferred to preserve the Python schema. Catalog refresh and
+immutable publication are integrated; llama discovery remains deferred.
+Provider session affinity is integrated;
 all 22 independent affinity contracts pass. CLI readiness still uses
 the current exit codes 0/1 rather than Python's full 0/3/4 contract.
 `count_tokens = true` on non-Anthropic dialects stays a
@@ -706,9 +729,10 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The accepted suite passes 222 external cases (173 protocol/transport cases,
-15 static-registry cases, 22 affinity cases, and 12 independent response-IR
-migration contracts; runner is the source of the count), 78 runner
+The runner reports 275 accepted external cases and remains the source of the
+count. The suite includes native
+and translated protocol contracts, static registry, affinity, response/event IR,
+legacy provider headers/aliases, and catalog routing. It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage

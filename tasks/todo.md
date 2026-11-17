@@ -114,10 +114,13 @@ Architecture correction (priority before further feature expansion):
   reject them and preserve canonical zero bounds. Eight-package race suite passes.
 - [x] Independent portable-regex review found no new drift in bounded
   cross-language probes; six adversarial regressions integrated and verified.
-- [ ] Catalog-only implementation and independent external contracts remain
-  in progress. Twenty-one contracts are ready outside main; root confirmed all
-  reject on unsupported [catalog] using a fresh binary and offline validation.
-  No catalog runtime support claimed yet.
+- [x] Catalog-only implementation and 21 independent contracts integrated:
+  complete immutable publication, explicit/alias reservation, mapped/unmapped
+  routing, cached readiness/listing, bounded fetch and stale retention.
+  Root fixed shutdown, cancellation, parsing, config-null/whitespace/error
+  boundaries and Gemini's unmapped error; full nine-package race suite passes.
+- [x] Combined catalog acceptance: 275/275 external cases and 78 runner tests.
+- [ ] Independent catalog snapshot/fetch/lifecycle boundary review.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
