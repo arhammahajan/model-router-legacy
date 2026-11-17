@@ -260,3 +260,26 @@ backed wire table; do not substitute llama mappings merely by enum membership.
   (approx fallback, section 4.4); Strata toggle/budget beyond section 4.5
   unknown until mapper; response private-reasoning fidelity out of scope;
   compat-ON header path blocked until F1-F8; no new refusal for stale caps.
+
+## 9. Next runtime unit: reverse named effort
+
+Responses ingress to ordinary Chat destinations carries only validated named
+`reasoning.effort` into actual `reasoning_effort`. Generalize the existing
+closed intent with a closed source origin and reuse one named-effort planner
+and target-control type across both OpenAI targets; encoders own member names.
+Migrate callers and remove replaced planner/encoder APIs in the same wave.
+Do not add a second pair-owned capability policy.
+
+Pin the snapshot in the existing ingress preamble; thread that pin to planning.
+Canonical base, overrides, normalization, false/empty/unknown gates and literal
+preservation match the accepted forward unit. Null/empty reasoning objects have
+no control. Malformed members fail before loss; unknown nested members fail.
+Well-formed summary/generate_summary controls retain the current refusal in
+both modes until their own migration. Other ingress/destination policies remain.
+
+Generated llama providers retain their current pre-I/O reasoning refusal:
+this unit adds no mapper, configured enum claims, or native mutation. Determine
+membership from trusted snapshot inventory, never a model/provider-name prefix.
+Native Responses and Chat paths remain raw passthrough. Include exact wire,
+strict/lossy gates, aliases, actual dialect overrides, same-pin publication,
+known-empty enum, malformed controls, and unchanged llama/native regressions.
