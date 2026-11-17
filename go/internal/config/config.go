@@ -147,6 +147,9 @@ type Config struct {
 	Models    []Model
 	// Catalog is nil when [catalog] is absent: no worker, no overhead.
 	Catalog *Catalog
+	// Llama is nil when [llama_cpp] is absent: no worker, no overhead.
+	// Its generated providers are built on demand via LlamaProviders.
+	Llama *LlamaConfig
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }
@@ -473,7 +476,7 @@ func isReservedSessionHeader(name, sessionHeader string) bool {
 // --- top-level build ---
 
 func buildConfig(doc map[string]any) (*Config, error) {
-	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true}
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true}
 	for k := range doc {
 		if !topKeys[k] {
 			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
@@ -568,6 +571,18 @@ func buildConfig(doc map[string]any) (*Config, error) {
 		}
 		cfg.Catalog = cat
 	}
+	// llama (after providers: explicit server names must not collide)
+	if raw, ok := doc["llama_cpp"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("llama_cpp: must be a table")
+		}
+		llama, err := fillLlama(tab, cfg.Providers)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Llama = llama
+	}
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
@@ -587,8 +602,6 @@ func buildConfig(doc map[string]any) (*Config, error) {
 
 func migrationHint(table string) string {
 	switch table {
-	case "llama_cpp":
-		return "automatic llama.cpp discovery is a later milestone; remove [llama_cpp]"
 	case "discovery_cache":
 		return "discovery persistence is a later milestone; remove [discovery_cache]"
 	case "capabilities":

@@ -848,7 +848,7 @@ func TestRetryAndCompatAgreement(t *testing.T) {
 
 func TestUnknownTopTableHint(t *testing.T) {
 	t.Setenv("TEST_UP_KEY_M2", "dummy")
-	for _, tbl := range []string{"llama_cpp", "nope"} {
+	for _, tbl := range []string{"nope"} {
 		body := minimal + "\n[" + tbl + "]\n"
 		_, err := Load(writeCfg(t, body))
 		if err == nil {
@@ -857,6 +857,13 @@ func TestUnknownTopTableHint(t *testing.T) {
 		if tbl != "nope" && !strings.Contains(err.Error(), "milestone") {
 			t.Fatalf("expected migration hint for [%s]: %v", tbl, err)
 		}
+	}
+	// [llama_cpp] is the accepted llama discovery table: an empty one
+	// falls back to the conventional local default, never a hint. The
+	// controlled env below pins the fallback chain off the real env.
+	t.Setenv("LLAMA_SERVER_URL", "")
+	if _, err := Load(writeCfg(t, minimal+"\n[llama_cpp]\n")); err != nil {
+		t.Fatalf("empty [llama_cpp] must be accepted with the local default: %v", err)
 	}
 	// [catalog] is the accepted discovery table: an empty one fails
 	// validation (url required), never a milestone hint.
