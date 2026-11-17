@@ -1,7 +1,8 @@
 # Go llama/Strata request mapper contract
 
-Status: runtime unit integrated; 452 external cases, 78 runner units, full race
-suite and vet pass. Independent review pending.
+Status: accepted runtime unit. All 452 external cases, 78 runner units, full
+eleven-package race suite and vet pass. Independent review found no reachable
+bugs; its five-package regression suite passes under race against root fixes.
 Root source review supersedes
 contradictions in the initial proposal. Ordinary bidirectional named effort is
 accepted: 432 external cases, 78 runner units, full eleven-package race suite,

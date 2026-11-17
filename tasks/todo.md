@@ -229,8 +229,12 @@ Architecture correction (priority before further feature expansion):
   Five superseded capability fixtures migrated from stable-source goldens with
   negative evidence retained; 20 independent mapper contracts integrated. Full
   race (11 packages), vet, 78 runner units, and 452/452 external cases pass;
-  independent review remains pending.
+  independent review found no reachable bugs and its regressions pass under race.
   Unknown-runtime refusal and bearer compatibility remain blocked.
+
+- [ ] Freeze Gemini-ingress reasoning-control mapping into the shared typed
+  planner (levels/off/dynamic default/budgets), preserving native Gemini and
+  other source policies; bearer compatibility stays blocked.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
