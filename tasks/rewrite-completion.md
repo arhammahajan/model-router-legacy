@@ -22,8 +22,8 @@ in `todo.md`; the current work is tracked here and in
 - [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
   supplied-value validation and key overrides. Independent config/CLI review
   found no reachable issues; regressions pass under race detection.
-- [ ] Reconcile remaining discovery-limit policy. Explicit llama fallback and
-  per-model override implementation is in progress with truthful provenance.
+- [ ] Complete review of explicit llama fallback and per-model limit overrides.
+  The runtime and an HTTP listing case verify precedence and provenance.
 - [x] Verify exact token counting and diagnostics admission. Existing transport
   and HTTP tests cover explicit disable, undeclared providers, invalid upstream
   counts, and diagnostics authorization and redaction.
@@ -31,10 +31,9 @@ in `todo.md`; the current work is tracked here and in
 ## Tool coverage
 
 - [x] Review a shared reversible tool-plan design with closed semantic types.
-- [ ] Implement namespace identity restoration across definitions, history,
-  choices, returned calls and streams. The Responses ingress runtime covers all
-  three foreign backends. The independent review finding on namespaced allowed
-  tools is fixed. The independent HTTP fixture set is pending integration.
+- [x] Restore namespace identities across definitions, history, choices,
+  returned calls and streams. Fifteen HTTP cases cover the three foreign
+  backends, including Gemini SSE and array framing, and native passthrough.
 - [ ] Implement custom/freeform tool codecs with explicit grammar losses.
   Chat to Responses now carries native custom definitions, grammars, calls and
   results. Complete and streamed HTTP cases pass, including truncation before
@@ -42,12 +41,13 @@ in `todo.md`; the current work is tracked here and in
   mismatched or unsolicited custom calls using the request's tool bindings.
   Responses ingress emulation covers Chat, Anthropic, and Gemini, including
   namespaced custom calls. It reports approximation and validates exact string
-  restoration. Chat ingress emulation to Anthropic and Gemini is in progress.
+  restoration. Chat ingress emulation to Anthropic and Gemini is integrated
+  and both HTTP fixtures pass. Independent review is in progress.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
-  Offline fake-service work is authorized; real credentials are not invented.
+  The SearXNG client is in development against a fake service.
 
 ## Release and acceptance
 

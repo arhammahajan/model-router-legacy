@@ -1,10 +1,10 @@
 {
- "_comment": "M5 fixture: a nested namespace object is not a function, so strict policy reports translation_loss 400 before any upstream IO (no reviewed mapping for that tool type).",
+ "_comment": "Nested namespaces are outside the admitted function and custom child shapes. The request fails validation before upstream I/O.",
  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"bridge-resp\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
  "expect": {
   "client_body": {
    "paths": {
-    "error.code": "translation_loss",
+    "error.code": "invalid_generation_parameter",
     "error.type": "invalid_request_error"
    }
   },
@@ -12,7 +12,10 @@
   "upstream": {
    "exact_requests": 0,
    "path": "/chat/completions"
-  }
+  },
+  "client_text_contains": [
+   "tools[0].tools[0]"
+  ]
  },
  "name": "m5_namespace_nested_type",
  "request": {
