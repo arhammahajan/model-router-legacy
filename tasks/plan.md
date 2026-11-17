@@ -231,8 +231,9 @@ and its regression tests are integrated, and generated names preserve escaped
 URL spelling. The persistence contract is the next source-grounded design unit.
 The revised persistence contract is reviewed: route-only v2, atomic restore,
 source-owned original timestamps, serialized safe saves, and bounded process
-handoff around filesystem calls. Implementation and independent restart contracts
-are next; no persistence implementation is claimed yet.
+handoff around filesystem calls. Implementation and independent restart/CLI
+contracts are delegated in isolated worktrees; no persistence implementation
+is claimed yet.
 The current suite passes 298 external cases plus 78 runner units, including the
 independently reviewed llama slice; the
 runner remains the source of truth for totals.

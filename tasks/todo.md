@@ -135,11 +135,12 @@ Architecture correction (priority before further feature expansion):
   retained worker state on rejected publication. Generated provider names also
   preserve escaped URL spelling. Independent boundary review and its regression
   tests are integrated; full nine-package race tests pass.
-- [ ] Freeze discovery-persistence contract against source and trusted registry
+- [x] Freeze discovery-persistence contract against source and trusted registry
   layers. Contract corrections are reviewed: route-only v2, one atomic restore,
   coherent original timestamps, single-writer saves, safe route strings, and
-  bounded process handoff around uninterruptible filesystem calls. Implementation
-  and independent restart contracts are next; no persistence runtime claim.
+  bounded process handoff around uninterruptible filesystem calls.
+- [ ] Implement reviewed persistence and independent restart/CLI contracts;
+  both are delegated in isolated worktrees. No persistence runtime claim yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
