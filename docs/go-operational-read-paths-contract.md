@@ -1,8 +1,7 @@
 # Go Operational Read-Paths Contract (M4 next slice)
 
-Status: revised draft for root review. No code changed. This revision
-folds the held root corrections into the normative sections below; there
-is no append-only patch trail. Implementation waits for root approval.
+Status: reviewed implementation contract. No runtime changes yet. The held
+root corrections and final ownership decisions are normative below.
 
 Scope: authenticated `GET /diagnostics` with the existing Python schema,
 readiness/discovery summaries with truthful pre-success reporting, and CLI
@@ -83,12 +82,13 @@ flags, bounded drain. Request pins one immutable snapshot.
   keys per provider (aliases included). No headers/creds/transport
   kwargs/bodies/model-metadata.
 - `_cache_status`: always `{enabled,load,write_error}` plus
-  `expired_sources` only when a decode ran and counted expiries
+  `expired_sources` after a successful loaded/empty restore (including zero)
   (`:613-614`): `{enabled,load:"disabled"|"missing"|"invalid"|
   "incompatible"|"configuration_changed"|"loaded"|"empty",
   write_error:None|"cache write failed"[,expired_sources:int]}`.
   `expired_sources` stays in `discovery_cache`, never in a llama `cached`
-  flag. Cache-hit seed: routes with `cached:true,
+  flag. Preserve Go's `load:"skipped"` for bounded/canceled FS handoff as a
+  declared extension. Cache-hit seed: routes with `cached:true,
   error:"cached discovery; live availability unverified",
   succeeded_at=wall-at,last_success=nowMono-(wall-at),last_attempt:None,
   failures:0` (`:564-607`). Restored llama servers report
@@ -166,18 +166,22 @@ store; legacy parallel paths are migrated, not kept):
 - `router.SourceEvent` (stored facts only, never derived values):
   `LastSuccess,LastAttempt,NextAttempt *Mono` (mono, optional presence;
   nil = unknown/never, never fake zero), `Failures int`,
-  `Err string` (static sanitized sentinel), `Cached bool`,
-  `SucceededAt *Wall` (wall, optional), `Loaded bool`.
+  `Err string` (static sanitized sentinel), `Cached bool` (catalog/server only).
   `Mono`/`Wall` are branded `float64` types so wall/mono can never mix.
-  No `Age/StaleAge/Stale` stored fields; no `float64/bool` catch-all.
-- `router.ServerEvent`: `URL,Provider string, Reachable bool, Mode
-  *string` (nil = unknown, never fake `"single"`),
-  `Models int, SourceEvent` (embedded per-server facts).
+  No stored ages/staleness/loaded flag or second wall-success timestamp.
+  Loaded derives from source facts/retained units; original wall success times
+  remain registry-owned (`catAt/llamaAt`, branded `Wall`).
+- `router.ServerEvent`: `Mode *string` (nil = unknown), `Models int`,
+  `SourceEvent`. Reachability/stale derive from the same `LlamaLayer` state;
+  URL/provider come from trusted config. Live counts use the same canonical
+  publication normalization; stale failures retain prior per-server counts.
 - `Registry` stages status layers next to route layers (`catEv
   LlamaAggEv`, `llamaEv map[string]ServerEvent` keyed by trusted provider
   name, `cacheEv CacheEvent{Load,WriteErr *string,Expired *int}`) under
-  the same `mu`; `PublishCatalog(entries,unmapped,atWall,catEv)` and
-  `PublishLlama(layer,atWall,aggEv,perServer)` each rebuild the snapshot
+  the same `mu`. `CatalogAttempt{Event,Success *CatalogSuccess}` distinguishes
+  failure (nil) from empty success; success carries entries/unmapped/wall time.
+  `LlamaAttempt{Layer,AtWall,Aggregate,Servers}` carries the complete fleet.
+  `CommitCatalog(attempt)` / `CommitLlama(attempt)` each rebuild the snapshot
   from retained route layers with fresh status and swap the pointer once.
   A failed attempt still publishes atomically: routes + timestamps
   retained, status updated. A partial llama fleet (some servers up, some
@@ -195,8 +199,10 @@ store; legacy parallel paths are migrated, not kept):
   manual-refresh wakeup rule (a manual refresh that owns a source wakes
   the scheduler on completion; the scheduler excludes the owned source's
   old deadline so an overdue attempt cannot spin). Mono values serialize
-  against a shared reference epoch; absent times serialize as null, never
-  `0`. Existing `Worker.Failures()/LastError()` may remain only as thin
+  against one app-owned process-relative epoch shared by registry/workers/renderers;
+  restored mono values may be negative. One injected `Clock.Sample()` returns a
+  branded wall/mono pair. Absent times are null; a real sampled zero is valid.
+  Existing `Worker.Failures()/LastError()` may remain only as thin
   snapshot selectors; duplicate mutable worker counters are removed, not
   kept as deprecated mirrors.
 - Cache: `RestoreCached` atomically publishes `cacheLoad` status +
@@ -208,6 +214,9 @@ store; legacy parallel paths are migrated, not kept):
   becomes a thin selector over the registry-owned `cacheEv`, not a mutable
   mirror. Cache write I/O never runs on network Stop/drain paths; existing
   network-Stop and `Cache.Close` guarantees are kept.
+  Cancellation may publish only a `skipped` cache-status outcome; it never
+  restores routes. Old pointer-only tests must distinguish this allowed status
+  update from forbidden late helper publication after the call has returned.
 
 ## 4. Provenance, staleness, cache (transitions + null shape)
 
@@ -225,12 +234,13 @@ store; legacy parallel paths are migrated, not kept):
   llama server: no provider, no dynamic fallback. Dynamic-only config:
   usable 0.
 - Cache restore marks `cached:true` + unverified error + wall time
-  (§1.1); `load:"loaded"|"empty"` only when rows survive validation,
+  (§1.1); `load:"loaded"` when any valid unexpired unit survives (even empty),
+  `empty` when no units survive,
   else `missing|invalid|incompatible|configuration_changed|disabled`.
   Restored-then-unrefreshed reports `reachable:false,stale:true,
   mode:None` (unknown, not `single`), same Python keys. Optional
-  `expired_sources` appears only after a decode that counted expiries;
-  otherwise the key is absent (not `0`, not synthetic).
+  `expired_sources` appears after a successful loaded/empty restore;
+  otherwise it is absent. Later write outcomes preserve this field's presence.
 - `mode` (`single|legacy|router|llama-swap` via `_llama_mode`) is a
   bounded diagnostic fact from `/props`+rows (`:104-113`); `strata` is an
   engine, never a mode. Missing `/props` falls back to `single` as a
@@ -293,7 +303,7 @@ offline no-network, no-cache FS isolation; freshness uses one pinned
 clock; cache write errors preserve source layers; full 298 baseline + 78
 runner regression accounting.
 
-## 7. Explicitly not bundled + unresolved ambiguities
+## 7. Explicitly not bundled + final ownership decisions
 
 Not bundled: full model entry, Muse/Gemini projections, affinity/session,
 token counting, retry/deadline, config migration beyond `none+keys`,
@@ -306,10 +316,11 @@ stay keyed by trusted provider name with URL in `ServerEvent.URL`;
 CLI online-check bound per source reuses startup bounds (`catalogBound`,
 `LlamaFleetBound`), no shared bound.
 
-Genuinely unresolved (evidence): whether Go's app-owned render sanitizer
-should share code with the cache-admission sanitizer beyond the corpus
-(Python keeps them separate: `_sanitize_details` vs `_cache_text`; Go
-currently mirrors the split in `cache_identity.go` vs server `sanitize`);
-exact Go `Mono` reference-epoch carrier (Python has none; wall/mono are
-kept distinct by field, and mono null-shape is `None`). No other
-ambiguity is claimed resolved.
+Share pure configured-secret extraction and text redaction, including encoded
+forms and generic credential patterns, in a neutral package; do not copy the
+cache sanitizer. Diagnostic text is redacted (controls normalized, max 4000
+characters); cache admission remains reject/omit-only with its independent
+UTF-8/ID/URL/length guards. Neither path reads process-wide secrets.
+The registry owns one injectable clock and reference epoch; all workers and
+renderers use it. Existing persistence timestamps stay wall-clock values.
+No additional root approval is required before implementing this contract.
