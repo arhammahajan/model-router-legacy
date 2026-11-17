@@ -10,7 +10,7 @@ import (
 // (Responses) or reasoning_effort (Chat). Off renders the llama native
 // chat_template_kwargs toggle; Budget renders the exact llama thinking
 // budget. Encoders alone choose the wire members: the Chat encoder renders
-// all four variants, the Responses encoder admits only Named/Absent and
+// all four variants; the Responses encoder admits only Named/Absent and
 // fails any other combination as internal misuse.
 type PlannedEffort struct {
 	kind   EffortKind
@@ -74,60 +74,88 @@ func (p PlannedEffort) Budget() (int64, bool) {
 // every non-local route. Local carries the pinned server runtime: LlamaCpp
 // maps recognized levels to native controls, Strata reuses ordinary named
 // behavior, and Unobserved never reaches the planner with a present intent
-// (the handler refuses before I/O).
+// via the Responses bridge (the handler refuses before I/O) while the
+// Gemini ingress drops a present intent as a diagnosed loss here. Responses
+// selects the Responses destination policy: Named levels stay literal even
+// on LlamaCpp, Off stays a Named "none", and explicit budgets always drop
+// (the Responses encoder admits only Named/Absent, so a Budget target
+// would be internal misuse).
 type RouteScope struct {
-	Local   bool
-	Runtime capability.LocalRuntime
+	Local     bool
+	Runtime   capability.LocalRuntime
+	Responses bool
 }
 
-// OrdinaryRoute plans with no local runtime.
+// OrdinaryRoute plans a Chat-destination request with no local runtime.
 func OrdinaryRoute() RouteScope { return RouteScope{} }
 
-// LocalRoute plans for a generated provider with the pinned runtime.
+// LocalRoute plans a Chat-destination request for a generated provider
+// with the pinned runtime.
 func LocalRoute(rt capability.LocalRuntime) RouteScope {
 	return RouteScope{Local: true, Runtime: rt}
+}
+
+// OrdinaryResponsesRoute plans a Responses-destination request with no
+// local runtime.
+func OrdinaryResponsesRoute() RouteScope { return RouteScope{Responses: true} }
+
+// LocalResponsesRoute plans a Responses-destination request for a
+// generated provider with the pinned runtime.
+func LocalResponsesRoute(rt capability.LocalRuntime) RouteScope {
+	return RouteScope{Local: true, Runtime: rt, Responses: true}
 }
 
 func droppedEffortLoss(field, reason string) Loss {
 	return Loss{Field: field, Reason: reason, Action: "dropped"}
 }
 
-// PlanEffort plans one validated effort for either OpenAI destination from
+// PlanEffort plans one validated intent for either OpenAI destination from
 // the canonical trusted capability facts. It is the single generalized
-// named-effort planner for ordinary named effort and local native
-// controls; there are no pair-owned gates. Branch ordering mirrors Python
-// reasoning.plan_reasoning: reasoning.supported=false first (none strips
-// exactly), then none's toggle gate (LlamaCpp maps directly after it;
-// ordinary/Strata also check effort/enum), then named effort checks effort
-// support and known enum before selecting the runtime mapping. Unknown
+// planner for ordinary named effort, Off, explicit budgets and local
+// native controls; there are no pair-owned gates. Branch ordering mirrors
+// Python reasoning.plan_reasoning: reasoning.supported=false first (Off
+// strips exactly), then the Unobserved local-runtime gate (present intent
+// drops; absent bypasses), then Off's toggle gate (LlamaCpp maps directly
+// for Chat, otherwise ordinary/Strata effort/enum checks), then explicit
+// Budget gates (budget-supported/min/max only, never effort gates;
+// LlamaCpp Chat maps exactly, everything else drops), then Named checks
+// (effort support plus known enum before the runtime mapping; derived
+// Llama budget tables are never gated on budget support/bounds). Unknown
 // (nil) facts are neutral; explicit false and known-enum mismatch diagnose
 // a dropped loss. A known-empty enum admits nothing. Literals are never
-// renamed, clamped, or defaulted. For LlamaCpp a recognized budget level
-// is exact; a name outside the table is a dropped loss. For Strata the
-// ordinary named behavior and literal are reused with capability checks.
-// The loss field is the closed source origin.
+// renamed, clamped, or defaulted. The loss field is the closed source
+// origin.
 func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, scope RouteScope) (PlannedEffort, []Loss) {
 	if !intent.IsPresent() {
 		return AbsentEffort(), nil
 	}
 	origin := intent.Origin()
-	level, _ := intent.Level()
-	disabled := level == "none"
-	llama := scope.Local && scope.Runtime == capability.RuntimeLlamaCpp
 
 	if caps.Supported != nil && !*caps.Supported {
-		if disabled {
+		if intent.IsNone() {
 			return AbsentEffort(), nil
 		}
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model capability is unsupported")}
 	}
 
-	if disabled {
+	// Unknown cached local runtime with a present intent: the Gemini
+	// ingress drops a diagnosed loss here (strict refuses pre-I/O, lossy
+	// continues without the control). Absent bypasses this gate above.
+	// The Responses ingress retains its existing hard preflight refusal in
+	// the bridge, so this gate is unreachable there.
+	if scope.Local && scope.Runtime == capability.RuntimeUnobserved {
+		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "local runtime is unknown; no live probe has established an engine")}
+	}
+
+	if intent.IsNone() {
 		if caps.ToggleSupported != nil && !*caps.ToggleSupported {
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model cannot disable thinking")}
 		}
-		if llama {
-			return planLlamaEffort(intent)
+		// LlamaCpp Chat maps Off directly to the native toggle. Every
+		// other combination (ordinary/Strata Chat, any Responses
+		// including LlamaCpp) checks effort/enum and emits Named "none".
+		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && !scope.Responses {
+			return OffEffortTarget(), nil
 		}
 		if caps.EffortSupported != nil && !*caps.EffortSupported {
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model's known effort values cannot express 'none'")}
@@ -138,13 +166,38 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return NamedEffortTarget("none"), nil
 	}
 
+	if budget, ok := intent.Budget(); ok {
+		if caps.BudgetSupported != nil && !*caps.BudgetSupported {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model budget control is unsupported")}
+		}
+		if caps.BudgetMin != nil && budget < *caps.BudgetMin {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "budget is outside the model's known bounds")}
+		}
+		if caps.BudgetMax != nil && budget > *caps.BudgetMax {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "budget is outside the model's known bounds")}
+		}
+		// Explicit budgets render only on confirmed LlamaCpp Chat.
+		// Ordinary Chat, Strata Chat and every Responses destination
+		// drop with a diagnosed loss (never silent, never 500 misuse).
+		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && !scope.Responses {
+			return BudgetEffortTarget(budget), nil
+		}
+		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "native thinking budget requires a native route")}
+	}
+
+	level, _ := intent.Level()
 	if caps.EffortSupported != nil && !*caps.EffortSupported {
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model capability is unsupported")}
 	}
 	if caps.EffortValues.Set && !containsEffort(caps.EffortValues.List, level) {
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "effort is outside the model's known values")}
 	}
-	if llama {
+	// Responses destinations always keep the literal (even on LlamaCpp):
+	// the Responses encoder admits only Named/Absent.
+	if scope.Responses {
+		return NamedEffortTarget(level), nil
+	}
+	if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp {
 		return planLlamaEffort(intent)
 	}
 	return NamedEffortTarget(level), nil
