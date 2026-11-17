@@ -71,6 +71,7 @@ type LlamaWorker struct {
 	models    int    // last published total, for static log lines
 	active    map[string]bool
 	retained  map[string][]router.LlamaEntry
+	cache     *CacheStore
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -256,7 +257,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 		}
 		total += len(out.entries)
 	}
-	if perr := w.reg.PublishLlama(layer); perr != nil {
+	if perr := w.reg.PublishLlama(layer, wallNow()); perr != nil {
 		w.failures++
 		w.lastErr = perr.Error()
 		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, w.models, w.failures)
@@ -264,11 +265,17 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 	}
 	// Retained worker state commits with the validated registry layer.
 	// A rejected publication must not activate a provider for later retries.
+	cache := w.cache
+	reachable := 0
 	for i, srv := range w.servers {
 		if outcomes[i].err == nil {
 			w.active[srv.name] = true
 			w.retained[srv.name] = append([]router.LlamaEntry(nil), outcomes[i].entries...)
+			reachable++
 		}
+	}
+	if cache != nil && (reachable > 0 || n == 0) {
+		cache.NotifyDirty()
 	}
 	if failed > 0 {
 		w.failures++
@@ -524,6 +531,35 @@ func errLlamaBody(err error) error {
 	default:
 		return ErrLlamaModels
 	}
+}
+
+// seedRetained installs restored per-server retention under the worker's
+// existing stateMu, marked UnreachableStale, never Reachable. Only called
+// after an accepted restore and before the first probe. Unseeded, the
+// first failed probe would see active=false and drop restored routes.
+func (w *LlamaWorker) seedRetained(inv router.DiscoveryInventory) {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	for name, unit := range inv.Llama {
+		cp := make([]router.LlamaEntry, 0, len(unit.Entries))
+		for _, e := range unit.Entries {
+			ec := router.LlamaEntry{Name: e.Name, Upstream: e.Upstream}
+			if e.Aliases != nil {
+				ec.Aliases = append([]string(nil), e.Aliases...)
+			}
+			cp = append(cp, ec)
+		}
+		w.active[name] = true
+		w.retained[name] = cp
+	}
+}
+
+// CacheAttach sets the persistence owner notified after accepted
+// publications. A nil store disables notifications.
+func (w *LlamaWorker) CacheAttach(s *CacheStore) {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	w.cache = s
 }
 
 // Start begins periodic refresh after the startup attempt. It is a no-op

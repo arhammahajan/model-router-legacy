@@ -52,6 +52,7 @@ type Worker struct {
 	lastErr   string // static sentinel text only, value-free
 	models    int    // last published counts, for static log lines
 	unmapped  int
+	cache     *CacheStore
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -134,7 +135,7 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 			err, w.models, w.unmapped, w.failures)
 		return
 	}
-	if perr := w.reg.PublishCatalog(entries, unmapped); perr != nil {
+	if perr := w.reg.PublishCatalog(entries, unmapped, wallNow()); perr != nil {
 		w.failures++
 		w.lastErr = perr.Error()
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
@@ -144,7 +145,20 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 	w.failures = 0
 	w.lastErr = ""
 	w.models, w.unmapped = len(entries), len(unmapped)
+	// Notify outside registry locks: NotifyDirty only does a non-blocking
+	// coalesced channel send and performs no I/O itself.
+	if w.cache != nil {
+		w.cache.NotifyDirty()
+	}
 	log.Printf("catalog refresh succeeded (models=%d unmapped=%d)", len(entries), len(unmapped))
+}
+
+// CacheAttach sets the persistence owner notified after accepted
+// publications. A nil store disables notifications.
+func (w *Worker) CacheAttach(s *CacheStore) {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	w.cache = s
 }
 
 // Start begins periodic refresh after the startup attempt. It is a no-op
