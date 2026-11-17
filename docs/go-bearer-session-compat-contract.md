@@ -16,7 +16,7 @@ Freeze `server.bearer_session_compat` as the smallest USEFUL complete F1-F8
 flag-admission unit. Provisional Go rejection
 (`go/internal/config/config.go:789-799`: `=true` always startup-rejected)
 stays until this contract is implemented in one later slice. No unused
-helpers behind an unrejected flag, no partial effort-ignore admitted as
+compatibility runtime behind a permanently rejected flag, no partial effort-ignore admitted as
 "complete".
 
 ## 2. Source facts (Python HEAD, stable only)
@@ -57,10 +57,18 @@ helpers behind an unrejected flag, no partial effort-ignore admitted as
   ("stay intact so duplicate identity headers still reach validation").
   Credential headers/query keys excluded upstream via
   `_DROP_REQUEST_HEADERS`/URL building. Frozen goldens (Python stdlib):
-  `"abc"` -> `6cc43f...9b827b25`; `"é"` -> bytes `"\u00e9"` ->
-  `abc393...ecb703`; `"😀"` -> bytes `"\ud83d\ude00"` (surrogate pair) ->
-  `e30439...f86e2`; `"<>&"` -> literal bytes `"<>&"` ->
-  `de0b60...436365` (no HTML escape).
+  Full SHA-256 vectors over canonical JSON string bytes:
+  - `"abc"`: `6cc43f858fbb763301637b5af970e2a46b46f461f27e5a0f41e009c59b827b25`
+  - `"\u00e9"`: `abc3932c9ec58f042750738c49034e7ee67cf556d6be86832ac3dda38decb703`
+  - `"\ud83d\ude00"`: `e30439cb87e140c0b998ad3095285abfec0294e2a8916f9a8f30d85734e6f82b`
+  - `"<>&"`: `de0b609d2f9f5af97658414422d275ed44984bc2eaa807e7ba5f308b4e436365`
+  - `"\ud800"`: `8c0c59dd0d275aadcd462a5fe12eb352cbdfeaf961eae4f85a4660521df7d2f5`
+  Parse the raw JSON string for hashing: normalize escapes to Python JSON
+  ensure_ascii output, including lowercase surrogate-pair and lone-surrogate
+  escapes. Never decode lone surrogates through Go string replacement. Stream
+  canonical bytes into SHA-256 under the existing body bound; do not buffer
+  a whole expanded body or impose a new session-ID length limit. JSON null
+  and the decoded empty string select fallback; escaped NUL is a nonempty ID.
 - F3 Chat opt-in (`app.py:204-205`, `prepare_chat`): flag +
   `ingress == openai-chat`, AFTER `_validate_ingress`. Exact
   `_SESSION.fullmatch(authorization)` (full `Bearer router-session-<uuid4>`,
@@ -81,9 +89,10 @@ helpers behind an unrejected flag, no partial effort-ignore admitted as
   `provider.session_header`; (b) configured `session_source_headers` in
   order; (c) `prompt_cache_key` body ONLY when
   `provider.session_prompt_cache_key` set; (d) `fallback` (Gemini compat
-  token) last, validated same grammar. Custom header means natives are
-  validated-but-losing unless also configured. Explicit `[]` leaves only
-  (a). Translated routes with `prompt_cache_key` affinity consume field
+  token) last, validated only if no earlier candidate won. Custom header means
+  natives are validated-but-losing unless also configured. Explicit `[]` disables
+  native header selection, not the explicit header, configured body fallback or
+  Gemini fallback. Translated routes with `prompt_cache_key` affinity consume field
   before validation (`app.py:221-224`); native passthrough preserves body.
 - F5 no-compat paths: `_dispatch` serves generation only. Compat runs on
   POST Gemini `generateContent`/`streamGenerateContent`
@@ -113,8 +122,10 @@ helpers behind an unrejected flag, no partial effort-ignore admitted as
 - F7/F8 emission (`headers.py:_session_request_headers`,
   `constants._DROP_REQUEST_HEADERS`): enabled (`session_header` set):
   consume all native identity headers, emit only
-  `provider.session_header: <selected>` or nothing. Disabled/unmarked:
-  headers pass through with ordinary values; no cross-path stripping.
+  `provider.session_header: <selected>` or nothing. Python without affinity forwards ordinary identity headers. Go preserves its
+  stricter existing isolation: reviewed identity headers are always scrubbed
+  and only a configured selected identity is emitted. Do not reverse this
+  baseline delta when adding compat.
   Credentials = `Provider.auth_headers()` (provider config only); effective
   destination is `EffectiveDialect`, auth stays provider-owned.
   Disabled effort header is still transport-stripped (DROP is
@@ -137,18 +148,18 @@ Missing: compat pre-step (strict token regex, `sessionId` ascii-hash, chat
 `router-session-*` collection, no `ensure_ascii` hash, no system merge, no
 `x-model-router-reasoning-effort` handling on Gemini ingress.
 
-## 4. Frozen semantics (Go MUST match when enabled)
+## 4. Frozen enabled semantics (including declared Go deltas)
 
 | # | Rule |
 |---|------|
-| F1 | `boolean`; `true` requires zero EFFECTIVE keys (config + env order as §2, `none` ignores env; `none`+keys conflict; `required`+zero fail stay). Violation = startup-fail value-free. `false` disables F2-F8 (inputs byte-identical downstream; effort header still transport-stripped, never validated). |
-| F2 | Gemini generation POST only: collect DISTINCT `router-session-<uuid4>` (exact `Bearer `, lowercase-UUID fullmatch) from Bearer/`x-goog-api-key`/`x-api-key`/`?key=`; `>1` distinct = 400 pre-I/O. Ordinary keys ignored. GET list/get auth-only. |
-| F3 | `sessionId`: strip always here; type-check (`string\|null`); truthy -> `agy-acp-sha256(json.dumps ensure_ascii,sort_keys)` per §2 goldens; falsy/absent -> launch token (maybe none). Native priority later in `PrepareSession`. |
-| F4 | Chat generation POST only (`/v1/chat/completions`+alias): exact fullmatch else no-op; strip + inject `x-session-id` as native-source candidate only if no native present; merge leading plain systems. Runs after ingress validation, before `PrepareSession`. |
-| F5 | Responses/Anthropic/count/GET/read: no compat step. Count forwards `Session{}`. `?key=` Gemini-only. |
-| F6 | Effort: Gemini generation ingress + header present only. Validate literal membership in RENDERED `reasoning.effort.values`; reject non-object configs + thinking presence (incl. null); native-Gemini map or 400; bridged target carries typed `ReasoningIntent` + static origin through shared `PlanEffort`/policy; header never forwarded. Flag admission requires whole path, never subset. |
-| F7 | Precedence §2-F4: explicit header > configured sources > body `prompt_cache_key` (only when enabled) > Gemini `fallback` last. Chat-injected `x-session-id` is native candidate, never fallback. `Connection` skip; `[]` leaves only (a); empty header disables all. Consume `prompt_cache_key` on translated only; native body byte-identical. |
-| F8 | Upstream: exactly one identity header or none; carriers consumed on enabled paths (`Authorization` on chat match, `sessionId` on Gemini path, `?key=` never forwarded, effort header dropped). Disabled/unmarked native traffic keeps ordinary values. Credential = provider config only. |
+| F1 | `boolean`; `true` requires zero EFFECTIVE keys (config + env order as §2, `none` ignores env; `none`+keys conflict; `required`+zero fail stay). Violation = startup-fail value-free. `false` disables compatibility interpretation/mutations only; existing affinity, native llama mapping, alias rewrite and transport policy stay active. The effort header remains stripped and unvalidated. |
+| F2 | Gemini generation POST: distinct valid carrier tokens from reviewed header/query sources; conflicting tokens reject. Consume sessionId with string/null validation, ACP canonical hash wins, otherwise token fallback. GET paths never run compat. |
+| F3 | Chat generation POST: exact marked Bearer only; strip it, inject x-session-id only if no native-name header is present, merge leading plain systems. Unmarked inputs stay untouched. |
+| F4 | Existing affinity validation and no-policy behavior stay. Connection nominations skip identity-header selection/validation; they do NOT hide credential/effort compat carriers from collection. Validate all reviewed losing headers and configured body value. |
+| F5 | Responses/Anthropic/count/GET/read: no compat step. Count passes Session{}. Query-key collection is Gemini-only. |
+| F6 | Gemini effort carrier: published literal membership; configs object/null, canonical control-key presence conflicts including null; native map or value-free400; bridged typed carrier intent through policy. Anthropic is the explicit unsupported-loss delta in section6. |
+| F7 | Explicit destination header > configured header sources > configured prompt_cache_key > Gemini fallback. Empty sources disable only native selection; body/fallback remain. Losing fallback is not validated. Chat injection is a native-source candidate, not fallback. |
+| F8 | Sole transport emission stays: one selected identity or none, provider-owned credential, consumed carriers, no request-scoped shared state. Disabled effort header remains stripped; reviewed identity headers retain existing unconditional Go scrubbing even without affinity. |
 
 ## 5. Ingress x dest matrix (compat-relevant only)
 
@@ -161,7 +172,9 @@ Missing: compat pre-step (strict token regex, `sessionId` ascii-hash, chat
 ## 6. Wire effort table + loss actions (exact, no invented budgets)
 
 Native Gemini target (direct mutation, bypasses `PlanEffort`/outbound-Gemini planner — no global migration prerequisite): `none`->`generationConfig.thinkingConfig.thinkingBudget:0`; `minimal/low/medium/high`->`thinkingLevel` UPPER (`MINIMAL/LOW/MEDIUM/HIGH`); `xhigh/max`/other published->400 "Native Gemini cannot express"; body `thinkingBudget`/`thinkingLevel` key presence (incl. null) or non-object configs->400. Preserve unrelated `RawMessage` members + exact bigints (no float64); output after mutation carries no whole-body byte-identity claim.
-Bridged Chat target: membership-checked level -> `PlanEffort(intent, caps, OrdinaryRoute|LocalRoute(llama/strata))`; off/budget/named per existing planner (unknown facts neutral, known-empty/false dropped; llama budget table only for mapped levels; `minimal` never renamed to `low`). Responses target: same with `OrdinaryResponsesRoute|LocalResponsesRoute` (named literal incl. `none`; explicit budget always dropped). Loss field = closed static origin (`reasoning_effort` for header carrier). Strict refuses pre-I/O; lossy carries `x-model-router-loss` and continues without control.
+Bridged Chat target: membership-checked level -> `PlanEffort(intent, caps, OrdinaryRoute|LocalRoute(llama/strata))`; off/budget/named per existing planner (unknown facts neutral, known-empty/false dropped; llama budget table only for mapped levels; `minimal` never renamed to `low`). Responses target: same with `OrdinaryResponsesRoute|LocalResponsesRoute` (named literal incl. `none`; explicit budget always dropped). Loss field is the closed static origin `x-model-router-reasoning-effort`,
+not the Chat-body origin. Add a dedicated carrier constructor/origin, never
+misuse the Gemini-level constructor for published xhigh/max values. Strict refuses pre-I/O; lossy carries `x-model-router-loss` and continues without control.
 Anthropic destination: NO adapter-free exact mapping exists. Python delegates to LiteLLM model-dependent budget/adaptive choice; Go forbids model-name heuristics + invented numeric tables. Frozen policy: validated header is DIAGNOSED DROPPED (`dropped`, "no reviewed Anthropic wire mapping; adapter approximation not ported"), strict 400 / lossy header+continue. This is deliberate unsupported-loss, not source parity and not silent ignore; no prior Anthropic-destination unit is required for F1-F8 completeness. Outbound-Gemini generic reasoning (non-Gemini ingress) is out of scope for this freeze.
 
 ## 7. Smallest typed boundary (proposal, no behavior change beyond F1-F8)
@@ -175,14 +188,15 @@ No ambient stores/globals/per-bridge copies, no model rewrites, no
 // router/compat.go
 type CompatFallback struct{ ID string; Has bool }
 func PrepareGeminiCompat(hdr http.Header, queryKeys []string, body []byte,
-  published []string, target string) (out []byte, fb CompatFallback,
+  published capability.OptionalStringList, target string) (out []byte, fb CompatFallback,
   effort protocol.ReasoningIntent, rerr *protocol.RouterError)
 func PrepareChatCompat(hdr http.Header, body []byte) (out []byte,
   hdrOut http.Header, rerr *protocol.RouterError)
 ```
-`published` = rendered `ReasoningFor(contract).EffortValues.List` from the
-SAME pinned `snap.RequestCapability(model,p)` used for planning (never raw
-metadata, never model-name gate). Raw `[]byte` + `json.RawMessage`
+`published` = `ReasoningFor(contract).EffortValues` from the normalized
+SAME pinned `snap.RequestCapability(model,p)` used for planning. Its semantic
+values equal Render output; do not serialize metadata or sample a clock just
+for membership. Never use raw metadata or model-name gates. Raw `[]byte` + `json.RawMessage`
 envelopes preserve unrelated subvalues/exact bigints; untouched bodies stay
 byte-identical. `PrepareGeminiCompat` validates header membership +
 shape/presence conflicts BEFORE Gemini decode; if compat effort present AND
@@ -192,15 +206,40 @@ assumption: collect across ALL casings + repeated lines; compat tokens dedup
 by SET (same token repeated is one; `>1` distinct = 400), while session
 headers keep existing duplicate-reject (any `>1` value = 400). `?key=`
 uses `r.URL.Query()["key"]` on Gemini ingress only.
+Effort headers are single-valued: reject repeated/case-variant effort fields
+rather than choose one. Compat session tokens dedup identical matches; multiple
+distinct valid matches reject, including marked Chat Authorization fields.
+Nonmatching credentials remain ordinary values. Chat native-presence checks
+include Connection-nominated and empty headers before affinity later skips or
+validates them; do not opportunistically inject a replacement. This set includes
+x-opencode-session plus the seven reviewed natives, without broadening the
+existing affinity validator's names.
+
+Effort preparation recognizes only the existing camel/snake config aliases;
+collisions reject, and thinking-control presence under either spelling conflicts
+with a carrier, even null. Preserve the selected container spelling on mutation.
+This is explicit Go alias hardening; disabled/no-carrier native bodies stay raw.
+Chat marked-body preparation validates minimal message object/role/content shape
+before merging. It never runs native through a full bridge decoder; unmarked
+native requests retain existing validation/fidelity. Translated source validation
+still runs before policy and I/O.
+
+The Anthropic unsupported destination is an explicit closed planner target,
+not a duplicate bridge-owned policy. Never create ambiguous simultaneous target
+booleans. Keep native Gemini direct mutation outside the bridge planner. This
+unit handles every enabled carrier with mutation, a typed plan, or an explicit
+policy/error; it makes no claim of Anthropic adapter-conversion parity.
+
 Seam callers: `handleGemini` (after auth/query-allowlist/body/model/snap-pin,
 before `prepareSession`): if compat-enabled call `PrepareGeminiCompat`,
-thread `fb` as `PrepareSession` fallback, thread `effort` as below; Chat
-POST handlers: if compat-enabled call `PrepareChatCompat` after ingress
-validation, before `prepareSession`. Native-Gemini: mutated body forwards
+thread `fb` as `PrepareSession` final fallback (migrate all callers, delete the old signature), thread `effort` as below; Chat
+POST handlers: if compat-enabled call `PrepareChatCompat` after the existing body/model
+checks, before `prepareSession`. Its marked-message shape guard precedes merge;
+full translated validation remains in the existing decoder. Native-Gemini: mutated body forwards
 via `serveNativeForward`. Bridged: decode -> `PlanEffort(effort OR body
 intent, caps, scope)` -> `EnforcePolicy` -> encode once. Transport already
 drops effort header unconditionally (§2-F6); no new preserve/refusal in
-native-unmarked.
+native-unmarked. Pre-existing native alias/llama and affinity behavior still applies.
 Admission deletion: DELETE `config.go:789-799` blanket `true`-reject; keep
 `type bool` check; effective-keys logic (§3, already order/dedup/`none`
 parity) stays; add `if BearerSessionCompat && len(APIKeys)>0 -> startup
@@ -209,11 +248,14 @@ fail`. Minimal bool constructor APIs only; no global cache.
 ## 8. Source vs hardening vs genuinely unresolved
 
 Source: §2 mechanics with file:line refs. Deliberate hardenings (keep):
-value-free errors/no echo, `?key=` Gemini-only, `Connection` skip,
+value-free errors/no echo, `?key=` Gemini-only, identity-only `Connection` skip,
 validate-losers, unknown-query reject, count never translated, framing
-last, Header-array duplicate hardening, unconditional effort-header strip.
-Genuinely unresolved -> frozen here (not deferred): Anthropic-dest effort
-has no safe adapter-free wire member (§6 dropped-loss is terminal policy).
+last, Header-array duplicate hardening, unconditional effort-header strip and
+existing unconditional reviewed-session-header scrub (including no-policy).
+Policy choice, not a missing-data assertion: this unit does not implement
+Anthropic adapter approximation, even when a native descriptor is known.
+Section6 dropped-loss is the terminal Go policy; no general conversion or
+model-name fallback is inferred from partial native facts.
 No other prior unit (canonical-capability render + `PlanEffort` + decode
 scopes already reviewed: 477/78/11 + independent reviews) blocks F1-F8.
 
@@ -223,7 +265,7 @@ Config: effective-keys order/env/`none`/`required`/compat-true+keys fail +
 bool-type unit (no env leakage in test). Router: strict regex/case
 (uppercase-hex + `bearer `-lowercase reject), distinct-vs-duplicate tokens,
 `?key=` non-Gemini ignored, `Connection` skip, hash goldens (unicode,
-surrogate-pair, `<>&` literal), chat strip/inject/native-wins + merge
+surrogate-pair/lone-surrogate, `<>&` literal), chat strip/inject/native-wins + merge
 edges, `[]`/disabled precedence. Protocol: membership + null-presence +
 non-object conflicts, native map/`xhigh/max` 400, bridged Chat/Responses/
 llama/strata plan + strict/lossy, Anthropic dropped-loss (strict 400, lossy
@@ -239,7 +281,7 @@ sessions keep affinity, no shared state.
 ## 10. Report
 
 - Artifact: this file only. Base `183ec16`.
-- Decisions: F1-F8 exactly per §2/§4; chat token travels as header
+- Decisions: F1-F8 per §2/§4 with the explicit Go alias and unsupported-destination deltas; chat token travels as header
   candidate; hash `ensure_ascii` goldens; effort needs rendered contract +
   existing `PlanEffort` scopes; Anthropic-dest effort = diagnosed dropped
   (terminal Go policy, §6); disabled effort header still stripped;

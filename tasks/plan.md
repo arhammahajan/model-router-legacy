@@ -299,9 +299,12 @@ reasoning controls are frozen in `docs/go-gemini-request-reasoning-contract.md`;
 the source-to-shared-planner runtime unit is integrated with 25 independent
 contracts. All 477 external cases, 78 runner tests, full race and vet pass;
 independent review found no reachable issues and its regressions pass under race.
-The bearer compatibility implementation contract is next, with remaining effort
-destination gaps explicit before admission. Cache-restored runtime
-stays unknown until a live probe; other mappings and bearer admission remain deferred.
+The bearer compatibility contract is frozen for one complete keyless F1-F8
+admission unit. Anthropic effort is deliberately diagnosed as unsupported loss;
+no adapter budget/model-name approximation is invented. Existing session/header
+isolation stays active independently of the compatibility flag. Cache-restored runtime
+stays unknown until a live probe; bearer admission is the next runtime unit and
+other reasoning mappings remain deferred.
 Full M4 parity remains incomplete.
 The accepted baseline passes 477 external cases plus 78 runner units; the
 runner remains the source of truth for totals.

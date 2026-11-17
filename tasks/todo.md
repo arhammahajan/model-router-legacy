@@ -244,9 +244,12 @@ Architecture correction (priority before further feature expansion):
   Native Gemini, Anthropic valid-control policy,
   and bearer startup rejection remain unchanged.
 
-- [ ] Close the bearer-session compatibility implementation contract against
-  the accepted capabilities/planner, identify remaining effort-destination gaps,
-  and freeze one complete F1-F8 runtime unit before flag admission.
+- [x] Close the bearer compatibility contract: F1-F8 keyless admission, raw JSON
+  canonical ACP hash goldens, carrier origin/alias rules, fallback precedence, and
+  preserved Go no-policy header isolation. Anthropic effort is an explicit
+  unsupported dropped loss, not adapter-conversion parity.
+- [ ] Implement complete keyless bearer compatibility and independent contracts
+  in one flag-admission unit, preserving existing behavior when disabled.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
