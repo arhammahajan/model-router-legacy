@@ -1,6 +1,6 @@
 # Go llama-capability contract (M4 observed-only slice, design freeze)
 
-Status: design only. No code/config/tests/fixtures.
+Status: root-reviewed implementation contract; no observed acquisition runtime yet.
 Source: stable `git show HEAD:router_metadata/__init__.py`
 (llama/local_engine/normalize/render), `HEAD:model_router/discovery.py`
 (_llama_limits/_llama_capabilities/probe/modes/props),
@@ -9,8 +9,8 @@ Owns ONLY this file. Base: local main `8f04c5b`.
 Prior slices: `docs/go-capability-contract.md` (U1-U4 read path),
 `docs/go-llama-discovery-contract.md` (availability/probe/order),
 `docs/go-bearer-session-compat-contract.md` (compat sequencing).
-Catalog review implemented, review regressions integrated; root final
-376+race underway. `server.bearer_session_compat=true` stays rejected.
+Catalog review is accepted: final 376 external cases, 78 runner tests, full
+race suite pass. `server.bearer_session_compat=true` stays rejected.
 
 ## 1. Premise (deliberate source divergence)
 
@@ -19,7 +19,7 @@ Python `llama()` ALWAYS advertises `router.llama_thinking_map`
 because Python implements the request mapping (`_apply_llama_thinking`,
 `LLAMA_THINKING_BUDGETS`, `plan_reasoning`). Go has no typed
 reasoning-effort mapper and no `Generation` effort field. Copying the
-configured enum/toggle/native-parameter without the mapper would be a
+configured enum/toggle/conversion map without the mapper would be a
 false configured claim. Native raw pass-through of user controls does
 NOT prove a Go thinking-budget map.
 First slice is therefore observed-only: honest upstream reports are
@@ -93,38 +93,52 @@ same atomic publish/wall time -> existing `Render` on one pin/one
 clock. No raw-map semantic facts, no whole-props JSON retained as
 policy, no `metadata.router` trust, no per-bridge fact store.
 
-1. **Worker-boundary observation (private, typed).** Per probed row the
-   worker builds `LlamaModelObs` (unexported fields, `discovery`
-   package): `mode` (single|legacy|router|llama-swap); `engine`
-   (llama.cpp|strata from `build_info` first word, else llama.cpp);
+1. **Worker-boundary observation (private, typed).** The neutral capability
+   package owns `LlamaModelObs` with private fields and cloning, so discovery
+   and router can carry the same closed value without accessing private fields
+   across packages. A pure boundary extractor accepts existing JSON-decoded
+   row/props input (maps allowed only there), validates and immediately closes
+   it; no raw maps survive in observations or published policy. Per probed row:
+   `mode` (single|legacy|router|llama-swap);
    `propsAvailable bool`; `propsBuild *string` (exact string only);
    `propsEndpoint` (`/props?autoload=false`); validated slices
-   (`archIn/archOut` only when `_strings`-valid, else nil = unknown);
+   (`archIn/archOut` optional validated list values: present `[]` reports all
+   modalities false; absent/invalid is unknown, never conflate them);
    `propsVision/Audio/Video *bool` (exact bool only); `legacyMulti
    *bool` (legacy + exact `"multimodal"` member); `toolsSup,
    toolsPar, effortSup *bool` (chat-template exact-bool extraction);
    `streamPresent bool`; sampling defaults as validated
    `(key,value)` pairs (invalid values dropped, not coerced);
-   limit inputs as raw validated numbers (see 5). No `[]any`/`any`
-   semantic leaf escapes this boundary.
+   selected typed limit facts and special/constraint evidence (see 5). No
+   `[]any`/`any` semantic leaf escapes this boundary. Keep `json.Number` at
+   decode so exact integers never round-trip through float64; finite integral
+   floats may become int64 only with checked range. Out-of-range integers stay
+   unknown as an explicit bounded-number hardening, never rounded capacities.
 2. **Private constructor (capability package).**
    `ObservedLlama(obs) Contract`: starts `Empty("openai-chat")`,
    applies ONLY section-2 reported/inferred rules above, sets
    `sources["llama.models"]` + `sources["llama.props"]`
-   (`retrieved_at`=publish wall when `propsAvailable`, else null;
+   (`retrieved_at`=original observation wall when `propsAvailable`, else null;
    `endpoint`, `available`, `server_build`). Router/swap modes pass
-   empty props: all props-derived leaves stay unknown. Engine is
-   recorded in `llama.props.verification`/build only when observably
-   used; it MUST NOT emit effort values/toggle/mapping in this slice.
-   Effort `values/default/native_parameter`, toggle, budget map stay
-   unknown (honest gap, section 1).
-3. **Publish/identity.** `LlamaEntry` gains only observation-carrying
-   private fields (`mode, engine, available, build, endpoint,
-   retrievedAt`) or a parallel snapshot-owned obs table keyed by
-   (provider, upstream); no new framework, no I/O read, no per-bridge
-   copy. `CommitLlama` copies obs with entries (copy-on-publish,
+   empty props: all props-derived leaves stay unknown. `propsAvailable` means
+   nonempty usable props after this mode gate, matching Python, not HTTP
+   success. Preserve exact `server_build` string or null; `llama.props` always
+   carries explicit nullable `retrieved_at`/`server_build`, `available`, endpoint,
+   and verification. Routing/configured sources retain their existing key shape.
+   Keep verification exactly `upstream report`; do not encode an engine in it.
+   Effort=true may infer native `{protocol:"openai-chat",path:"reasoning_effort"}`
+   from the explicit template report, as section 2 specifies. This describes
+   upstream native shape, not Go conversion. Effort enum/default, toggle, and
+   budget mapping remain unknown. Do not add unused engine state until a
+   mapper or another observable claim consumes it.
+3. **Publish/identity.** `LlamaEntry` carries an optional closed observation
+   value (nil means no observed evidence, including cache restore). This
+   preserves association through row filtering/collisions, aliases, hidden
+   per-server layers, and stale retention without a second keyed mutable store.
+   `CommitLlama` copies observations with entries (copy-on-publish,
    copy-on-read); render never mutates stored facts. Publish wall =
-   observation `retrieved_at` for all fresh servers in that attempt.
+   observation `retrieved_at` for all fresh servers in that attempt; stale
+   servers use their prior success wall, never the new fleet attempt time.
 4. **Read.** Listing base = observed contract (not `empty`) +
    validated overrides + `Normalize` + freshness from pinned snapshot
    (existing `LlamaDiscovery`/one clock). Raw `metadata.router`
@@ -136,12 +150,22 @@ policy, no `metadata.router` trust, no per-bridge fact store.
 
 `context_fallback` (explicit) and non-empty `limit_overrides` stay
 startup-rejected. No store-then-ignore, no new inference: this slice
-ports NO fallback/override application. Limits render only reported
-chain members (meta/status/props/defaults sources with exact
-`_limit_number` validation: bool rejected, float must be integral
-finite, minimums enforced); absent chain = unknown. Full
-`_llama_limits` projection (fallback + overrides + `fit-ctx`
-constraint) is a later unit that admits the config keys together.
+ports NO fallback/override application. Port the remaining observed chain of
+`_llama_limits` exactly: legacy max_model_len then meta.n_ctx then usable
+props defaults.n_ctx/props.n_ctx, then positive ctx-size args as inferred
+context; absent chain stays unknown rather than applying Python's configured
+fallback. Trained capacity: meta.n_ctx_train, router-only context_length, usable
+props.n_ctx_train. Hard input/output limits: meta, row, metadata, usable props,
+in that order. Output default: nested params.n_predict, defaults.n_predict,
+nested params.max_tokens, defaults.max_tokens, then predict args; minimum -2.
+Zero remains 0. -1/-2 render null with exact `special` unlimited/until_context,
+source, and reported/inferred kind; extend typed limit evidence to preserve
+this marker instead of treating a known special as unobserved. Positive
+fit-ctx args produce `limits.constraints.fit_context_min` with constraint kind;
+no other inference follows. Args use the final occurrence, including equals
+syntax; a final invalid/auto value must not revive an earlier value. Positive
+capacities require minimum 1, defaults minimum -2; bool/nonfinite/nonintegral
+values are invalid. The later full limit-policy unit admits fallback/overrides.
 Unknown/invalid/missing shapes are unknown, never false; no
 route/status gating change.
 
@@ -175,6 +199,9 @@ save/restart. Hidden per-server layers restore then re-probe.
   `_limit_number`; invalid -> unknown, never zero/false.
 - Limits provenance: winner source string exact
   (`/v1/models.meta.n_ctx`, `status.args.ctx-size`, props paths).
+- Empty valid modality lists report false; missing/invalid lists stay unknown.
+- Default 0/-1/-2 and fit-ctx retain exact value/special/source/kind; final
+  invalid args never revive an earlier positive occurrence.
 - Raw `metadata.router` injection still overwritten (unknown effort).
 - Alias/shadow/collision: canonical order, first-wins, explicit
   reserve; stale/restore/empty/timestamp/race: concurrent
@@ -196,9 +223,9 @@ stream-presence/numeric/unknown-rules. Deliberate divergences (kept):
 narrow non-string-alias skip, URL hardening, whole-probe timeouts,
 4MiB cap, no per-model fan-out. Root choices: observed-only first
 (frozen above), keep `context_fallback`/non-empty overrides rejected
-until full limits port, cache stays route-only. Genuinely open: obs
-carrier shape (`LlamaEntry` fields vs side table) and whether engine
-string lives in `verification` or dedicated `server_build` slot.
+until full limits port, cache stays route-only. Root chose a closed observation
+on each LlamaEntry and exact server_build provenance; no remaining choice blocks
+implementation. No engine-specific configured claim is admitted in this slice.
 
 ## 10. Report
 
