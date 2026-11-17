@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/model-router/model-router-go/internal/config"
-	"github.com/model-router/model-router-go/internal/router"
+	"github.com/model-router/model-router-go/internal/discovery"
 	"github.com/model-router/model-router-go/internal/server"
 )
 
@@ -64,12 +64,28 @@ func run(args []string) int {
 		cfg.Server.Port = *portOverride
 	}
 	if *validate {
+		// Offline: no worker, no catalog attempt.
 		fmt.Printf("config %s: OK (%d providers, %d models)\n", *cfgPath,
 			len(cfg.Providers), len(cfg.Models))
 		return 0
 	}
+	srv := server.New(cfg)
+	// The worker performs no I/O until the composition root below runs
+	// the first bounded refresh. Server construction stays I/O-free.
+	var worker *discovery.Worker
+	if cfg.Catalog != nil {
+		worker = discovery.NewCatalogWorker(cfg.Catalog, cfg.Providers, srv.Registry())
+	}
 	if *checkReady {
-		usable := router.New(cfg).UsableCount()
+		// One bounded catalog attempt when configured, then the
+		// existing 0/1 exit/payload shapes.
+		if worker != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
+			worker.RefreshOnce(ctx)
+			cancel()
+			worker.CloseIdleConnections()
+		}
+		usable := srv.Registry().Current().UsableCount()
 		if usable == 0 {
 			fmt.Fprintf(os.Stderr, "model-router: not ready: no models configured\n")
 			return 1
@@ -77,23 +93,48 @@ func run(args []string) int {
 		fmt.Printf("ready (%d models)\n", usable)
 		return 0
 	}
-	srv := server.New(cfg)
+	// Signal cancellation is installed BEFORE any startup I/O so a
+	// shutdown signal cancels the first probe too. Both the channel
+	// (serve/drain) and the context (startup/periodic probes) fire.
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(ch)
+	sigCtx, sigStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer sigStop()
+	if worker != nil {
+		// Startup inventory: exactly one attempt, even when
+		// refresh_seconds is 0. Failure retains (empty) routes and
+		// still serves; the error is logged with static reasons.
+		ctx, cancel := context.WithTimeout(sigCtx, catalogBound(cfg))
+		worker.RefreshOnce(ctx)
+		cancel()
+	}
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "model-router: listen: %v\n", err)
 		return 1
 	}
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(ch)
-	return serve(ln, srv, drainTimeout, ch)
+	// Periodic refresh starts only after bind, and never when
+	// refresh_seconds is 0 (Start is itself a no-op then).
+	if worker != nil {
+		worker.Start(sigCtx)
+	}
+	return serve(ln, srv, worker, drainTimeout, ch)
 }
 
-// serve blocks serving ln until stop fires, then drains bounded by timeout.
-// After the bound it force-closes remaining connections and idle upstream
-// pools. It returns the process exit code.
-func serve(ln net.Listener, srv *server.Server, timeout time.Duration, stop <-chan os.Signal) int {
+// catalogBound is the whole-attempt bound for startup/readiness probes:
+// the configured catalog timeout (finite positive by validation).
+func catalogBound(cfg *config.Config) time.Duration {
+	return time.Duration(cfg.Catalog.Timeout * float64(time.Second))
+}
+
+// serve blocks serving ln until stop fires, then stops the catalog
+// worker (canceling in-flight probes and joining before the drain
+// bound), drains bounded by timeout, and force-closes remaining
+// connections and idle upstream pools. A nil worker means no catalog.
+// It returns the process exit code.
+func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeout time.Duration, stop <-chan os.Signal) int {
 	ln = srv.LimitListener(ln)
 	httpSrv := srv.HTTPServer(ln.Addr().String())
 	serveErr := make(chan error, 1)
@@ -113,6 +154,9 @@ func serve(ln net.Listener, srv *server.Server, timeout time.Duration, stop <-ch
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if worker != nil {
+		worker.Stop()
+	}
 	_ = httpSrv.Shutdown(ctx)
 	// Forced bound: close anything still open and idle upstream pools.
 	_ = httpSrv.Close()
