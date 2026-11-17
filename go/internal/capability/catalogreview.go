@@ -8,7 +8,8 @@
 //	an exact model ID plus an effective route dialect at publication time.
 //	Outputs: a private Contract per catalog route (Empty base plus reviewed
 //	facts with kind reviewed/source go.review.<path> plus the go.review
-//	provenance source, or Empty plus no review source for unknown/mismatch).
+//	provenance source; unknown IDs have no review source and mismatched
+//	dialects retain provenance with applicable=false).
 //	No network, filesystem, clock, registry, lock, worker or snapshot
 //	access here; callers pin one Snapshot plus one Clock.Sample at render.
 //	Does NOT own: admission (config), publication/restoration (registry/
@@ -28,6 +29,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"time"
@@ -101,7 +103,7 @@ func LoadReviewAsset(raw []byte) (ReviewAsset, error) {
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != nil {
-		if err.Error() != "EOF" {
+		if err != io.EOF {
 			return ReviewAsset{}, fmt.Errorf("catalogreview: invalid bundled review asset")
 		}
 	} else {
