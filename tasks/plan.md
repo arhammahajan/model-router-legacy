@@ -214,7 +214,9 @@ precedence, default adapter spelling, explicit unsupported-kwargs rejections,
 single-credential/session isolation, and defensive snapshot copies. Independent
 boundary review is accepted with no findings. Redundant endpoint/timeout aliases
 are the next slice; equivalent values only, with divergence rejected at startup.
-The current accepted suite is 245 external cases plus 78 runner units; the
+Equivalent aliases are integrated and pass the seven-package race suite;
+independent boundary review is pending. The current accepted suite is
+254 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;

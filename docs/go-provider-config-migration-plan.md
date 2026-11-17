@@ -424,5 +424,5 @@ Implementation is integrated via `2110544`, with nine independent contracts via
 `d958a76`. `internal/endpoint.GenerationEndpoint` is the single suffix derivation;
 config compares its outputs and discards redundant aliases, while transport keeps
 its existing UpstreamURL signature. No additional Provider state was introduced.
-Full seven-package race tests and vet pass; combined conformance and independent
-boundary review are pending.
+Full seven-package race tests, vet, 254/254 external cases, and 78 runner tests
+pass. Independent boundary review is pending.

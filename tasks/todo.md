@@ -103,7 +103,7 @@ Architecture correction (priority before further feature expansion):
 - [x] Redundant legacy endpoint/timeout aliases and nine independent contracts
   integrated. One pure URL derivation serves config comparison and transport;
   aliases create no second runtime state. Divergent values fail startup.
-  Full seven-package race suite and vet pass; final conformance is running.
+  Full seven-package race suite, vet, 254/254 external cases, and 78 runner units pass.
 - [ ] Independent review of endpoint equivalence, timeout validation, and
   unchanged token-count/native/retry behavior.
 
