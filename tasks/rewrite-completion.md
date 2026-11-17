@@ -24,6 +24,9 @@ in `todo.md`; the current work is tracked here and in
   found no reachable issues; regressions pass under race detection.
 - [ ] Reconcile remaining discovery-limit policy. Explicit llama fallback and
   per-model override implementation is in progress with truthful provenance.
+- [x] Verify exact token counting and diagnostics admission. Existing transport
+  and HTTP tests cover explicit disable, undeclared providers, invalid upstream
+  counts, and diagnostics authorization and redaction.
 
 ## Tool coverage
 

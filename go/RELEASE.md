@@ -34,6 +34,9 @@ Keep the Python installation, launcher and private configuration intact.
 Validate a separate Go config, review explicit migration errors, then run Go
 on a different local port. Exercise each selected harness workflow against
 that port, including streaming, tools, session affinity and failure behavior.
+If you enable `[discovery_cache]`, give Go its own cache path before starting
+either the readiness check or the listener. Keep the Python cache path in the
+original config so rollback can reuse it.
 Offline fake-upstream conformance does not establish real-provider acceptance.
 Enable a search backend only after its binding and limits are configured and
 its deployment smoke checks pass.
