@@ -1,5 +1,5 @@
 {
-  "_comment": "F6 compat Anthropic lossy carries loss header and continues with no added controls. RED via --validate-config.",
+  "_comment": "F6 compat Anthropic lossy carries the loss header and continues with no added controls; text uses the existing Anthropic content-block encoding.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\nbearer_session_compat = true\n\n[retry]\nmax_attempts = 1\n\n[providers.anthlossy]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\ncompatibility = \"lossy\"\nsession_header = \"x-affinity\"\n\n[[models]]\nname = \"gem-ant\"\nprovider = \"anthlossy\"\nmodel = \"claude-haiku-4-5\"\n\n[capabilities.overrides.\"gem-ant\".reasoning.effort]\nsupported = true\nvalues = [\"low\"]\n",
   "expect": {
     "status": 200,
@@ -25,7 +25,8 @@
       "body": {
         "paths": {
           "model": "claude-haiku-4-5",
-          "messages.0.content": "Hi"
+          "messages.0.content.0.type": "text",
+          "messages.0.content.0.text": "Hi"
         },
         "absent": [
           "thinking",
