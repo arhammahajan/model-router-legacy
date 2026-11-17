@@ -145,6 +145,8 @@ type Config struct {
 	Retry     Retry
 	Providers map[string]*Provider
 	Models    []Model
+	// Catalog is nil when [catalog] is absent: no worker, no overhead.
+	Catalog *Catalog
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }
@@ -471,7 +473,7 @@ func isReservedSessionHeader(name, sessionHeader string) bool {
 // --- top-level build ---
 
 func buildConfig(doc map[string]any) (*Config, error) {
-	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true}
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true}
 	for k := range doc {
 		if !topKeys[k] {
 			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
@@ -554,6 +556,18 @@ func buildConfig(doc map[string]any) (*Config, error) {
 			cfg.Models = append(cfg.Models, *model)
 		}
 	}
+	// catalog (after providers: rule/model_providers providers must be known)
+	if raw, ok := doc["catalog"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("catalog: must be a table")
+		}
+		cat, err := fillCatalog(tab, cfg.Providers)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Catalog = cat
+	}
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
@@ -573,8 +587,6 @@ func buildConfig(doc map[string]any) (*Config, error) {
 
 func migrationHint(table string) string {
 	switch table {
-	case "catalog":
-		return "discovery catalogs are a later milestone; remove [catalog]"
 	case "llama_cpp":
 		return "automatic llama.cpp discovery is a later milestone; remove [llama_cpp]"
 	case "discovery_cache":
@@ -823,7 +835,7 @@ func fillProvider(name string, t map[string]any) (*Provider, error) {
 	if err := rejectUnknown(t, providerKeys, where,
 		" (Supported litellm_kwargs are headers/extra_headers and equivalent api_base/timeout aliases; "+
 			"use compatibility/timeout/headers/auth_header for other supported controls. "+
-			"Discovery and catalog tables are later milestones)"); err != nil {
+			"Discovery tables beyond [catalog] are later milestones)"); err != nil {
 		return nil, err
 	}
 	p := &Provider{Name: name, Headers: map[string]string{}, Timeout: DefaultProviderTimeout}

@@ -210,8 +210,10 @@ func (s *Server) startPreamble(w http.ResponseWriter, r *http.Request, ingress s
 	if merr != nil {
 		releaseGen()
 		// Resolve errors use the ingress shape; model_not_found maps to the
-		// ingress 404 vocabulary below.
-		if ingress == config.DialectGemini {
+		// ingress 404 vocabulary below. The catalog-unmapped fault keeps
+		// its code and operator hint on every ingress, including Gemini
+		// (the google.rpc envelope carries the code in details).
+		if ingress == config.DialectGemini && merr.Code == "model_not_found" {
 			merr = &protocol.RouterError{Status: 404, Code: "model_not_found",
 				Msg: fmt.Sprintf("models/%s is not found for API version v1beta. Call ListModels to see the list of available models.", modelName)}
 		}

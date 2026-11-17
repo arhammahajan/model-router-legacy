@@ -24,18 +24,27 @@ import (
 // Server is the configured HTTP router.
 type Server struct {
 	cfg   *config.Config
-	snap  *router.Snapshot
+	reg   *router.Registry
 	up    *transport.Client
 	mux   *http.ServeMux
 	conns chan struct{}
 	gens  chan struct{}
 }
 
-// New builds a Server from validated config.
+// New builds a Server from validated config. It performs no I/O: it
+// publishes the static snapshot and leaves catalog refresh to the
+// composition root (cmd/model-router), which owns startup inventory.
 func New(cfg *config.Config) *Server {
+	return NewWithRegistry(cfg, router.NewRegistry(cfg))
+}
+
+// NewWithRegistry builds a Server over an existing Registry. The registry
+// is shared, so catalog publications after construction are visible to
+// subsequent requests; each request still pins one snapshot.
+func NewWithRegistry(cfg *config.Config, reg *router.Registry) *Server {
 	s := &Server{
 		cfg:   cfg,
-		snap:  router.New(cfg),
+		reg:   reg,
 		up:    transport.NewClient(),
 		mux:   http.NewServeMux(),
 		conns: make(chan struct{}, cfg.Server.MaxConnections),
@@ -56,6 +65,13 @@ func New(cfg *config.Config) *Server {
 // CloseIdleConnections closes idle upstream keep-alive connections.
 func (s *Server) CloseIdleConnections() {
 	s.up.CloseIdleConnections()
+}
+
+// Registry exposes the shared route registry for the composition root
+// (catalog startup refresh and periodic workers). Request handlers pin
+// via Current; they never mutate through this handle.
+func (s *Server) Registry() *router.Registry {
+	return s.reg
 }
 
 // Handler returns the instrumented mux with handler-level admission.
@@ -247,16 +263,27 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *prot
 	return data, nil
 }
 
-// resolveModel maps a public model name to its provider route through the
-// single static snapshot: explicit name/alias first (disabled names stay
-// reserved with no dynamic fallthrough), then dynamic "provider/model-id"
-// when enabled.
+// resolveModel maps a public model name to its provider route through
+// the single pinned registry snapshot: explicit name/alias first
+// (disabled names stay reserved with no catalog or dynamic fallthrough),
+// then catalog hit, then catalog-unmapped fault, then dynamic
+// "provider/model-id" when enabled. It pins Current once per call, and
+// each request resolves once, so a generation never straddles a publish.
 func (s *Server) resolveModel(name string) (*config.Model, *config.Provider, *protocol.RouterError) {
-	if m, p, ok := s.snap.Resolve(name); ok {
+	snap := s.reg.Current()
+	m, p, fault := snap.Resolve(name)
+	switch fault {
+	case router.Found:
 		return m, p, nil
+	case router.UnmappedCatalog:
+		return nil, nil, &protocol.RouterError{Status: 404, Code: "model_endpoint_unknown",
+			Msg: fmt.Sprintf("Model %q is listed by the catalog but its endpoint compatibility "+
+				"is unknown. Configure catalog.model_providers or an explicit [[models]] route "+
+				"after reviewing the provider endpoint.", name)}
+	default: // router.DisabledReserved | router.NotFound
+		return nil, nil, &protocol.RouterError{Status: 404, Code: "model_not_found",
+			Msg: fmt.Sprintf("Model %q is not served by this router", name)}
 	}
-	return nil, nil, &protocol.RouterError{Status: 404, Code: "model_not_found",
-		Msg: fmt.Sprintf("Model %q is not served by this router", name)}
 }
 
 // --- endpoints ---
@@ -280,7 +307,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if !s.snap.Ready() {
+	if !s.reg.Current().Ready() {
 		s.writeJSON(w, 503, []byte(`{"status":"not ready"}`))
 		return
 	}
@@ -303,7 +330,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		Metadata json.RawMessage `json:"metadata"`
 	}
 	data := []modelEntry{}
-	for _, m := range s.snap.Models() {
+	for _, m := range s.reg.Current().Models() {
 		meta := m.Metadata
 		if len(meta) == 0 {
 			meta = json.RawMessage(`{}`)

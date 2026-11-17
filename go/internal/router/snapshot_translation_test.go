@@ -12,8 +12,8 @@ func TestTranslatedHeadersSnapshotIsolation(t *testing.T) {
 	// Source mutation must not leak.
 	cfg.Providers["up"].TranslatedHeaders["X-Legacy"] = "mutated"
 	cfg.Providers["up"].TranslatedHeaders["X-New"] = "mutated"
-	m, p, ok := s.Resolve("a")
-	if !ok {
+	m, p, fault := s.Resolve("a")
+	if fault != Found {
 		t.Fatal("resolve miss")
 	}
 	_ = m
@@ -28,8 +28,8 @@ func TestTranslatedHeadersSnapshotIsolation(t *testing.T) {
 	}
 	// Returned mutation must not leak.
 	p.TranslatedHeaders["X-Legacy"] = "mutated2"
-	_, p2, ok := s.Resolve("a")
-	if !ok {
+	_, p2, fault := s.Resolve("a")
+	if fault != Found {
 		t.Fatal("resolve miss")
 	}
 	if p2.TranslatedHeaders["X-Legacy"] != "v" {
@@ -40,8 +40,8 @@ func TestTranslatedHeadersSnapshotIsolation(t *testing.T) {
 func TestTranslatedHeadersNilStaysNil(t *testing.T) {
 	cfg := testConfig()
 	s := New(cfg)
-	_, p, ok := s.Resolve("a")
-	if !ok {
+	_, p, fault := s.Resolve("a")
+	if fault != Found {
 		t.Fatal("resolve miss")
 	}
 	if p.TranslatedHeaders != nil && len(p.TranslatedHeaders) != 0 {

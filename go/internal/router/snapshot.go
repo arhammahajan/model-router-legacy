@@ -12,7 +12,8 @@ import (
 	"github.com/model-router/model-router-go/internal/config"
 )
 
-// Snapshot is the immutable static routing table.
+// Snapshot is the immutable routing table: explicit static routes plus
+// catalog entries in fetch order and the catalog-unmapped ID set.
 type Snapshot struct {
 	// index resolves explicit public name or alias -> models position.
 	index map[string]int
@@ -24,8 +25,14 @@ type Snapshot struct {
 	// allowDynamic mirrors server.allow_dynamic_routes for provider/model
 	// fallback after explicit (including disabled) names are checked.
 	allowDynamic bool
-	// usable counts enabled explicit routes.
+	// usable counts enabled explicit routes plus catalog entries.
 	usable int
+	// catalog holds mapped catalog routes in fetch order (all enabled).
+	catalog []config.Model
+	// catalogIndex resolves catalog name -> catalog position.
+	catalogIndex map[string]int
+	// unmapped holds catalog IDs with no trusted provider mapping.
+	unmapped map[string]struct{}
 }
 
 // New builds an immutable snapshot from validated config. It deep-copies
@@ -37,6 +44,8 @@ func New(cfg *config.Config) *Snapshot {
 		index:        make(map[string]int, len(cfg.Models)*2),
 		providers:    make(map[string]*config.Provider, len(cfg.Providers)),
 		allowDynamic: cfg.Server.AllowDynamicRoutes,
+		catalogIndex: map[string]int{},
+		unmapped:     map[string]struct{}{},
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)
@@ -99,54 +108,73 @@ func copyProvider(p *config.Provider) *config.Provider {
 // Resolve maps a public model name to its provider route.
 //
 // Precedence: explicit name/alias first (a disabled explicit name is
-// reserved and never falls through to dynamic routing), then dynamic
+// reserved and never falls through to catalog or dynamic routing), then
+// catalog hit, then catalog-unmapped fault, then dynamic
 // "provider/model-id" when enabled. It returns fresh copies on success;
-// ok=false means 404 model_not_found in the caller's ingress envelope.
-func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, bool) {
+// the fault selects the caller's ingress envelope.
+func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, ResolveFault) {
 	if pos, found := s.index[name]; found {
 		stored := &s.models[pos]
 		if stored.Disabled {
-			return nil, nil, false
+			return nil, nil, DisabledReserved
 		}
 		p, ok := s.providers[stored.Provider]
 		if !ok {
-			return nil, nil, false
+			return nil, nil, NotFound
 		}
 		m := copyModel(*stored)
-		return &m, copyProvider(p), true
+		return &m, copyProvider(p), Found
+	}
+	if pos, found := s.catalogIndex[name]; found {
+		stored := &s.catalog[pos]
+		p, ok := s.providers[stored.Provider]
+		if !ok {
+			return nil, nil, NotFound
+		}
+		m := copyModel(*stored)
+		return &m, copyProvider(p), Found
+	}
+	if _, found := s.unmapped[name]; found {
+		return nil, nil, UnmappedCatalog
 	}
 	if s.allowDynamic {
 		if prov, id, ok := strings.Cut(name, "/"); ok {
 			if p, exists := s.providers[prov]; exists && id != "" {
 				m := config.Model{Name: name, Provider: prov, Upstream: id}
-				return &m, copyProvider(p), true
+				return &m, copyProvider(p), Found
 			}
 		}
 	}
-	return nil, nil, false
+	return nil, nil, NotFound
 }
 
-// UsableCount reports the number of enabled explicit routes. Dynamic-only
-// configurations count as zero: readiness requires at least one usable
-// named route.
+// UsableCount reports the number of enabled explicit routes plus catalog
+// entries. Dynamic-only configurations count as zero: readiness requires
+// at least one usable named route. Catalog staleness never removes usable
+// routes.
 func (s *Snapshot) UsableCount() int {
 	return s.usable
 }
 
-// Ready reports whether at least one enabled explicit route exists.
+// Ready reports whether at least one enabled explicit or catalog route
+// exists.
 func (s *Snapshot) Ready() bool {
 	return s.usable > 0
 }
 
 // Models returns deep copies of the enabled explicit routes in config
-// order for the /v1/models listing. Each call allocates fresh slices so
-// callers cannot mutate snapshot state.
+// order followed by catalog routes in fetch order, for the /v1/models
+// listing. Each call allocates fresh slices so callers cannot mutate
+// snapshot state.
 func (s *Snapshot) Models() []config.Model {
 	out := make([]config.Model, 0, s.usable)
 	for _, m := range s.models {
 		if m.Disabled {
 			continue
 		}
+		out = append(out, copyModel(m))
+	}
+	for _, m := range s.catalog {
 		out = append(out, copyModel(m))
 	}
 	return out

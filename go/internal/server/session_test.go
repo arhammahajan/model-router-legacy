@@ -306,8 +306,8 @@ func TestSessionMissingOmitAndReject(t *testing.T) {
 func TestSessionSnapshotCopiesPolicy(t *testing.T) {
 	cfg := sessionCfg(t)
 	snap := router.New(cfg)
-	m, p, ok := snap.Resolve("chat-model")
-	if !ok {
+	m, p, fault := snap.Resolve("chat-model")
+	if fault != router.Found {
 		t.Fatalf("resolve failed")
 	}
 	if p.SessionHeader != "x-session-out" || len(p.SessionSourceHeaders) != 7 {
@@ -317,8 +317,8 @@ func TestSessionSnapshotCopiesPolicy(t *testing.T) {
 	cfg.Providers["chatup"].SessionSourceHeaders[0] = "mutated"
 	p.SessionSourceHeaders[0] = "mutated"
 	_ = m
-	_, p2, ok := snap.Resolve("chat-model")
-	if !ok || p2.SessionSourceHeaders[0] == "mutated" {
+	_, p2, fault := snap.Resolve("chat-model")
+	if fault != router.Found || p2.SessionSourceHeaders[0] == "mutated" {
 		t.Fatalf("snapshot must be immutable: %+v", p2.SessionSourceHeaders)
 	}
 }

@@ -36,26 +36,26 @@ func testConfig() *config.Config {
 
 func TestExplicitAndAliasPrecedence(t *testing.T) {
 	s := New(testConfig())
-	m, p, ok := s.Resolve("a-alias")
-	if !ok || m.Name != "a" || m.Upstream != "x" || p.Name != "up" {
-		t.Fatalf("alias miss: %+v %+v %v", m, p, ok)
+	m, p, fault := s.Resolve("a-alias")
+	if fault != Found || m.Name != "a" || m.Upstream != "x" || p.Name != "up" {
+		t.Fatalf("alias miss: %+v %+v %v", m, p, fault)
 	}
-	if _, _, ok := s.Resolve("b"); ok {
+	if _, _, fault := s.Resolve("b"); fault != DisabledReserved {
 		t.Fatalf("disabled name must not resolve")
 	}
-	if _, _, ok := s.Resolve("b-alias"); ok {
+	if _, _, fault := s.Resolve("b-alias"); fault != DisabledReserved {
 		t.Fatalf("disabled alias must not resolve")
 	}
 }
 
 func TestDisabledProviderShapedAliasNoDynamicBypass(t *testing.T) {
 	s := New(testConfig())
-	if _, _, ok := s.Resolve("up/c"); ok {
+	if _, _, fault := s.Resolve("up/c"); fault != DisabledReserved {
 		t.Fatalf("disabled provider-shaped alias must not fall through to dynamic")
 	}
-	m, _, ok := s.Resolve("up/other")
-	if !ok || m.Upstream != "other" {
-		t.Fatalf("dynamic fallback broken: %+v %v", m, ok)
+	m, _, fault := s.Resolve("up/other")
+	if fault != Found || m.Upstream != "other" {
+		t.Fatalf("dynamic fallback broken: %+v %v", m, fault)
 	}
 }
 
@@ -78,25 +78,25 @@ func TestSourceMutationCannotAlterSnapshot(t *testing.T) {
 	cfg.Providers["up"].Headers["X-Custom"] = "mutated"
 	cfg.Providers["up"].BaseURL = "https://mutated.example"
 	cfg.Server.AllowDynamicRoutes = false
-	if _, _, ok := s.Resolve("mutated"); ok {
+	if _, _, fault := s.Resolve("mutated"); fault != NotFound {
 		t.Fatalf("source mutation leaked into snapshot")
 	}
-	m, p, ok := s.Resolve("a-alias")
-	if !ok || m.Name != "a" || p.Headers["X-Custom"] != "v" {
+	m, p, fault := s.Resolve("a-alias")
+	if fault != Found || m.Name != "a" || p.Headers["X-Custom"] != "v" {
 		t.Fatalf("snapshot corrupted by source mutation: %+v %+v", m, p)
 	}
 	if string(m.Metadata) != `{"context_window":200000}` || p.BaseURL != "https://up.example" {
 		t.Fatal("source metadata or endpoint mutation leaked into snapshot")
 	}
-	if _, _, ok := s.Resolve("up/other"); !ok {
+	if _, _, fault := s.Resolve("up/other"); fault != Found {
 		t.Fatal("source dynamic-routing mutation leaked into snapshot")
 	}
 }
 
 func TestReturnedValueMutationCannotAlterSnapshot(t *testing.T) {
 	s := New(testConfig())
-	m, p, ok := s.Resolve("a")
-	if !ok {
+	m, p, fault := s.Resolve("a")
+	if fault != Found {
 		t.Fatal("explicit miss")
 	}
 	m.Name = "mutated"
@@ -107,8 +107,8 @@ func TestReturnedValueMutationCannotAlterSnapshot(t *testing.T) {
 	if b := true; p.CountTokens != nil {
 		*p.CountTokens = !b
 	}
-	m2, p2, ok := s.Resolve("a-alias")
-	if !ok || m2.Name != "a" || m2.Aliases[0] != "a-alias" {
+	m2, p2, fault := s.Resolve("a-alias")
+	if fault != Found || m2.Name != "a" || m2.Aliases[0] != "a-alias" {
 		t.Fatalf("returned model mutation leaked: %+v", m2)
 	}
 	if p2.Headers["X-Custom"] != "v" || p2.SessionSourceHeaders[0] != "x-session-id" {

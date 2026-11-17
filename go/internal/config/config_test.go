@@ -848,7 +848,7 @@ func TestRetryAndCompatAgreement(t *testing.T) {
 
 func TestUnknownTopTableHint(t *testing.T) {
 	t.Setenv("TEST_UP_KEY_M2", "dummy")
-	for _, tbl := range []string{"catalog", "llama_cpp", "nope"} {
+	for _, tbl := range []string{"llama_cpp", "nope"} {
 		body := minimal + "\n[" + tbl + "]\n"
 		_, err := Load(writeCfg(t, body))
 		if err == nil {
@@ -857,6 +857,12 @@ func TestUnknownTopTableHint(t *testing.T) {
 		if tbl != "nope" && !strings.Contains(err.Error(), "milestone") {
 			t.Fatalf("expected migration hint for [%s]: %v", tbl, err)
 		}
+	}
+	// [catalog] is the accepted discovery table: an empty one fails
+	// validation (url required), never a milestone hint.
+	if _, err := Load(writeCfg(t, minimal+"\n[catalog]\n")); err == nil ||
+		strings.Contains(err.Error(), "milestone") {
+		t.Fatalf("empty [catalog] must fail validation without a milestone hint: %v", err)
 	}
 }
 

@@ -14,8 +14,8 @@ func TestSnapshotPreservesDisabledNativeSessionSources(t *testing.T) {
 		Providers: map[string]*config.Provider{"up": p},
 		Models:    []config.Model{{Name: "m", Provider: "up", Upstream: "upstream"}},
 	})
-	_, resolved, ok := s.Resolve("m")
-	if !ok {
+	_, resolved, fault := s.Resolve("m")
+	if fault != Found {
 		t.Fatal("route not resolved")
 	}
 	_, _, rerr := PrepareSession(resolved, hdr("Thread-Id", "disabled-source"), []byte(`{}`), false)
