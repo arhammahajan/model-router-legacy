@@ -169,20 +169,24 @@ func (w *LlamaWorker) LastError() string {
 // publication: reachable servers advance with fresh success facts, later
 // failures retain their last good routes as stale with retained facts,
 // and initial failures leave the provider inactive. Completion wakes the
-// scheduler; the aggregate keeps the prior last_success on partial
-// failure even though fresh servers advance their own times.
-func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
+// scheduler after unlocking, including cancellation without publication.
+// False means another attempt owns the lock, not a failed probe. The aggregate
+// keeps prior last_success on partial failure while fresh servers advance theirs.
+func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 	if !w.attemptMu.TryLock() {
-		return
+		return false
 	}
-	defer w.attemptMu.Unlock()
+	defer func() {
+		w.attemptMu.Unlock()
+		w.signalWake()
+	}()
 	select {
 	case <-w.stopCh:
-		return
+		return true
 	default:
 	}
 	if ctx.Err() != nil {
-		return
+		return true
 	}
 
 	// Stop cancels in-flight probes: link the worker lifetime into the
@@ -234,11 +238,11 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 	defer w.stateMu.Unlock()
 	select {
 	case <-w.stopCh:
-		return
+		return true
 	default:
 	}
 	if reqCtx.Err() != nil {
-		return // explicit cancellation: no partial publication
+		return true // explicit cancellation: no partial publication
 	}
 
 	priorEv := w.reg.ServerEvents()
@@ -338,8 +342,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 			Err:         w.sanitize(perr.Error()),
 		}, priorEv)
 		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, total, failures)
-		w.signalWake()
-		return
+		return true
 	}
 	// Retained routing state commits with the validated registry layer.
 	// A rejected publication must not activate a provider for later retries.
@@ -358,11 +361,10 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 	if failed > 0 {
 		log.Printf("llama refresh partial: %d of %d servers unreachable (models=%d failures=%d)",
 			failed, n, total, agg.Failures)
-		w.signalWake()
-		return
+		return true
 	}
 	log.Printf("llama refresh succeeded (servers=%d models=%d)", n, total)
-	w.signalWake()
+	return true
 }
 
 // signalWake wakes the scheduler after a completed attempt.
@@ -665,83 +667,4 @@ func (w *LlamaWorker) CacheAttach(s *CacheStore) {
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()
 	w.cache = s
-}
-
-// Start begins periodic refresh after the startup attempt. It is a no-op
-// when RefreshSeconds==0 and idempotent otherwise: a second call while
-// started returns without spawning, even after the first loop is canceled.
-func (w *LlamaWorker) Start(ctx context.Context) {
-	w.stateMu.Lock()
-	if w.refresh == 0 || w.started {
-		w.stateMu.Unlock()
-		return
-	}
-	select {
-	case <-w.stopCh:
-		w.stateMu.Unlock()
-		return
-	default:
-	}
-	w.started = true
-	w.stateMu.Unlock()
-	go w.loop(ctx)
-}
-
-func (w *LlamaWorker) loop(ctx context.Context) {
-	defer close(w.loopDone)
-	for {
-		delay := w.waitDelay()
-		timer := time.NewTimer(delay)
-		select {
-		case <-w.stopCh:
-			timer.Stop()
-			return
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-w.wake:
-			timer.Stop()
-			continue // re-read the published deadline after completion
-		case <-timer.C:
-		}
-		w.RefreshOnce(ctx)
-	}
-}
-
-// waitDelay is the minimal wait seam: the published aggregate
-// next_attempt minus now, the interval when unpublished, never negative.
-func (w *LlamaWorker) waitDelay() time.Duration {
-	now := w.clock.Sample().Mono
-	if next := w.reg.LlamaAggregate().NextAttempt; next != nil {
-		if *next <= now {
-			return 0
-		}
-		return time.Duration(float64(*next-now) * float64(time.Second))
-	}
-	return time.Duration(w.refresh * float64(time.Second))
-}
-
-// Stop is idempotent: it cancels in-flight startup/periodic probes and
-// joins the loop and the current attempt before returning, so no
-// publication races shutdown. It never touches the registry pointer
-// beyond what RefreshOnce already published.
-func (w *LlamaWorker) Stop() {
-	w.stopOnce.Do(func() { close(w.stopCh) })
-	w.stateMu.Lock()
-	started := w.started
-	w.stateMu.Unlock()
-	if started {
-		<-w.loopDone
-	}
-	// Join an in-flight attempt; its request context is already canceled
-	// above, so the per-server probe bounds (not the drain bound) release
-	// promptly.
-	w.attemptMu.Lock()
-	w.attemptMu.Unlock()
-}
-
-// CloseIdleConnections releases the llama client's idle keep-alive pool
-// (readiness probes and shutdown paths).
-func (w *LlamaWorker) CloseIdleConnections() {
-	w.client.CloseIdleConnections()
 }

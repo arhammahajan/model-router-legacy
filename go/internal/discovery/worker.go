@@ -101,20 +101,24 @@ func (w *Worker) LastError() string {
 // entries, unmapped IDs, wall time and a cleared status in one
 // publication; on failure it retains routes, wall times and unmapped IDs
 // while updating status. A valid empty catalog replaces: emptiness is
-// success. Completion wakes the scheduler; cancellation publishes
-// nothing and wakes nothing.
-func (w *Worker) RefreshOnce(ctx context.Context) {
+// success. Every owner completion wakes the scheduler after unlocking;
+// cancellation publishes nothing. False means another attempt owns the lock,
+// not a failed probe.
+func (w *Worker) RefreshOnce(ctx context.Context) bool {
 	if !w.attemptMu.TryLock() {
-		return
+		return false
 	}
-	defer w.attemptMu.Unlock()
+	defer func() {
+		w.attemptMu.Unlock()
+		w.signalWake()
+	}()
 	select {
 	case <-w.stopCh:
-		return
+		return true
 	default:
 	}
 	if ctx.Err() != nil {
-		return
+		return true
 	}
 
 	// Stop cancels in-flight probes: link the worker lifetime into the
@@ -137,11 +141,11 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 
 	select {
 	case <-w.stopCh:
-		return
+		return true
 	default:
 	}
 	if reqCtx.Err() != nil {
-		return // explicit cancellation: no partial publication
+		return true // explicit cancellation: no partial publication
 	}
 
 	prior := w.reg.CatalogEvent()
@@ -191,14 +195,12 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		_ = w.reg.CommitCatalog(fallback)
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
 			perr, len(entries), len(unmapped), failures)
-		w.signalWake()
-		return
+		return true
 	}
 	if err != nil {
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
 			err, len(entries), len(unmapped), attempt.Event.Failures)
-		w.signalWake()
-		return
+		return true
 	}
 	// Notify outside registry locks: NotifyDirty only does a non-blocking
 	// coalesced channel send and performs no I/O itself.
@@ -209,7 +211,7 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		cache.NotifyDirty()
 	}
 	log.Printf("catalog refresh succeeded (models=%d unmapped=%d)", len(entries), len(unmapped))
-	w.signalWake()
+	return true
 }
 
 func copyOutEntries(entries []router.CatalogEntry) []router.CatalogEntry {
@@ -294,7 +296,16 @@ func (w *Worker) loop(ctx context.Context) {
 			continue // re-read the published deadline after completion
 		case <-timer.C:
 		}
-		w.RefreshOnce(ctx)
+		if !w.RefreshOnce(ctx) {
+			// A manual owner will wake us after unlocking, even if canceled.
+			select {
+			case <-w.stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-w.wake:
+			}
+		}
 	}
 }
 
