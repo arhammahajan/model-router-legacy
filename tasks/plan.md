@@ -209,7 +209,10 @@ contracts). After the accepted response/event IR architecture gate, the next
 implementation slice is the portable legacy provider header subset and default
 adapter spelling, as scoped in docs/go-provider-config-migration-plan.md §10.
 Endpoint overrides, SDK controls, YAML, and per-route dialect remain separate.
-The current accepted suite is 234 external cases plus 78 runner units; the
+The header-only legacy provider slice is integrated: translated-only header
+precedence, default adapter spelling, explicit unsupported-kwargs rejections,
+single-credential/session isolation, and defensive snapshot copies. Independent
+boundary review is pending. The current accepted suite is 245 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;

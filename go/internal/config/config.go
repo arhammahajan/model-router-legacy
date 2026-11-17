@@ -820,8 +820,8 @@ var nativeSessionSources = map[string]bool{
 func fillProvider(name string, t map[string]any) (*Provider, error) {
 	where := "providers." + name
 	if err := rejectUnknown(t, providerKeys, where,
-		" (LiteLLM-era options such as litellm_kwargs have no portable mapping; "+
-			"use compatibility/timeout/headers/auth_header instead. "+
+		" (Only litellm_kwargs.headers/extra_headers have a portable mapping here; "+
+			"use compatibility/timeout/headers/auth_header for other supported controls. "+
 			"Discovery and catalog tables are later milestones)"); err != nil {
 		return nil, err
 	}

@@ -155,10 +155,18 @@ table, served on `GET /v1/models`), `enabled` (boolean, defaults true).
 the model list and readiness count. Per-route `dialect` overrides remain
 startup rejections; declare the route under a matching-dialect provider.
 
-Any other table (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`,
-`[capabilities.*]`, …) or unknown key — including `litellm_kwargs` and other
-LiteLLM-era options — is a **startup error with a migration hint**, never a
-silent ignore.
+Providers also accept `litellm_kwargs.headers` and `extra_headers` for translated
+traffic only. Header precedence is case-insensitive: legacy `headers`, then
+`extra_headers`, then provider `headers`, then the selected credential/session.
+Native forwarding and token counting ignore the legacy maps. All configured
+values validate even when overridden; static session identities remain forbidden.
+`litellm_provider`, when present, must match the dialect default (`openai` for
+both OpenAI dialects, `anthropic`, or `gemini`); it does not load an adapter.
+
+Other legacy kwargs, including endpoint/timeout overrides, credentials, retries,
+and SDK controls, remain startup errors with migration hints. Other unsupported
+tables (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`, `[capabilities.*]`, …)
+and unknown keys also fail startup rather than being silently ignored.
 
 ## Translation scope (Chat ↔ Anthropic)
 

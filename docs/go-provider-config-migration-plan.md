@@ -392,3 +392,11 @@ api_base/timeout mappings, credentials in kwargs, retries, SDK controls, and all
 other kwargs remain explicitly rejected until their separate endpoint slice.
 Do not silently accept an unsupported key or flatten translated headers into
 native provider headers. YAML and per-route dialect overrides remain deferred.
+
+Implementation status: the header-only slice is integrated via `94c5504` and
+the eleven independent contracts via `b2fac92`. `Provider.TranslatedHeaders`
+retains only the merged legacy maps, separate from native `Headers`;
+`OutboundHeaders` applies them only when ingress differs from destination,
+before provider headers and existing auth/session emission. Snapshots copy the
+new map on ingest and return. Full six-package race tests, vet, 245/245 external
+cases, and 78 runner units pass. Independent boundary review remains pending.

@@ -93,11 +93,11 @@ Architecture correction (priority before further feature expansion):
   complete and stream source rows use shared IR, and native bypass is unchanged.
   Audit regressions integrated; obsolete pair validation/args/framing helpers
   and their dead sort helper removed. Operational parity work can resume.
-- [ ] M4 portable legacy provider headers/default adapter: implementation and
-  independent external contracts delegated; legacy headers affect translation
+- [x] M4 portable legacy provider headers/default adapter: implementation and
+  eleven independent contracts integrated. Legacy headers affect translation
   only, preserve native behavior, and use the shared transport emission seam.
-  Eleven independent contracts are ready but held outside main until the
-  implementation lands (ten new-key red cases plus one passing control).
+  Full race suite, vet, 245/245 external cases, and 78 runner units pass.
+- [ ] Independent review of the legacy header config/transport/snapshot boundary.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
@@ -275,5 +275,5 @@ integrated and independently accepted.
   precedence, duplicate/value validation, single upstream identity, and
   native-preserved/translated-consumed prompt-cache fallback. Bearer-session
   compatibility remains a separate deferred feature.
-- [ ] Resolve native-versus-translated legacy provider configuration
-  semantics before implementing the portable `litellm_kwargs` subset.
+- [ ] Resolve the remaining native-versus-translated endpoint/timeout override
+  semantics; the portable legacy header subset is implemented separately.
