@@ -49,6 +49,14 @@ func EncodeAnthropicRequest(g *Generation, upstreamModel string) ([]byte, *Route
 	if len(g.Tools) > 0 {
 		tools := make([]any, 0, len(g.Tools))
 		for _, t := range g.Tools {
+			if t.IsCustom() {
+				entry := map[string]any{"name": t.Name, "input_schema": json.RawMessage(emulatedCustomSchema())}
+				if desc := emulatedCustomDescription(t.Description, t.Format); desc != "" {
+					entry["description"] = desc
+				}
+				tools = append(tools, entry)
+				continue
+			}
 			entry := map[string]any{"name": t.Name, "input_schema": json.RawMessage(t.Schema)}
 			if t.Description != "" {
 				entry["description"] = t.Description
@@ -146,6 +154,21 @@ func encodeAnthropicMessages(msgs []Message) ([]any, []any, *RouterError) {
 				blocks = append(blocks, map[string]any{"type": "text", "text": t.Text})
 			}
 			for _, tc := range m.ToolCalls {
+				if tc.IsCustom {
+					encoded, rerr := encodeCustomArgs(tc.CustomInput, DefaultLimits())
+					if rerr != nil {
+						return nil, nil, rerr
+					}
+					entry := map[string]any{"type": "tool_use", "name": tc.Name, "input": encoded}
+					if tc.ID != "" {
+						entry["id"] = tc.ID
+					} else {
+						return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+							Msg: fmt.Sprintf("'messages[%d].tool_calls' history entries require stable IDs", i)}
+					}
+					blocks = append(blocks, entry)
+					continue
+				}
 				// Arguments were validated as a JSON object at decode time
 				// and preserved as compact raw JSON: embed them verbatim so
 				// large integers and number literals survive exactly.

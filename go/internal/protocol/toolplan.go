@@ -45,7 +45,9 @@ type ToolBinding struct {
 // Custom entries track native freeform tool names (Chat ingress custom
 // vertical) with their source origins; they do not affect Empty, which
 // remains namespace-only so native custom restoration stays typed without
-// a wrapping plan.
+// a wrapping plan. Emulated customs track Responses ingress freeform tools
+// (approximated as string functions upstream); they do affect Empty because
+// restoration must run even for plain (non-namespaced) customs.
 type ToolPlan struct {
 	bindings     []ToolBinding
 	byAlias      map[string]ToolIdentity
@@ -53,6 +55,7 @@ type ToolPlan struct {
 	origins      map[string]string
 	declarations []ToolDeclaration
 	customNative map[string]string
+	emuCustom    map[string]ToolIdentity
 }
 
 // IsNativeCustom reports whether name is a native custom tool for this plan.
@@ -82,10 +85,11 @@ func (p *ToolPlan) Bindings() []ToolBinding {
 	return append([]ToolBinding(nil), p.bindings...)
 }
 
-// Empty reports whether the plan carries no namespace bindings (nil plan
-// counts as empty and restores nothing).
+// Empty reports whether the plan carries no namespace bindings and no
+// emulated customs (nil plan counts as empty and restores nothing).
+// Native custom entries do not affect emptiness (see struct comment).
 func (p *ToolPlan) Empty() bool {
-	return p == nil || (len(p.bindings) == 0 && !p.hasNamespaceDeclarations())
+	return p == nil || (len(p.bindings) == 0 && len(p.emuCustom) == 0 && !p.hasNamespaceDeclarations())
 }
 
 // AliasFor returns the flattened alias for a source identity, if bound.
@@ -229,16 +233,27 @@ func (b *ToolPlanBuilder) Build() *ToolPlan {
 	for k, v := range b.customNative {
 		custom[k] = v
 	}
-	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...), customNative: custom}
+	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...), customNative: custom, emuCustom: map[string]ToolIdentity{}}
 }
 
 // RestoreResponse maps flattened upstream tool identities back onto source
 // identities using only the binding table. Unknown aliases pass through
 // untouched (plain or model-hallucinated names); call IDs stay opaque and
-// arguments stay exact. A nil/empty plan returns the response unchanged.
+// arguments stay exact. Emulated Responses customs decode their single
+// {"content":string} wrapper into CustomCallItems; malformed wrappers or
+// mismatched native customs fail closed. A nil/empty plan returns the
+// response unchanged.
 func (p *ToolPlan) RestoreResponse(resp Response) (Response, *RouterError) {
 	if p.Empty() {
 		return resp, nil
+	}
+	if p.HasEmulatedCustom() {
+		for _, it := range resp.Items {
+			if _, ok := it.(CustomCallItem); ok {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream response feature \"response.output.custom_tool_call\" has no representation"}
+			}
+		}
 	}
 	out := resp
 	items := make([]ResponseItem, 0, len(resp.Items))
@@ -246,6 +261,18 @@ func (p *ToolPlan) RestoreResponse(resp Response) (Response, *RouterError) {
 		call, ok := it.(ToolCallItem)
 		if !ok {
 			items = append(items, it)
+			continue
+		}
+		if src, bound := p.emuCustom[call.Name]; bound {
+			input, rerr := decodeCustomArgs(call.Arguments, DefaultLimits())
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			restored, rerr := NewCustomCallItem(call.ID, call.CallID, src.Namespace, src.Name, input)
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			items = append(items, restored)
 			continue
 		}
 		src, bound := p.byAlias[call.Name]
@@ -330,12 +357,15 @@ type restoringDecoder struct {
 	plan  *ToolPlan
 }
 
-// WrapDecoder returns a StreamDecoder that restores namespace identities on
-// tool BlockOpen events. A nil/empty plan returns the inner decoder
-// unchanged. Close passes through without extra reads.
-func (p *ToolPlan) WrapDecoder(inner StreamDecoder) StreamDecoder {
+// WrapDecoder returns a StreamDecoder that restores namespace identities
+// and emulated Responses customs on tool blocks. A nil/empty plan returns
+// the inner decoder unchanged. Close passes through without extra reads.
+func (p *ToolPlan) WrapDecoder(inner StreamDecoder, lim Limits) StreamDecoder {
 	if p.Empty() || inner == nil {
 		return inner
+	}
+	if p.HasEmulatedCustom() {
+		return &emulatedStreamDecoder{inner: inner, plan: p, lim: lim, bufs: map[ItemID]*emuStreamBuf{}}
 	}
 	return &restoringDecoder{inner: inner, plan: p}
 }

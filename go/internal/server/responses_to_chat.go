@@ -238,18 +238,40 @@ func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.Ra
 		}
 		return entry
 	}
+	customEntry := func(t protocol.ToolDef, name string) map[string]any {
+		entry := map[string]any{"type": "custom", "name": name}
+		if t.Description != "" {
+			entry["description"] = t.Description
+		}
+		if t.Format != nil {
+			if t.Format.Type == "grammar" {
+				entry["format"] = map[string]any{"type": "grammar", "syntax": t.Format.Syntax, "definition": t.Format.Definition}
+			} else {
+				entry["format"] = map[string]any{"type": "text"}
+			}
+		}
+		return entry
+	}
 	tools := make([]any, 0, len(gen.Tools))
 	if declarations := gen.ToolPlan.Declarations(); len(declarations) > 0 {
 		for _, declaration := range declarations {
 			if declaration.Namespace == "" {
 				t := gen.Tools[declaration.Start]
-				tools = append(tools, functionEntry(t, t.Name))
+				if t.IsCustom() {
+					tools = append(tools, customEntry(t, t.Name))
+				} else {
+					tools = append(tools, functionEntry(t, t.Name))
+				}
 				continue
 			}
 			children := make([]any, 0, declaration.Count)
 			for _, t := range gen.Tools[declaration.Start : declaration.Start+declaration.Count] {
 				source, _ := gen.ToolPlan.SourceFor(t.Name)
-				children = append(children, functionEntry(t, source.Name))
+				if t.IsCustom() {
+					children = append(children, customEntry(t, source.Name))
+				} else {
+					children = append(children, functionEntry(t, source.Name))
+				}
 			}
 			group := map[string]any{"type": "namespace", "name": declaration.Namespace, "tools": children}
 			if declaration.HasDescription {
@@ -259,7 +281,11 @@ func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.Ra
 		}
 	} else {
 		for _, t := range gen.Tools {
-			tools = append(tools, functionEntry(t, t.Name))
+			if t.IsCustom() {
+				tools = append(tools, customEntry(t, t.Name))
+			} else {
+				tools = append(tools, functionEntry(t, t.Name))
+			}
 		}
 	}
 	toolsRaw, _ = json.Marshal(tools)
@@ -273,10 +299,19 @@ func responsesRequestEcho(gen *protocol.Generation) (toolsRaw, choiceRaw json.Ra
 		case "any":
 			choice = "required"
 		case "specific":
-			selected := map[string]any{"type": "function", "name": gen.Choice.Name}
+			kind := "function"
+			if gen.Choice.IsCustomChoice() {
+				kind = "custom"
+			}
+			selected := map[string]any{"type": kind, "name": gen.Choice.Name}
 			if source, ok := gen.ToolPlan.SourceFor(gen.Choice.Name); ok {
 				selected["name"] = source.Name
 				selected["namespace"] = source.Namespace
+			} else if emu, ok := gen.ToolPlan.EmulatedSource(gen.Choice.Name); ok && emu.Namespace != "" {
+				// Plain emu map covers namespaced customs when declarations
+				// are absent; SourceFor already covers the declared case.
+				selected["name"] = emu.Name
+				selected["namespace"] = emu.Namespace
 			}
 			choice = selected
 		}

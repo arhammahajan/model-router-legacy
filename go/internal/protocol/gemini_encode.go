@@ -53,6 +53,14 @@ func EncodeGeminiRequest(g *Generation) ([]byte, *RouterError) {
 	if len(g.Tools) > 0 {
 		decls := make([]any, 0, len(g.Tools))
 		for _, t := range g.Tools {
+			if t.IsCustom() {
+				entry := map[string]any{"name": t.Name, "parametersJsonSchema": json.RawMessage(append(json.RawMessage(nil), emulatedCustomSchema()...))}
+				if desc := emulatedCustomDescription(t.Description, t.Format); desc != "" {
+					entry["description"] = desc
+				}
+				decls = append(decls, entry)
+				continue
+			}
 			schema := t.Schema
 			if len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object"}`)
@@ -194,6 +202,16 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 				if strings.TrimSpace(tc.ID) == "" {
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: fmt.Sprintf("'messages[%d].tool_calls' history entries require stable IDs", i)}
+				}
+				if tc.IsCustom {
+					encoded, rerr := encodeCustomArgs(tc.CustomInput, DefaultLimits())
+					if rerr != nil {
+						return nil, nil, rerr
+					}
+					fc := map[string]any{"name": tc.Name, "args": json.RawMessage(append(json.RawMessage(nil), encoded...))}
+					fc["id"] = tc.ID
+					parts = append(parts, map[string]any{"functionCall": fc})
+					continue
 				}
 				args := tc.Arguments
 				if len(args) == 0 {

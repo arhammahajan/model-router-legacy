@@ -129,8 +129,8 @@ func BuildResponsesNamespacePlan(top map[string]json.RawMessage) (*ToolPlan, []m
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: childOrigin + ".type must be a string"}
 				}
 			}
-			if childType != "" && childType != "function" {
-				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: childOrigin + ": only function namespace children have a bridge mapping"}
+			if childType != "" && childType != "function" && childType != "custom" {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration, Msg: childOrigin + ": only function and custom namespace children have a bridge mapping"}
 			}
 			_ = json.Unmarshal(child["name"], &childName)
 			if err := validateToolName(childName); err != nil {
@@ -155,7 +155,7 @@ func BuildResponsesNamespacePlan(top map[string]json.RawMessage) (*ToolPlan, []m
 	for i, item := range history {
 		var typ string
 		_ = json.Unmarshal(item["type"], &typ)
-		if typ != "function_call" {
+		if typ != "function_call" && typ != "custom_tool_call" {
 			continue
 		}
 		raw, hasNS := item["namespace"]

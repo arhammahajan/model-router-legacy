@@ -42,7 +42,7 @@ func (t *AnthropicToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, 
 	frames := NewSSEFrameReader(r, t.Limits)
 	var dec StreamDecoder = NewAnthropicStreamDecoder(t.Limits)
 	if t.Plan != nil {
-		dec = t.Plan.WrapDecoder(dec)
+		dec = t.Plan.WrapDecoder(dec, t.Limits)
 	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)

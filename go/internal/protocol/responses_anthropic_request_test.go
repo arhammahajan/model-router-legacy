@@ -306,9 +306,24 @@ func TestRFAHistoryIdentity(t *testing.T) {
 	if rerr != nil || len(losses) != 0 || g.ToolPlan == nil || g.Messages[0].ToolCalls[0].Name != NamespaceAlias("ns", "a") {
 		t.Fatalf("namespaced history must retain its explicit binding: %v %v", rerr, losses)
 	}
-	// Hosted and custom types still have no bridge mapping.
+	// Hosted types still have no bridge mapping; custom tools are now
+	// emulated as string functions with an approximated loss.
 	decodeRFAExpect(t, `{"model":"m","input":"Hi","tools":[{"type":"web_search_preview"}]}`, 400, CodeInvalidGeneration)
-	decodeRFAExpect(t, `{"model":"m","input":"Hi","tools":[{"type":"custom","name":"c"}]}`, 400, CodeInvalidGeneration)
+	_, losses, rerr = DecodeResponsesForAnthropic([]byte(`{"model":"m","input":"Hi","tools":[{"type":"custom","name":"c"}]}`), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("custom must decode as emulated: %v", rerr)
+	}
+	if len(losses) == 0 {
+		t.Fatalf("custom must report approximation: %v", losses)
+	}
+	for _, l := range losses {
+		if l.Action != "approximated" {
+			t.Fatalf("custom loss must be approximated: %+v", losses)
+		}
+	}
+	if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
+		t.Fatalf("strict must refuse custom emulation: %v", rerr)
+	}
 }
 
 func TestRFAMediaReasoningRefused(t *testing.T) {

@@ -45,6 +45,19 @@ func EncodeChatRequest(gen *Generation, planned PlannedEffort, upstreamModel str
 	if len(gen.Tools) > 0 {
 		tools := make([]any, 0, len(gen.Tools))
 		for _, t := range gen.Tools {
+			if t.IsCustom() {
+				entry := map[string]any{
+					"name": t.Name,
+					"parameters": json.RawMessage(
+						append(json.RawMessage(nil), emulatedCustomSchema()...),
+					),
+				}
+				if desc := emulatedCustomDescription(t.Description, t.Format); desc != "" {
+					entry["description"] = desc
+				}
+				tools = append(tools, map[string]any{"type": "function", "function": entry})
+				continue
+			}
 			entry := map[string]any{
 				"name": t.Name,
 				"parameters": json.RawMessage(
@@ -168,6 +181,21 @@ func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 			if len(m.ToolCalls) > 0 {
 				calls := make([]any, 0, len(m.ToolCalls))
 				for _, tc := range m.ToolCalls {
+					if tc.IsCustom {
+						encoded, rerr := encodeCustomArgs(tc.CustomInput, DefaultLimits())
+						if rerr != nil {
+							return nil, rerr
+						}
+						calls = append(calls, map[string]any{
+							"id":   tc.ID,
+							"type": "function",
+							"function": map[string]any{
+								"name":      tc.Name,
+								"arguments": string(encoded),
+							},
+						})
+						continue
+					}
 					args := tc.Arguments
 					if len(args) == 0 {
 						args = json.RawMessage("{}")

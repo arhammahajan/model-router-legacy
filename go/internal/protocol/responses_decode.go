@@ -265,6 +265,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 
 	// input: string shorthand or an ordered array of items. Item order is
 	// preserved one-to-one in the IR; each item becomes exactly one message.
+	customResults := map[string]bool{}
 	if rawInput, ok := top["input"]; ok && !isNull(rawInput) {
 		var single string
 		if err := json.Unmarshal(rawInput, &single); err == nil {
@@ -282,7 +283,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: fmt.Sprintf("'input[%d]' must be an input item object", i)}
 				}
-				m, rerr := decodeResponsesInputItem(i, item, lose, lim, nsPlan)
+				m, rerr := decodeResponsesInputItem(i, item, lose, lim, nsPlan, customResults)
 				if rerr != nil {
 					return nil, nil, rerr
 				}
@@ -295,11 +296,11 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			Msg: "'input' must contain at least one translatable message"}
 	}
 
-	// tools: ordinary JSON-schema function tools, flattened from Responses
-	// namespace groups (tools[i].tools[j]) into collision-safe aliases.
-	// Origins retain tools[i] vs tools[i].tools[j] for losses. Hosted,
-	// versioned, and custom tools have no bridge mapping for these
-	// destinations and are rejected specifically, in both modes.
+	// tools: ordinary JSON-schema function tools plus emulated freeform
+	// custom tools, flattened from Responses namespace groups
+	// (tools[i].tools[j]) into collision-safe aliases. Origins retain
+	// tools[i] vs tools[i].tools[j] for losses. Hosted and versioned tools
+	// have no bridge mapping and are rejected specifically, in both modes.
 	names := make(map[string]bool, len(flatTools))
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		for i, item := range flatTools {
@@ -311,6 +312,39 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			origin, hasOrigin := nsPlan.OriginFor(flatPath)
 			if !hasOrigin {
 				origin = flatPath
+			}
+			var typ string
+			if rawT, ok := item["type"]; ok && !isNull(rawT) {
+				_ = json.Unmarshal(rawT, &typ)
+			}
+			if typ == "custom" {
+				name, desc, format, rerr := parseResponsesCustomSpec(origin, item, lim)
+				if rerr != nil {
+					return nil, nil, rerr
+				}
+				// The flattened wire name is the upstream alias; the
+				// source identity comes from the namespace binding when
+				// present, otherwise the plain name.
+				var alias string
+				_ = json.Unmarshal(item["name"], &alias)
+				source := ToolIdentity{Name: name}
+				if bound, ok := nsPlan.SourceFor(alias); ok {
+					source = bound
+				} else if alias != name {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.name' conflicts with another tool definition", origin)}
+				} else {
+					source = ToolIdentity{Name: alias}
+				}
+				if names[alias] {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s.name' conflicts with another tool definition", origin)}
+				}
+				names[alias] = true
+				nsPlan.addEmulatedCustom(alias, source)
+				lose(origin, responsesCustomEmuReason, true)
+				g.Tools = append(g.Tools, ToolDef{Kind: ToolKindCustom, Name: alias, Description: desc, Format: format})
+				continue
 			}
 			def, rerr := decodeResponsesToolForDest(origin, item, lose, lim, dest)
 			if rerr != nil {
@@ -324,6 +358,14 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			g.Tools = append(g.Tools, *def)
 		}
 		g.HasTools = true
+	}
+	// A function definition sharing an alias with an emulated custom is an
+	// ambiguous binding (custom history vs function tool, or vice versa).
+	for _, t := range g.Tools {
+		if t.Kind != ToolKindCustom && nsPlan.IsEmulatedCustom(t.Name) {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'tools' has a conflicting tool identity for %q", t.Name)}
+		}
 	}
 	if !nsPlan.Empty() {
 		g.ToolPlan = nsPlan
@@ -364,10 +406,21 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: "'tool_choice' names an unknown tool"}
 	}
+	if g.Choice != nil && g.Choice.Mode == "specific" {
+		wantCustom := g.Choice.IsCustomChoice()
+		isCustom := nsPlan.IsEmulatedCustom(g.Choice.Name)
+		if wantCustom != isCustom {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice' names an unknown tool"}
+		}
+	}
 
 	// Historical call/result identities must match: every tool result must
 	// reference a known assistant call ID, and IDs must not collide.
+	// Custom outputs must reference custom calls; function outputs must
+	// reference function calls. Mismatched bindings fail closed.
 	callIDs := map[string]bool{}
+	customCalls := map[string]bool{}
 	for mi, m := range g.Messages {
 		for _, tc := range m.ToolCalls {
 			if callIDs[tc.ID] {
@@ -375,6 +428,18 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 					Msg: fmt.Sprintf("'input[%d]' uses a conflicting call identity", mi)}
 			}
 			callIDs[tc.ID] = true
+			if tc.IsCustom {
+				customCalls[tc.ID] = true
+			} else if nsPlan.IsEmulatedCustom(tc.Name) {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'input[%d]' uses a conflicting tool identity", mi)}
+			}
+		}
+	}
+	for callID := range customResults {
+		if !customCalls[callID] {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'input' references an unmatched tool call identity for %q", callID)}
 		}
 	}
 	seenResults := map[string]bool{}
@@ -387,6 +452,12 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			if seenResults[r.CallID] {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'input[%d]' has a conflicting tool result identity", mi)}
+			}
+			isCustomResult := customResults[r.CallID]
+			isCustomCall := customCalls[r.CallID]
+			if isCustomResult != isCustomCall {
+				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'input[%d]' uses a conflicting tool identity", mi)}
 			}
 			seenResults[r.CallID] = true
 		}
@@ -958,8 +1029,9 @@ func validateResponsesImagePart(prefix string, p map[string]json.RawMessage) *Ro
 
 // decodeResponsesInputItem decodes one ordered `input` array element into
 // exactly one IR message, preserving the caller's item order. Namespaced
-// function_call history flattens through the request plan.
-func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits, plan *ToolPlan) (*Message, *RouterError) {
+// function_call history flattens through the request plan; custom history
+// decodes to typed freeform calls with emulated bindings.
+func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits, plan *ToolPlan, customResults map[string]bool) (*Message, *RouterError) {
 	prefix := fmt.Sprintf("input[%d]", i)
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
@@ -980,6 +1052,10 @@ func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, stri
 		return decodeResponsesFunctionCall(prefix, obj, lim, plan)
 	case "function_call_output":
 		return decodeResponsesFunctionCallOutput(prefix, obj, lose, lim)
+	case "custom_tool_call":
+		return decodeResponsesCustomCall(prefix, obj, lose, lim, plan)
+	case "custom_tool_call_output":
+		return decodeResponsesCustomCallOutput(prefix, obj, lose, lim, plan, customResults)
 	default:
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("'%s' block type %q requires a same-protocol route", prefix, typ)}
@@ -1402,6 +1478,18 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 			}
 		}
 		return &ToolChoice{Mode: "specific", Name: name}, false, nil
+	case "custom":
+		name, rerr := decodeResponsesCustomRef(obj, "tool_choice", plan)
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		for _, k := range []string{"mode", "tools", "server_label"} {
+			if rawV, ok := obj[k]; ok && !isNull(rawV) {
+				return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice."+k)}
+			}
+		}
+		return &ToolChoice{Mode: "specific", Name: name, Kind: ToolKindCustom}, false, nil
 	case "allowed_tools":
 		var mode string
 		if rawM, ok := obj["mode"]; ok && !isNull(rawM) {
@@ -1431,11 +1519,17 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 			if rawNS, ok := ref["namespace"]; ok && !isNull(rawNS) {
 				path := fmt.Sprintf("tool_choice.tools[%d]", ti)
 				var memberType string
-				if json.Unmarshal(ref["type"], &memberType) != nil || memberType != "function" {
+				_ = json.Unmarshal(ref["type"], &memberType)
+				var name string
+				var rerr *RouterError
+				if memberType == "custom" {
+					name, rerr = decodeResponsesCustomRef(ref, path, plan)
+				} else if memberType == "function" {
+					name, rerr = decodeResponsesFunctionRef(ref, path, plan)
+				} else {
 					return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-						Msg: fmt.Sprintf("'%s.namespace' requires a function reference", path)}
+						Msg: fmt.Sprintf("'%s.namespace' requires a function or custom reference", path)}
 				}
-				name, rerr := decodeResponsesFunctionRef(ref, path, plan)
 				if rerr != nil {
 					return nil, false, rerr
 				}
@@ -1448,7 +1542,7 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 		lose("tool_choice", fmt.Sprintf("allowed tool sets have no %s bridge mapping", destBridgeName(dest)), false)
 		return nil, true, nil
 	case "file_search", "web_search_preview", "computer", "computer_use_preview",
-		"mcp", "code_interpreter", "image_generation", "custom",
+		"mcp", "code_interpreter", "image_generation",
 		"apply_patch", "shell", "programmatic_tool_calling":
 		return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("Tool choice type %q requires a same-protocol route", typ)}

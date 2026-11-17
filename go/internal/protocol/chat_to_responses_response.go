@@ -87,7 +87,7 @@ func (t *ChatToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush
 	frames := NewSSEFrameReader(r, t.Limits)
 	var dec StreamDecoder = NewChatStreamDecoder(t.Limits)
 	if t.Plan != nil {
-		dec = t.Plan.WrapDecoder(dec)
+		dec = t.Plan.WrapDecoder(dec, t.Limits)
 	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
