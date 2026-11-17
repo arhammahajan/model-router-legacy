@@ -4,32 +4,72 @@
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
   "upstream": {
     "sequence": [
-      {"raw_body": {"status": "ok"}},
-      {"raw_body": {"data": [{"id": "llama-a", "metadata": {}}]}},
-      {"raw_body": {"build_info": "PolyStrata 0.1.45 serve/frontend.py"}}
+      {
+        "raw_body": {
+          "status": "ok"
+        }
+      },
+      {
+        "raw_body": {
+          "data": [
+            {
+              "id": "llama-a",
+              "metadata": {}
+            }
+          ]
+        }
+      },
+      {
+        "raw_body": {
+          "build_info": "PolyStrata 0.1.45 serve/frontend.py"
+        }
+      }
     ]
   },
-  "request": {"method": "GET", "path": "/v1/models"},
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
   "expect": {
     "status": 200,
-    "upstream": {"exact_requests": 3, "path": "/props", "query": "autoload=false"},
+    "upstream": {
+      "exact_requests": 3,
+      "path": "/props",
+      "query": "autoload=false"
+    },
     "client_body": {
-      "absent": ["data.1"],
+      "absent": [
+        "data.1"
+      ],
       "paths": {
         "data.0.id": "llama-a",
         "data.0.metadata.router.reasoning.effort.supported.value": true,
         "data.0.metadata.router.reasoning.effort.supported.kind": "inferred",
         "data.0.metadata.router.reasoning.effort.supported.source": "strata.compat.supported",
-        "data.0.metadata.router.reasoning.effort.values.value": ["none", "low", "medium", "high"],
+        "data.0.metadata.router.reasoning.effort.values.value": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
         "data.0.metadata.router.reasoning.effort.values.kind": "inferred",
         "data.0.metadata.router.reasoning.effort.values.source": "strata.compat.values",
-        "data.0.metadata.router.reasoning.effort.native_parameter.value": {"protocol": "openai-chat", "path": "reasoning_effort"},
+        "data.0.metadata.router.reasoning.effort.native_parameter.value": {
+          "protocol": "openai-chat",
+          "path": "reasoning_effort"
+        },
         "data.0.metadata.router.reasoning.effort.native_parameter.kind": "inferred",
         "data.0.metadata.router.reasoning.effort.native_parameter.source": "strata.compat.native_parameter",
         "data.0.metadata.router.reasoning.toggle.supported.value": true,
         "data.0.metadata.router.reasoning.toggle.supported.kind": "inferred",
         "data.0.metadata.router.reasoning.toggle.supported.source": "strata.compat.none",
-        "data.0.metadata.router.reasoning.toggle.native_parameter.value": {"protocol": "openai-chat", "path": "reasoning_effort", "values": {"off": "none"}},
+        "data.0.metadata.router.reasoning.toggle.native_parameter.value": {
+          "protocol": "openai-chat",
+          "path": "reasoning_effort",
+          "values": {
+            "off": "none"
+          }
+        },
         "data.0.metadata.router.reasoning.toggle.native_parameter.kind": "inferred",
         "data.0.metadata.router.reasoning.toggle.native_parameter.source": "strata.compat.none",
         "data.0.metadata.router.reasoning.supported.value": null,
@@ -38,6 +78,8 @@
         "data.0.metadata.router.reasoning.budget.supported.kind": "unknown"
       }
     },
-    "client_text_contains": ["PolyStrata 0.1.45 serve/frontend.py effort_kwargs; identified by /props.build_info"]
+    "client_text_contains": [
+      "PolyStrata 0.1.45 serve/frontend.py effort_kwargs; identified by /props.build_info"
+    ]
   }
 }
