@@ -193,7 +193,13 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 			Msg: "Invalid JSON payload received. Unknown name \"stream\": Cannot find field."})
 		return
 	}
-	model, provider, merr := s.resolveModel(call.name)
+	// Pin the current snapshot once where the model is resolved; the
+	// same pin resolves the route and supplies capability facts and the
+	// local runtime to both translated bridges below. The custom URL
+	// preamble keeps the path-owned model/method (never startPreamble,
+	// which reads a body "model").
+	snap := s.reg.Current()
+	model, provider, merr := resolveSnapshotModel(snap, call.name)
 	if merr != nil {
 		if merr.Code != "model_not_found" {
 			fail(merr.Status, *merr)
@@ -223,14 +229,14 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		// neither. The auth, query allowlist, deadline, generation slot
 		// and body handling above are shared with the native path.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt, sess)
+		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt, sess, snap)
 		return
 	}
 	if mode == "gemini_to_responses" {
 		// Same shared preamble as the Chat bridge: URL-owned model/method,
 		// auth, query allowlist, deadline, generation slot and body.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt, sess)
+		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt, sess, snap)
 		return
 	}
 	if mode == "gemini_to_anthropic" {

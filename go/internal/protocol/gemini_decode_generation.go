@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterError {
@@ -186,7 +187,7 @@ func (d *gdecDecoder) generation(raw json.RawMessage, g *Generation) *RouterErro
 		return rerr
 	}
 	if v, ok := obj["thinkingConfig"]; ok && !isNull(v) {
-		if rerr := d.thinking(v); rerr != nil {
+		if rerr := d.thinking(v, g); rerr != nil {
 			return rerr
 		}
 	}
@@ -274,7 +275,7 @@ func (d *gdecDecoder) responseFormat(obj map[string]json.RawMessage) *RouterErro
 	return nil
 }
 
-func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
+func (d *gdecDecoder) thinking(raw json.RawMessage, g *Generation) *RouterError {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return d.bad("'generationConfig.thinkingConfig' must be an object")
@@ -307,8 +308,14 @@ func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
 		if rerr != nil || i < -1 {
 			return d.bad(fmt.Sprintf("'%s.thinkingBudget' must be an integer at least -1", where))
 		}
-		if i != -1 {
+		if i == -1 {
+			// Model dynamic default: no plan, no loss, no origin.
+		} else if d.dest == geminiDestAnthropic {
 			d.loseDrop(where+".thinkingBudget", d.geminiNoRepresentationLoss("reasoning budgets"))
+		} else if intent, ok := NewGeminiBudget(i); ok {
+			g.Reasoning = intent
+		} else {
+			return d.bad(fmt.Sprintf("'%s.thinkingBudget' must be an integer at least -1", where))
 		}
 	}
 	if hasLevel {
@@ -318,8 +325,19 @@ func (d *gdecDecoder) thinking(raw json.RawMessage) *RouterError {
 		}
 		switch s {
 		case "THINKING_LEVEL_UNSPECIFIED":
-		case "MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH":
-			d.loseDrop(where+".thinkingLevel", d.geminiNoRepresentationLoss("reasoning levels"))
+		case "MINIMAL", "LOW", "MEDIUM", "HIGH":
+			if d.dest == geminiDestAnthropic {
+				d.loseDrop(where+".thinkingLevel", d.geminiNoRepresentationLoss("reasoning levels"))
+			} else if intent, ok := NewGeminiLevel(strings.ToLower(s)); ok {
+				g.Reasoning = intent
+			} else {
+				return d.bad(fmt.Sprintf("'%s.thinkingLevel' is not a thinking level", where))
+			}
+		case "XHIGH":
+			// Shared source grammar has no XHIGH (MINIMAL/LOW/MEDIUM/
+			// HIGH only): reject for every translated destination to
+			// match the source. Native raw passthrough is unchanged.
+			return d.bad(fmt.Sprintf("'%s.thinkingLevel' is not a thinking level", where))
 		default:
 			return d.bad(fmt.Sprintf("'%s.thinkingLevel' is not a thinking level", where))
 		}

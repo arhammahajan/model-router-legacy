@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -35,7 +36,7 @@ import (
 // data:{error:google.rpc.Status} frame (no [DONE], no invented STOP or
 // usage), and the array terminates without the closing ']' so the client
 // detects truncation instead of reading a manufactured success.
-func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session) int {
+func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	stream := call.method == "streamGenerateContent"
 	gen, losses, rerr := protocol.DecodeGeminiForResponses(body, call.name, stream, lim)
@@ -43,12 +44,23 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
 	}
+	// Same pinned snapshot as the Chat bridge: plan the closed intent
+	// for the Responses destination through the shared planner. Explicit
+	// budgets drop as diagnosed losses here, never as encoder misuse.
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	scope := protocol.OrdinaryResponsesRoute()
+	if snap.HasLlamaProvider(p.Name) {
+		scope = protocol.LocalResponsesRoute(snap.LlamaRuntime(p.Name))
+	}
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, scope)
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, protocol.AbsentEffort(), model.Upstream)
+	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, planned, model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status

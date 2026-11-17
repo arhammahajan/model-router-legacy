@@ -211,6 +211,12 @@ func TestGeminiDecodeMissingIDsNameCorrelation(t *testing.T) {
 }
 
 func TestGeminiDecodeLosses(t *testing.T) {
+	// Superseded by the Gemini-request reasoning contract: thinkingBudget
+	// no longer emits a decode loss; a positive budget decodes to a
+	// Budget intent (planned downstream), -1/UNSPECIFIED decode to
+	// Absent, and 0 decodes to Off. The loss list below therefore omits
+	// the thinking control; intent construction is covered by
+	// gemini_reasoning_test.go.
 	losses := mustGeminiDecodeLossy(t, `{"contents":[{"parts":[{"text":"hi"}]}],
 		"generationConfig":{"topK":10,"seed":7,"candidateCount":2,"responseLogprobs":true,
 			"thinkingConfig":{"thinkingBudget":100},"speechConfig":{}},
@@ -223,13 +229,16 @@ func TestGeminiDecodeLosses(t *testing.T) {
 	}
 	for _, want := range []string{"generationConfig.topK", "generationConfig.seed",
 		"generationConfig.candidateCount", "generationConfig.responseLogprobs",
-		"generationConfig.thinkingConfig.thinkingBudget", "generationConfig.speechConfig",
+		"generationConfig.speechConfig",
 		"safetySettings", "labels", "serviceTier", "store",
 		"tools[0].functionDeclarations[0].behavior",
 		"tools[0].functionDeclarations[0].response"} {
 		if !fields[want] {
 			t.Fatalf("missing loss %q in %v", want, losses)
 		}
+	}
+	if fields["generationConfig.thinkingConfig.thinkingBudget"] {
+		t.Fatalf("thinkingBudget must decode to an intent, not a loss: %v", losses)
 	}
 	// Malformed loss-carrying fields are 400 even in lossy intent.
 	expectGemini400(t, `{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"topK":"x"}}`, false)
