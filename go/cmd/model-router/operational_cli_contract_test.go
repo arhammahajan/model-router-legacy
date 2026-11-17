@@ -38,11 +38,19 @@ func opsCapture(t *testing.T, args []string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		os.Stdout = old
+		_ = w.Close()
+		_ = r.Close()
+	}()
 	os.Stdout = w
 	code := run(args)
 	_ = w.Close()
 	os.Stdout = old
-	data, _ := io.ReadAll(r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return code, string(data)
 }
 
@@ -164,7 +172,8 @@ func TestOpsValidateConfigJSON(t *testing.T) {
 	var hits atomic.Int64
 	srv := opsCatalogFake(t, &hits, `[{"id":"cat-a"}]`, 0)
 	defer srv.Close()
-	cfg := opsWriteCatalogCfg(t, srv.URL, filepath.Join(t.TempDir(), "cache.json"), "")
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	cfg := opsWriteCatalogCfg(t, srv.URL, cachePath, "")
 	code, out := opsCapture(t, []string{"--config", cfg, "--validate-config"})
 	if code != 0 {
 		t.Fatalf("validate must exit 0, got %d stdout=%q", code, out)
@@ -176,8 +185,7 @@ func TestOpsValidateConfigJSON(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("validate must not probe the catalog: %d", hits.Load())
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(cfg), "cache.json")); !os.IsNotExist(err) {
-		// cfg dir differs from cache dir here; check explicit cache path absence.
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatalf("validate must not create the cache file")
 	}
 }
@@ -230,8 +238,7 @@ func TestOpsCheckReadinessReadyAliasCounts(t *testing.T) {
 
 func TestOpsCheckUnreadyExitsThree(t *testing.T) {
 	opsEnv(t)
-	allDisabled := opsWriteStaticCfg(t, "[[models]]\nname = \"off\"\nprovider = \"chatup\"\nmodel = \"x\"\nenabled = false\n")
-	// Static file above already has m-a; build disabled-only and dynamic-only cfgs.
+	// Build disabled-only and dynamic-only configs without a usable named route.
 	disabledOnly := filepath.Join(t.TempDir(), "disabled.toml")
 	disabledBody := `
 [server]
@@ -251,7 +258,6 @@ enabled = false
 	if err := os.WriteFile(disabledOnly, []byte(disabledBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = allDisabled
 	dynamicOnly := filepath.Join(t.TempDir(), "dynamic.toml")
 	dynamicBody := `
 [server]
@@ -363,7 +369,6 @@ func TestOpsCatalogOneBoundedAttempt(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("readiness must perform exactly one catalog attempt: %d", hits.Load())
 	}
-	_ = strings.TrimSpace(out)
 }
 
 func TestOpsLlamaOneBoundedAttemptPerServer(t *testing.T) {

@@ -151,8 +151,11 @@ Architecture correction (priority before further feature expansion):
   source corrections and final typed attempt/clock/redaction ownership reviewed.
   No frozen ages, duplicate status stores, or invented capability facts.
 - [ ] Implement operational read paths and independent HTTP/CLI contracts;
-  both are delegated in isolated worktrees, including the explicit readiness
-  payload and CLI exit-code migration. No read-path runtime change yet.
+  implementation is delegated. Thirteen independent HTTP cases and ten CLI
+  test groups are integrated in their red phase (eight CLI groups red, two
+  positive controls green). Seven `/readyz` fixtures are separately migrated
+  to `ready`/`not_ready`; no liveness/upstream-health assertions changed.
+  Runner units remain 78/78 green. No read-path runtime change yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
