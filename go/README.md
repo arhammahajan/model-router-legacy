@@ -804,10 +804,11 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 311 passing external cases and remains the source of the
+The runner reports 341 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
-legacy provider headers/aliases, catalog routing, llama discovery, and diagnostics.
+legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,
+and explicit route dialect overrides (independent review pending).
 Operational read-path review findings are corrected and regression-tested.
 It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final

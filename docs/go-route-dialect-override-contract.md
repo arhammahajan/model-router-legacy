@@ -1,6 +1,7 @@
 # Go Route Dialect Override Contract (M4 design slice)
 
-Status: implementation integrated; external acceptance and independent review pending.
+Status: implementation integrated; 341 external cases and full race suite pass;
+independent review pending.
 Base SHA `194b3798ef58f4986b2164eaf50fc0d0a1702e08`
 (`currentmain194b379`: typed status/CLI/diagnostics + `64b74b7` scheduler busy ownership,
 `22e7135` auth-union + source counts, `194b379` Unicode redaction).

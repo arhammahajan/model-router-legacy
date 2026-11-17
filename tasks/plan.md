@@ -246,11 +246,11 @@ ten-package race suite and 311/311 external cases. The explicit per-route
 dialect override contract is reviewed: effective destination controls dispatch
 and codecs while credentials remain provider-owned. Implementation and thirty
 independent wire contracts are integrated. The full ten-package race suite,
-vet, and formatting pass; external acceptance and independent review are pending.
+vet, formatting, 341/341 external cases, and 78 runner units pass. Independent
+review is pending; fixture usage and native alias inconsistencies are corrected.
 Full M4 parity remains incomplete.
-The accepted baseline passes 311 external cases plus 78 runner units. The new
-override contracts are a separate pending partition; the runner remains the
-source of truth for totals.
+The current suite passes 341 external cases plus 78 runner units; the runner
+remains the source of truth for totals. Route override acceptance awaits review.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

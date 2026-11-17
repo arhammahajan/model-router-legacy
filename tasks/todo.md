@@ -160,8 +160,10 @@ Architecture correction (priority before further feature expansion):
   effective destination is separate from provider-owned credential selection.
 - [ ] Implement per-route dialect overrides and independent wire contracts;
   implementation and thirty independent fixtures are integrated. Full
-  ten-package race suite, vet, and formatting pass. External acceptance and
-  independent adversarial review are pending; no full M4 claim yet.
+  ten-package race suite, vet, formatting, 341/341 external cases, and 78 runner
+  units pass. Two independent fixture inconsistencies were corrected with
+  usage and alias assertions preserved. Independent adversarial review is
+  pending; no full M4 claim yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
