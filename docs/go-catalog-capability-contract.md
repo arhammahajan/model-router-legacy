@@ -1,11 +1,12 @@
 # Go catalog capability contract (M4 design freeze: catalog acquisition only)
 
-Status: design-only. Owns ONLY this document. Base: local `1ebfbf2`.
+Status: root-reviewed implementation contract; no acquisition runtime yet.
+Design base: local `1ebfbf2`.
 First-slice U1-U4 (typed facts, overrides, snapshot ownership, canonical
 listing with `effectiveDialect` + operator-override precedence) is integrated;
 root fixed snapshot ownership and explicit empty-list `[]` rendering;
-independent review found only the already-fixed empty list; final 360 +
-full race are running. `bearer_session_compat=true` stays startup-rejected.
+independent review found only the already-fixed empty list; final 360 external
+cases, 78 runner tests, and full race pass. Bearer compatibility stays rejected.
 This contract freezes the next useful vertical ONLY: catalog capability
 acquisition via `catalog.metadata_source='opencode-go-v1'`.
 Authorizes NO llama acquisition, props fanout, limit knobs, effort admission,
@@ -105,13 +106,10 @@ New file `capability/catalogreview.go` owns the pure constructor (no I/O,
 no clock, no registry import):
 
 ```go
-// Validated once at load; Rows map ID -> validated closed facts.
-type ReviewRow struct { Source, Dialect string; Facts map[string]Value }
+// Validated once per config load; maps/fields private, returned data cloned.
+type ReviewRow struct { /* private source, dialect, closed facts */ }
 type ReviewAsset struct {
-  RetrievedAt float64 // parsed once from asset retrieved_at
-  StaleAfterSeconds float64
-  Provenance ReviewProvenance // Source, ReviewedOn, RepoRevision, SnapshotSHA, Verification
-  Rows map[string]ReviewRow
+  // private parsed wall timestamp, TTL, typed provenance, exact-ID row map
 }
 type ReviewProvenance struct{ Source, ReviewedOn, RepoRevision, SnapshotSHA, Verification string }
 func LoadReviewAsset(raw []byte) (ReviewAsset, error) // schema/revision/dtype/positive-int/provenance checks
@@ -124,7 +122,8 @@ func (c *Contract) NoteCatalogAvailability(retrievedWall float64) // sources["ca
 
 `registry` owns publication: at build/restore time (not on GET) it calls
 `CatalogReview` for catalog rows iff `MetadataSource=="opencode-go-v1"`,
-then `NoteCatalogAvailability(catAt-wallSuccess)`; stores the private
+then `NoteCatalogAvailability(catAt-wallSuccess)` for every catalog row,
+including when the optional review source is absent; stores the private
 `Contract` per route immutably. `GET /v1/models` pins one `Snapshot` + one
 `Clock.Sample`, looks up `CapabilityOverrides(canonicalName)`, calls existing
 `Render`, serializes. No file/network read on the read path.
@@ -133,12 +132,16 @@ then `NoteCatalogAvailability(catAt-wallSuccess)`; stores the private
 
 Exact-byte copy of `router_metadata/opencode-go-v1.json` (HEAD sha256
 `e9bb58bfefc02999a5839d5ec9ba0b451c5b4b9781054d65a3aff56e71d4c271`) into
-`go/internal/catalogreview/opencode-go-v1.json` with `//go:embed`. Copy is
+`go/internal/capability/opencode-go-v1.json` with `//go:embed`. Copy is
 required because the source path sits outside the `go/` embed boundary.
-Verify byte-hash at review time; `LoadReviewAsset(embedBytes)` runs once
-offline (owned by startup/registry-seed or an immutable constructor holding a
-cloned asset — root choice, §8), fails closed on schema/revision/dtype/
-positive-int/provenance violation. No new deps, no external fetch, no mutable
+Verify byte-hash at review time; `LoadReviewAsset(embedBytes)` runs once per
+config construction when the review source is selected. Store the validated
+immutable value with the admitted catalog config; registry construction copies
+it into snapshot-owned seed state. No package-global mutable fact cache or
+lazy parsing on GET. Malformed embedded schema/revision/dtype/provenance or
+non-positive limits fail startup with static diagnostics. Limit rejection is
+deliberate hardening for broken bundled assets, unlike Python's skip; the
+exact frozen asset has no such rows. No new deps, external fetch, or mutable
 global facts (clone on publish, copy on read, same as U3).
 
 ## 6. Source facts vs root choices
@@ -148,7 +151,8 @@ Source facts: exact-ID+dialect gates, unknown->empty, mismatch->unknown+
 refresh, availability-only `sources.catalog`, explicit opt-in, override-after-
 review precedence. Root choices: Go file layout (`capability/catalogreview.go`
 + embedded JSON sibling), `Source` extension as five typed `*string` (not a
-map), constructor-per-route at registry build (not lazy on GET), cache stays
+map), config-owned offline validation and constructor-per-route at registry
+build (not lazy on GET), cache stays
 route-only v2 (never persists facts).
 
 ## 7. Cache, restore, fingerprint (decision)
@@ -160,10 +164,12 @@ observed time comes from existing `wallSuccess` (`catAt`/`ExportDiscovery`
 after restore; stale/cached precedence survives (failed probe keeps last good
 routes + error + age; TTL never refreshes on failure/restart/save; empty
 replacement only on valid empty inventory). Fingerprint DECISION: add
-`catalog.metadata_source` to Go `cacheIdentity` digest as routing-affecting
+`catalog.metadata_source` to Go `cacheIdentity` digest as a discovery-contract input
 (absent vs `opencode-go-v1` invalidates), matching Python
 `_discovery_cache_identity` which already includes it. Timeouts/intervals stay
-excluded.
+excluded. Preserve the digest-only claim, not Python hash-byte compatibility.
+Omit the new digest field when the source is absent so existing route-only v2
+files retain their previous identity.
 
 ## 8. Errors
 
@@ -204,8 +210,7 @@ First concrete unit (whole useful vertical, no unused type artifact): admit
 `metadata_source`, embed+validate asset once, `CatalogReview`+availability
 publication in registry build/restore, rendered `metadata.router` for catalog
 rows on existing listing path, cache-identity update, tests above. Later work
-(llama acquisition, effort admission) stays out. Genuine open choices: (a)
-seed-parse site (config-load vs registry-seed constructor) — either satisfies
-once-offline + immutable; (b) digest-only vs byte-identical fingerprint doc
-claim (behavior identical: invalidate on change). Report: this doc only; no
+(llama acquisition, effort admission) stays out. Root selected config-load
+validation and digest-only identity above; no remaining sequencing choice
+blocks implementation. Report: this doc only; no
 code/config/test edits, no children/PR/push; base `1ebfbf2`.
