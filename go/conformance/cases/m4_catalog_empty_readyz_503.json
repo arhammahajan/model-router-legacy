@@ -1,0 +1,25 @@
+{
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[catalog]\nurl = \"{UPSTREAM}/catalog\"\ntimeout = 5\nrefresh_seconds = 0\nheaders = { \"X-Catalog-Token\" = \"cat-secret\" }\n\n[catalog.model_providers]\n\"ghost\" = \"chatup\"\n\n",
+  "upstream": {
+    "raw_body": {
+      "data": []
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/readyz"
+  },
+  "expect": {
+    "status": 503,
+    "upstream": {
+      "exact_requests": 1,
+      "path": "/catalog"
+    },
+    "client_body": {
+      "paths": {
+        "status": "not_ready"
+      }
+    }
+  },
+  "name": "m4_catalog_empty_readyz_503"
+}
