@@ -295,7 +295,8 @@ and truthful configured facts are integrated. Root fixed engine-token whitespace
 and migrated five superseded fixtures against stable-source goldens. Full race,
 vet, runner checks, and 452/452 external cases pass. Independent review found no
 reachable bugs and its regression suite passes under race. Gemini-ingress typed
-reasoning controls are the next design unit. Cache-restored runtime
+reasoning controls are frozen in `docs/go-gemini-request-reasoning-contract.md`;
+the source-to-shared-planner runtime unit is next. Cache-restored runtime
 stays unknown until a live probe; other mappings and bearer admission remain deferred.
 Full M4 parity remains incomplete.
 The accepted baseline passes 452 external cases plus 78 runner units; the

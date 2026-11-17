@@ -53,10 +53,10 @@ controls.
   check effort/enum), then named effort checks effort support + known
   enum before the runtime mapping. Literal names never renamed/clamped;
   known-empty enum admits nothing; unknown (nil) facts stay neutral.
-  Known Llama budgets exact after budget false/min/max gates
-  (`LLAMA_THINKING_BUDGETS`: minimal 1024, low 2048, medium 8192, high
-  16384, xhigh 32768). Strata has NO native budget conversion: ordinary
-  named semantics only.
+  Explicit positive budgets use budget false/min/max gates before the
+  LlamaCpp native budget field. Named levels use the existing effort gates
+  and literal table; do NOT gate derived table budgets on budget-supported
+  or budget bounds. Strata has no explicit budget conversion.
 - `protocol.py`: malformed shape fails 400 (`invalid_generation_
   parameter`/`invalid_request`, value-free) BEFORE any loss, both modes;
   unknown nested keys closed. `app.py` Gemini path: `to_chat` -> Chat
@@ -85,32 +85,28 @@ controls.
 
 ### 4.1 Closed intent (protocol owns decode)
 
-Extend `ReasoningIntent` with two further closed variants, private
-fields + validated constructors only:
+Extend `ReasoningIntent` to the closed variants Absent | Named(level) |
+Off | Budget(positive int64), with private fields and validated constructors.
+Existing Chat/Responses constructors keep their literal behavior. New origins
+are closed enum members for generationConfig.thinkingConfig.thinkingBudget
+and generationConfig.thinkingConfig.thinkingLevel, alongside existing origins.
+No arbitrary diagnostic source string or raw JSON semantic payload.
 
-- `Absent` (nothing supplied; also the canonical form of dynamic
-  default, see below), `Named(level)` literal incl. `"none"`,
-  `Off` (budget `0`), `Budget(positive int64)`,
-  `DynamicDefault` (budget `-1`, canonicalizes to `Absent` at plan).
-- Canonicalizing `-1` to absent loses NO diagnostics: source emits no
-  params, no loss, no origin for `-1`, so `Absent` is behavior-identical
-  downstream and a distinct renderable variant would be orphan state
-  with no encoder. Keep the constructor evidence (`-1` seen) out of
-  losses/headers; do not surface it as a loss.
-- Origins are closed: `generationConfig.thinkingConfig.thinkingBudget`
-  and `generationConfig.thinkingConfig.thinkingLevel` only. Never an
-  arbitrary caller string. Bare `thinkingConfig` with only
-  `includeThoughts` constructs NO intent (keeps its existing loss) and
-  therefore never triggers the unknown-runtime refusal.
+Decode budget -1 and level THINKING_LEVEL_UNSPECIFIED DIRECTLY to Absent,
+before any runtime/capability gate. There is no stored DynamicDefault variant:
+source emits no params, loss or origin for it, so such state would be orphan
+and could wrongly trigger an unknown-runtime gate. Budget 0 produces Off;
+positive budget produces Budget; reviewed levels produce lowercase Named.
+Bare includeThoughts-only creates no intent and keeps its independent loss.
 
 ### 4.2 Shared PlanEffort generalization
 
 Generalize `PlanEffort` (no copy): intent `Off` follows the existing
 disabled branch (toggle gate, then LlamaCpp direct / ordinary+Strata
 effort-enum check); `Budget(n)` follows the enabled-budget position
-(budget-false/min/max gates, then LlamaCpp exact member, ordinary
-Strata/Chat named?? no: ordinary Chat has no budget wire -> dropped
-loss, Responses always dropped/misuse). `Named` keeps the accepted
+(reasoning-supported false first, then budget-false/min/max gates;
+LlamaCpp maps exactly, ordinary Chat/Responses and Strata drop with a
+diagnosed loss). `Named` keeps the accepted
 branch order exactly. No pairwise planner gates, no Chat-JSON
 intermediate, no `map` semantic patch.
 
@@ -120,12 +116,13 @@ intermediate, no `map` semantic patch.
 |---|---|---|---|---|---|
 | budget `-1` / level UNSPECIFIED / absent / null members | Absent | nothing | nothing | nothing | nothing |
 | budget `0` (+caps) | Off | `none` exact | kwargs toggle exact | `none` exact | `none` exact |
-| budget `>0` (+caps) | Budget(n) | dropped loss | exact budget member | dropped loss | misuse/dropped |
+| budget `>0` (+caps) | Budget(n) | dropped loss | exact budget member | dropped loss | dropped loss |
 | level MINIMAL/LOW/MEDIUM/HIGH (+caps) | Named(lower) | literal exact | budget table exact | literal exact | literal exact |
-| budget+level / bad shape / bool-as-int / overflow / unknown nested / empty-schema violation | 400 both modes, pre-loss | - | - | - | - |
+| budget+level / bad shape / bool-as-int / overflow / unknown nested | 400 both modes, pre-loss | - | - | - | - |
 | `includeThoughts=true` | none (existing loss unchanged) | - | - | - | - |
 
-Budget variant renders ONLY Chat-local: `EncodeChatRequest` already
+Named map levels retain effort gates; explicit budgets retain budget gates.
+Budget variant renders ONLY confirmed LlamaCpp Chat: `EncodeChatRequest` already
 renders all four target kinds; `EncodeResponsesRequest` admits only
 Named/Absent and fails any other combination as internal misuse.
 Destination is `model.EffectiveDialect(p)` (actual), never a provider
@@ -138,12 +135,17 @@ the path, not a body `"model"`; `startPreamble` must NOT be reused).
 Minimal change: pin `snap := s.reg.Current()` once where the model is
 resolved, resolve model+provider from that snap, compute
 `dest`/`RequestCapability`/`LlamaRuntime` from the SAME pin, and pass
-`(snap, caps/scope)` as explicit function arguments into
-`serveGeminiToChat/Responses`. No context values, no global repin, no
+`snap` explicitly into
+`serveGeminiToChat/Responses`; derive caps/scope from that pin, without
+redundant independently sourced fact arguments. No context values, no global repin, no
 `metadata.router` reconstruction, no mid-request repin. Stale retained
 snapshots keep facts; freshness alone adds no refusal. Unknown cached
-local runtime keeps the CURRENT unsupported behavior (pre-I/O hard
-refusal when intent present; absent intent proceeds); no engine guess.
+local runtime keeps Gemini's current unsupported behavior: a supplied
+non-default control becomes a dropped loss, strict rejects pre-I/O and lossy
+continues without the control. This differs from the existing Responses
+ingress hard refusal, which stays unchanged. Put the Unobserved loss gate
+in the shared planner; do not duplicate it in both Gemini bridges. Absent
+intent (-1/UNSPECIFIED/includeThoughts-only) bypasses that gate. No engine guess.
 Known-empty enum != unknown; explicit `false`/enum-mismatch diagnose;
 no invented clamp; no model-name heuristics; no extra GET.
 
@@ -157,7 +159,7 @@ no invented clamp; no model-name heuristics; no extra GET.
   except existing planner gates; explicit `false`/known-enum mismatch =
   dropped loss with the static source path.
 - Unchanged: native Gemini raw bypass (byte/number fidelity, compat
-  OFF); Anthropic-destination thinking losses/refusals; summaries +
+  OFF); Anthropic-destination valid-control thinking losses/refusals; summaries +
   private-output reasoning fail-closed; `bearer_session_compat=true`
   startup-rejected; cache-v2/config policies.
 - Exact branch deletions in the same wave (no orphans): `d.thinking`
@@ -166,6 +168,10 @@ no invented clamp; no model-name heuristics; no extra GET.
   for named levels superseded by Named construction; both
   `AbsentEffort()` encode calls in `serveGeminiToChat/Responses`
   replaced by the planned effort; `DecodeGeminiForAnthropic` untouched.
+  Keep the destination branch in the shared decoder: Anthropic still
+  diagnoses its valid controls; only Chat/Responses construct the new intent.
+  The XHIGH source-validator correction below is the sole deliberate
+  malformed-control change across translated destinations.
   No new budget capability claims: mapper renderability alone invents
   no `budget.supported`/bounds/default facts.
 
@@ -175,23 +181,24 @@ Same Gemini source x ordinary Chat/Responses/LlamaCpp/Strata with
 levels/budgets/off/default; strict zero-IO vs lossy drop+header;
 native/raw bigint unaffected; malformed (both modes, incl. XHIGH level,
 conflict, bool-as-int, overflow, unknown nested, empty schema) before
-loss; includeThoughts-only (no intent, no refusal); cached-unknown /
-stale-pin / overrides / aliases / actual-dest; Unobserved refusal both
-modes; no model-name heuristics, no extra GET; mutations catch the
+policy enforcement; includeThoughts-only (no intent, no refusal); cached-unknown /
+stale-pin / overrides / aliases / actual-dest; Unobserved strict-loss/lossy-drop semantics and unchanged Responses hard refusal; no model-name heuristics, no extra GET; mutations catch the
 loss gate, static origin, typed budget wire, Off-vs-`-1` separation.
 
 ## 7. Source conflicts / open facts (not handwaving)
 
 - Go `d.thinking` currently ACCEPTS `XHIGH` level; Python source set
   has no `XHIGH` (only MINIMAL/LOW/MEDIUM/HIGH). Freeze: reject `XHIGH`
-  (400, like unknown level) to match source.
+  (400, like unknown level) for all translated destinations to match the
+  shared source grammar. Native Gemini raw passthrough remains unchanged.
+  Existing Anthropic valid-control loss policy stays unchanged.
 - Gemini level-vs-budget still has no trusted capability fact (model-
   name check not portable): approximated fallback stays per section 4.4
   of the request contract until a capability source publishes it.
 - Upstream budget support stays unknown-neutral: no claim invented from
   mapper renderability. Strata budget mapping unknown: ordinary named
   only. Response private-reasoning fidelity out of scope.
-- New modules < 700 lines total; no behavior change outside this unit.
+- Each new module <700 lines; no behavior change outside this unit.
 
 ## 8. Report
 
