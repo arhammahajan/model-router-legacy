@@ -300,8 +300,8 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 	// Origins retain tools[i] vs tools[i].tools[j] for losses. Hosted,
 	// versioned, and custom tools have no bridge mapping for these
 	// destinations and are rejected specifically, in both modes.
+	names := make(map[string]bool, len(flatTools))
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
-		names := map[string]bool{}
 		for i, item := range flatTools {
 			if item == nil {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -331,7 +331,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 
 	// tool_choice: flattened through the same namespace plan.
 	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
-		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose, dest, nsPlan)
+		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose, dest, nsPlan, names)
 		if rerr != nil {
 			return nil, nil, rerr
 		}
@@ -360,18 +360,9 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: "'tool_choice' requires 'tools'"}
 	}
-	if g.Choice != nil && g.Choice.Mode == "specific" {
-		found := false
-		for _, t := range g.Tools {
-			if t.Name == g.Choice.Name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'tool_choice' names an unknown tool"}
-		}
+	if g.Choice != nil && g.Choice.Mode == "specific" && !names[g.Choice.Name] {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'tool_choice' names an unknown tool"}
 	}
 
 	// Historical call/result identities must match: every tool result must
@@ -1366,7 +1357,7 @@ func decodeResponsesToolForDest(prefix string, item map[string]json.RawMessage, 
 // reported as a dropped loss so strict policy refuses it and lossy mode
 // reconciles to no forced choice. Hosted-tool choices have no mapping and
 // are refused.
-func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool), dest responsesDestination, plan *ToolPlan) (*ToolChoice, bool, *RouterError) {
+func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool), dest responsesDestination, plan *ToolPlan, names map[string]bool) (*ToolChoice, bool, *RouterError) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		switch s {
@@ -1400,28 +1391,9 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 	}
 	switch typ {
 	case "function":
-		var name string
-		if rawN, ok := obj["name"]; ok && !isNull(rawN) {
-			_ = json.Unmarshal(rawN, &name)
-		}
-		if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
-			ns, valid := namespaceString(rawNS)
-			if !valid {
-				return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'tool_choice.namespace' must be a string"}
-			}
-			if ns != "" {
-				alias, ok := plan.AliasFor(ns, name)
-				if plan.Empty() || !ok {
-					return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
-						Msg: "'tool_choice' names an unknown tool"}
-				}
-				name = alias
-			}
-		}
-		if err := validateToolName(name); err != nil {
-			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'tool_choice.name' %s", err.Error())}
+		name, rerr := decodeResponsesFunctionRef(obj, "tool_choice", plan)
+		if rerr != nil {
+			return nil, false, rerr
 		}
 		for _, k := range []string{"mode", "tools", "server_label"} {
 			if rawV, ok := obj[k]; ok && !isNull(rawV) {
@@ -1451,9 +1423,25 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 		}
 		for ti, ref := range refs {
 			for k := range ref {
-				if k != "type" && k != "name" {
+				if k != "type" && k != "name" && k != "namespace" {
 					return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 						Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", fmt.Sprintf("tool_choice.tools[%d].%s", ti, k))}
+				}
+			}
+			if rawNS, ok := ref["namespace"]; ok && !isNull(rawNS) {
+				path := fmt.Sprintf("tool_choice.tools[%d]", ti)
+				var memberType string
+				if json.Unmarshal(ref["type"], &memberType) != nil || memberType != "function" {
+					return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: fmt.Sprintf("'%s.namespace' requires a function reference", path)}
+				}
+				name, rerr := decodeResponsesFunctionRef(ref, path, plan)
+				if rerr != nil {
+					return nil, false, rerr
+				}
+				if !names[name] {
+					return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'%s' names an unknown tool", path)}
 				}
 			}
 		}
@@ -1468,4 +1456,29 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 		return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: "'tool_choice.type' must be a reviewed tool reference"}
 	}
+}
+
+func decodeResponsesFunctionRef(obj map[string]json.RawMessage, path string, plan *ToolPlan) (string, *RouterError) {
+	var name string
+	_ = json.Unmarshal(obj["name"], &name)
+	if err := validateToolName(name); err != nil {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.name' %s", path, err.Error())}
+	}
+	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
+		ns, valid := namespaceString(rawNS)
+		if !valid {
+			return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'%s.namespace' must be a Unicode string", path)}
+		}
+		if ns != "" {
+			alias, found := plan.AliasFor(ns, name)
+			if !found {
+				return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' names an unknown tool", path)}
+			}
+			return alias, nil
+		}
+	}
+	return name, nil
 }
