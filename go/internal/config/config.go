@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/model-router/model-router-go/internal/endpoint"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -958,15 +959,11 @@ func fillLitellmProvider(p *Provider, t map[string]any, where string) error {
 	return nil
 }
 
-var litellmKwargsAllowed = map[string]bool{"headers": true, "extra_headers": true}
+var litellmKwargsAllowed = map[string]bool{"headers": true, "extra_headers": true, "api_base": true, "timeout": true}
 
 func litellmKwargsHint(where, key string) string {
 	path := where + ".litellm_kwargs." + key
 	switch key {
-	case "api_base":
-		return fmt.Sprintf("%s: unsupported in this build; use base_url instead", path)
-	case "timeout":
-		return fmt.Sprintf("%s: unsupported in this build; use timeout instead", path)
 	case "api_key", "api_key_env", "api_key_file":
 		return fmt.Sprintf("%s: unsupported in this build; use api_key/api_key_env/api_key_file instead", path)
 	case "custom_llm_provider":
@@ -1001,6 +998,16 @@ func fillLitellmKwargs(p *Provider, t map[string]any, where string) error {
 			return fmt.Errorf("%s", litellmKwargsHint(where, k))
 		}
 	}
+	if raw, ok := tab["api_base"]; ok {
+		if err := checkLegacyAPIBase(p, raw, where); err != nil {
+			return err
+		}
+	}
+	if raw, ok := tab["timeout"]; ok {
+		if err := checkLegacyTimeout(p, raw, where); err != nil {
+			return err
+		}
+	}
 	var kh, keh map[string]string
 	if raw, ok := tab["headers"]; ok {
 		m, err := checkHeaders(raw, where+".litellm_kwargs.headers", "")
@@ -1019,6 +1026,47 @@ func fillLitellmKwargs(p *Provider, t map[string]any, where string) error {
 	merged := mergeLegacyHeaders(kh, keh)
 	if len(merged) > 0 {
 		p.TranslatedHeaders = merged
+	}
+	return nil
+}
+
+// checkLegacyAPIBase admits litellm_kwargs.api_base only as a redundant alias:
+// it must validate like base_url (http/https, no userinfo/query/fragment) and
+// its suffix-expanded generation endpoint must equal the provider base's
+// endpoint. No second endpoint is stored; the declared BaseURL is unchanged.
+func checkLegacyAPIBase(p *Provider, raw any, where string) error {
+	keyPath := where + ".litellm_kwargs.api_base"
+	s, ok := asString(raw)
+	if !ok || strings.TrimSpace(s) == "" {
+		return fmt.Errorf("%s: must be a non-empty string; use base_url instead", keyPath)
+	}
+	normalized, err := normalizeBaseURL(strings.TrimSpace(s))
+	if err != nil {
+		return fmt.Errorf("%s: must be a bare http(s) origin/path without userinfo, query or fragment; use base_url instead", keyPath)
+	}
+	want, err1 := endpoint.GenerationEndpoint(p.BaseURL, p.Dialect)
+	got, err2 := endpoint.GenerationEndpoint(normalized, p.Dialect)
+	if err1 != nil || err2 != nil || want != got {
+		return fmt.Errorf("%s: unsupported in this build; use base_url instead", keyPath)
+	}
+	return nil
+}
+
+// checkLegacyTimeout admits litellm_kwargs.timeout only as a redundant alias:
+// it must be a finite positive strict number equal to the effective provider
+// timeout (including the default). No second timeout is stored and retry
+// behavior is unchanged.
+func checkLegacyTimeout(p *Provider, raw any, where string) error {
+	keyPath := where + ".litellm_kwargs.timeout"
+	n, ok := asNum(raw)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) {
+		return fmt.Errorf("%s: must be a finite number; use timeout instead", keyPath)
+	}
+	if n <= 0 || n > maxTimeoutSeconds {
+		return fmt.Errorf("%s: must be a positive number <= %v; use timeout instead", keyPath, maxTimeoutSeconds)
+	}
+	if n != p.Timeout {
+		return fmt.Errorf("%s: unsupported in this build; use timeout instead", keyPath)
 	}
 	return nil
 }

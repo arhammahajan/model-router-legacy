@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/endpoint"
 	"github.com/model-router/model-router-go/internal/protocol"
 )
 
@@ -115,37 +116,17 @@ func connectionNominated(h http.Header) map[string]bool {
 }
 
 // UpstreamURL joins base_url and the generation path for a dialect,
-// mirroring the Python router's suffix-tolerant rules.
+// mirroring the Python router's suffix-tolerant rules. The derivation itself
+// lives in internal/endpoint so config startup comparison reuses the exact
+// same implementation; this wrapper only maps the neutral error into the
+// existing RouterError shape. Signature unchanged.
 func UpstreamURL(baseURL, dialect string) (string, *protocol.RouterError) {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	switch dialect {
-	case config.DialectAnthropic:
-		if strings.HasSuffix(base, "/v1/messages") {
-			return base, nil
-		}
-		if strings.HasSuffix(base, "/v1") {
-			return base + "/messages", nil
-		}
-		return base + "/v1/messages", nil
-	case config.DialectOpenAIChat:
-		if strings.HasSuffix(base, "/chat/completions") {
-			return base, nil
-		}
-		return base + "/chat/completions", nil
-	case config.DialectOpenAIResponses:
-		if strings.HasSuffix(base, "/responses") {
-			return base, nil
-		}
-		return base + "/responses", nil
-	case config.DialectGemini:
-		if strings.HasSuffix(base, "/v1beta") || strings.HasSuffix(base, "/v1") {
-			return base, nil
-		}
-		return base + "/v1beta", nil
-	default:
+	u, err := endpoint.GenerationEndpoint(baseURL, dialect)
+	if err != nil {
 		return "", &protocol.RouterError{Status: 500, Code: "internal",
 			Msg: fmt.Sprintf("unsupported upstream dialect %q in this build", dialect)}
 	}
+	return u, nil
 }
 
 // CountTokensURL derives the Anthropic token-count endpoint from the same
