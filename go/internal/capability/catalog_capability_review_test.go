@@ -28,7 +28,7 @@ var frozenCatalogIDs = map[string]string{
 	"gpt-5.6-luna": "openai-responses", "gpt-6-luna": "openai-responses",
 	"grok-4.7": "openai-responses", "muse-spark-1.2-contributor": "openai-responses",
 	"muse-spark-1.3-contributor": "openai-responses",
-	"claude-haiku-5-5": "anthropic", "minimax-m3": "anthropic",
+	"claude-haiku-5-5":           "anthropic", "minimax-m3": "anthropic",
 	"qwen3.7-plus": "anthropic", "qwen3.8-flash": "anthropic",
 	"qwen3.8-max": "anthropic", "gemini-4-argon": "gemini",
 }
@@ -302,7 +302,7 @@ func TestCatalogCapReviewLimitsPrecision(t *testing.T) {
 			t.Fatalf("limit %s error must name the boundary: %v", raw.name, err)
 		}
 	}
-	// Null limits stay explicitly null (Python skip == Go Null).
+	// Python skips null limits: preserve unknown provenance, not reviewed null.
 	nulled := spliceLimitRaw(t, "null")
 	na, err := LoadReviewAsset(nulled)
 	if err != nil {
@@ -312,6 +312,10 @@ func TestCatalogCapReviewLimitsPrecision(t *testing.T) {
 	nv, _ := nc.Get("limits.context_window")
 	if !nv.IsNull() {
 		t.Fatalf("null limit must be null: %+v", nv)
+	}
+	leaf := capReviewLeaf(t, capReviewWire(t, nc), "limits.context_window")
+	if leaf["source"] != nil || leaf["kind"] != KindUnknown {
+		t.Fatalf("skipped null limit must remain unobserved: %v", leaf)
 	}
 }
 

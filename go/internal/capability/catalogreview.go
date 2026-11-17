@@ -213,6 +213,9 @@ func LoadReviewAsset(raw []byte) (ReviewAsset, error) {
 				return ReviewAsset{}, fmt.Errorf("catalogreview: invalid bundled Go review field: %s", p)
 			}
 			if isLimit, _ := splitLimit(p); isLimit {
+				if v.IsNull() {
+					continue
+				}
 				n, ok := v.Int()
 				if !ok || n <= 0 {
 					return ReviewAsset{}, fmt.Errorf("catalogreview: invalid bundled Go review field: %s", p)
