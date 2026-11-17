@@ -240,8 +240,13 @@ Architecture correction (priority before further feature expansion):
   contracts integrated. Root closed the level-constructor vocabulary and absent
   origin; regressions proved RED-to-GREEN. All 477 external cases, 78 runner
   units, full 11-package race suite, and vet pass; budget-bound mutation killed.
-  Independent review pending. Native Gemini, Anthropic valid-control policy,
+  Independent review found no reachable issues; regressions pass under race.
+  Native Gemini, Anthropic valid-control policy,
   and bearer startup rejection remain unchanged.
+
+- [ ] Close the bearer-session compatibility implementation contract against
+  the accepted capabilities/planner, identify remaining effort-destination gaps,
+  and freeze one complete F1-F8 runtime unit before flag admission.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
