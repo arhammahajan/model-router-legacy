@@ -65,7 +65,7 @@ Never point this at a config holding real credentials for a quick test: use
 
 Ingress dispatch on the resolved route:
 
-- same dialect → **native passthrough** (byte-identical unless the public
+- same dialect → **native passthrough**, byte-identical unless the public
   model alias differs from the upstream ID or a confirmed generated llama.cpp
   Chat request carries `reasoning_effort`. The narrow mapper exception below
   consumes that control; mutations preserve `RawMessage` subvalues and exact
@@ -860,7 +860,7 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 432 passing external cases and remains the source of the
+The runner reports 452 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,

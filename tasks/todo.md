@@ -228,7 +228,8 @@ Architecture correction (priority before further feature expansion):
   engine-token whitespace and made both paths consume the shared literal mapper.
   Five superseded capability fixtures migrated from stable-source goldens with
   negative evidence retained; 20 independent mapper contracts integrated. Full
-  race (11 packages), vet, and 78 runner units pass; final external and review pending.
+  race (11 packages), vet, 78 runner units, and 452/452 external cases pass;
+  independent review remains pending.
   Unknown-runtime refusal and bearer compatibility remain blocked.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
