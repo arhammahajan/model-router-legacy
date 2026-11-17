@@ -547,7 +547,8 @@ aliases = ["over-alias"]
 }
 
 // TestRdReviewListingNoDest proves the listing carries no per-route
-// destination.
+// destination outside the capability contract: effective destinations
+// render ONLY as configured transport facts inside metadata.router.
 func TestRdReviewListingNoDest(t *testing.T) {
 	h := newRdReviewHarness(t)
 	req, _ := http.NewRequest(http.MethodGet, h.router.URL+"/v1/models", nil)
@@ -560,7 +561,38 @@ func TestRdReviewListingNoDest(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("models status=%d", resp.StatusCode)
 	}
-	if strings.Contains(string(data), "anthropic") || strings.Contains(string(data), "dialect") {
-		t.Fatalf("listing must not smuggle dest: %s", data)
+	var out struct {
+		Data []struct {
+			ID       string          `json:"id"`
+			Metadata json.RawMessage `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) == 0 {
+		t.Fatalf("listing empty: %s", data)
+	}
+	for _, row := range out.Data {
+		var meta map[string]json.RawMessage
+		if err := json.Unmarshal(row.Metadata, &meta); err != nil {
+			t.Fatal(err)
+		}
+		routerRaw, ok := meta["router"]
+		if !ok {
+			t.Fatalf("row %q must carry metadata.router: %s", row.ID, row.Metadata)
+		}
+		var contract map[string]any
+		if err := json.Unmarshal(routerRaw, &contract); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := contract["protocols"]; !ok {
+			t.Fatalf("row %q router must carry configured transport facts", row.ID)
+		}
+		delete(meta, "router")
+		rest, _ := json.Marshal(meta)
+		if strings.Contains(string(rest), "anthropic") || strings.Contains(string(rest), "dialect") {
+			t.Fatalf("listing must not smuggle dest outside router: %s", rest)
+		}
 	}
 }

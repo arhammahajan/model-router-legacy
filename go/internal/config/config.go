@@ -171,6 +171,10 @@ type Config struct {
 	Llama *LlamaConfig
 	// DiscoveryCache is nil when [discovery_cache] is absent: disabled.
 	DiscoveryCache *DiscoveryCacheConfig
+	// CapabilityOverrides holds sparse validated operator overrides keyed
+	// by canonical public route name. Unknown/shadowed names validate
+	// without warnings; listing applies by canonical name only.
+	CapabilityOverrides map[string]map[string]any
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }
@@ -497,7 +501,7 @@ func isReservedSessionHeader(name, sessionHeader string) bool {
 // --- top-level build ---
 
 func buildConfig(doc map[string]any) (*Config, error) {
-	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true, "discovery_cache": true}
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true, "discovery_cache": true, "capabilities": true}
 	for k := range doc {
 		if !topKeys[k] {
 			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
@@ -616,6 +620,12 @@ func buildConfig(doc map[string]any) (*Config, error) {
 		}
 		cfg.DiscoveryCache = dc
 	}
+	// capabilities (optional; absent means no overrides).
+	overrides, err := parseCapabilityOverrides(doc)
+	if err != nil {
+		return nil, err
+	}
+	cfg.CapabilityOverrides = overrides
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
@@ -637,12 +647,7 @@ func buildConfig(doc map[string]any) (*Config, error) {
 }
 
 func migrationHint(table string) string {
-	switch table {
-	case "capabilities":
-		return "capability overrides are a later milestone; remove [capabilities]"
-	default:
-		return "supported: [server], [retry], [providers.<name>], [[models]]"
-	}
+	return "supported: [server], [retry], [providers.<name>], [[models]]"
 }
 
 // --- [server] ---

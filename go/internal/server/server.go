@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -435,13 +436,40 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		OwnedBy  string          `json:"owned_by"`
 		Metadata json.RawMessage `json:"metadata"`
 	}
+	// One pinned snapshot + one clock sample per report: no network,
+	// filesystem, store lock or worker on this path.
+	snap := s.reg.Current()
+	sample := s.reg.Clock().Sample()
+	catInterval := catalogInterval(s.cfg)
+	llamaInterval := llamaInterval(s.cfg)
 	data := []modelEntry{}
-	for _, m := range s.reg.Current().Models() {
-		meta := m.Metadata
-		if len(meta) == 0 {
-			meta = json.RawMessage(`{}`)
+	for _, lm := range snap.ListedModels() {
+		effDialect := lm.Model.EffectiveDialect(lm.Provider)
+		base := capability.Empty(effDialect)
+		overrides := s.cfg.CapabilityOverrides[lm.Model.Name]
+		var discovery map[string]any
+		switch lm.Source {
+		case "llama":
+			discovery = snap.LlamaDiscovery(lm.Provider.Name, llamaInterval, sample.Mono)
+		case "catalog":
+			discovery = snap.CatalogDiscovery(catInterval, sample.Mono)
+		default:
+			discovery = capability.StaticDiscovery()
 		}
-		data = append(data, modelEntry{ID: m.Name, Object: "model", OwnedBy: "model-router", Metadata: meta})
+		rendered := capability.Render(base, overrides, discovery, float64(sample.Wall))
+		var metaMap map[string]json.RawMessage
+		if len(lm.Model.Metadata) == 0 {
+			metaMap = map[string]json.RawMessage{}
+		} else if err := json.Unmarshal(lm.Model.Metadata, &metaMap); err != nil {
+			metaMap = map[string]json.RawMessage{}
+		}
+		if metaMap == nil {
+			metaMap = map[string]json.RawMessage{}
+		}
+		renderedBytes, _ := json.Marshal(rendered)
+		metaMap["router"] = renderedBytes
+		merged, _ := json.Marshal(metaMap)
+		data = append(data, modelEntry{ID: lm.Model.Name, Object: "model", OwnedBy: "model-router", Metadata: merged})
 	}
 	body, _ := json.Marshal(map[string]any{"object": "list", "data": data})
 	s.writeJSON(w, 200, body)

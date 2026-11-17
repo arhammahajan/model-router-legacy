@@ -159,8 +159,12 @@ model = "up-2"
 	if strings.Contains(meta, "200000.0") {
 		t.Fatalf("numeric fidelity: %s", meta)
 	}
-	if string(out.Data[1].Metadata) != `{}` {
-		t.Fatalf("absent metadata must be {}: %s", out.Data[1].Metadata)
+	var absent map[string]json.RawMessage
+	if err := json.Unmarshal(out.Data[1].Metadata, &absent); err != nil {
+		t.Fatal(err)
+	}
+	if len(absent) != 1 || absent["router"] == nil {
+		t.Fatalf("absent metadata must carry only router: %s", out.Data[1].Metadata)
 	}
 	// Query-key auth must not apply to the Chat listing surface.
 	rec = httptest.NewRecorder()
