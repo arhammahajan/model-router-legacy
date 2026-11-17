@@ -61,7 +61,6 @@ func TestCatalogInvalidTable(t *testing.T) {
 		{"lookaround rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\n[[catalog.rules]]\nmatch = \"(?=a)a\"\nprovider = \"up\"\n", "regex"},
 		{"backref rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\n[[catalog.rules]]\nmatch = \"(a)\\\\1\"\nprovider = \"up\"\n", "regex"},
 		{"shorthand rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\n[[catalog.rules]]\nmatch = \"\\\\d+\"\nprovider = \"up\"\n", "regex"},
-		{"non-null metadata_source rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\nmodel_providers = {\"a\" = \"up\"}\nmetadata_source = \"opencode-go-v1\"\n", "metadata_source"},
 		{"unknown key rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\nmodel_providers = {\"a\" = \"up\"}\nendpoint = \"x\"\n", "unsupported"},
 		{"padded model id rejected", minimal + "\n[catalog]\nurl = \"http://x/y\"\nmodel_providers = {\" a\" = \"up\"}\n", "model IDs"},
 	}

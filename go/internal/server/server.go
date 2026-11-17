@@ -445,7 +445,16 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	data := []modelEntry{}
 	for _, lm := range snap.ListedModels() {
 		effDialect := lm.Model.EffectiveDialect(lm.Provider)
-		base := capability.Empty(effDialect)
+		var base capability.Contract
+		if lm.Source == "catalog" {
+			if stored, ok := snap.CatalogBase(lm.Model.Name); ok {
+				base = stored
+			} else {
+				base = capability.Empty(effDialect)
+			}
+		} else {
+			base = capability.Empty(effDialect)
+		}
 		overrides := snap.CapabilityOverrides(lm.Model.Name)
 		var discovery capability.Discovery
 		switch lm.Source {

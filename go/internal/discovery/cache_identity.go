@@ -179,6 +179,7 @@ func cacheIdentity(cfg *config.Config) string {
 		Headers        map[string]string `json:"headers"`
 		ModelProviders map[string]string `json:"model_providers"`
 		Rules          []string          `json:"rules"`
+		MetadataSource string            `json:"metadata_source,omitempty"`
 	}
 	var cat *catalogView
 	if cfg.Catalog != nil {
@@ -187,7 +188,7 @@ func cacheIdentity(cfg *config.Config) string {
 			rules = append(rules, r.Match+"\x00"+r.Provider)
 		}
 		sort.Strings(rules)
-		cat = &catalogView{URL: cfg.Catalog.URL, Headers: copyStrMap(cfg.Catalog.Headers), ModelProviders: copyStrMap(cfg.Catalog.ModelProviders), Rules: rules}
+		cat = &catalogView{URL: cfg.Catalog.URL, Headers: copyStrMap(cfg.Catalog.Headers), ModelProviders: copyStrMap(cfg.Catalog.ModelProviders), Rules: rules, MetadataSource: cfg.Catalog.MetadataSource}
 	}
 	type llamaServerView struct {
 		URL     string            `json:"url"`

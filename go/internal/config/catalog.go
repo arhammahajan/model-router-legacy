@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/catalog"
 )
 
@@ -39,6 +40,21 @@ type Catalog struct {
 	RefreshSeconds float64           // >=0; 0 means exactly one startup attempt
 	Rules          []CatalogRule     // first-match wins, search semantics
 	ModelProviders map[string]string // exact ID -> provider, wins over rules
+	// MetadataSource is "" when absent (null/omitted) or "opencode-go-v1"
+	// when the bundled review is selected. Any other value fails startup.
+	MetadataSource string
+	// ReviewAsset is the validated immutable bundled asset, present only
+	// when MetadataSource is admitted. HasReview distinguishes absent.
+	ReviewAsset capability.ReviewAsset
+	HasReview   bool
+}
+
+// Review returns a deep copy of the validated asset when present.
+func (c *Catalog) Review() (capability.ReviewAsset, bool) {
+	if c == nil || !c.HasReview {
+		return capability.ReviewAsset{}, false
+	}
+	return c.ReviewAsset.Clone(), true
 }
 
 var catalogKeys = map[string]bool{
@@ -170,12 +186,25 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 			rules = append(rules, CatalogRule{Match: match, Provider: provider, Pattern: pattern})
 		}
 	}
-	// This slice performs no capability enrichment: accepting a
-	// non-null metadata_source would silently promise capabilities it
-	// never delivers, so non-null values startup-reject. JSON null is
-	// absent; TOML has no null literal.
+	// Admission mirrors Python config.py: metadata_source in
+	// (None, "opencode-go-v1"), otherwise a value-free startup error.
+	// Absent or JSON null means no enrichment; the exact string opts in
+	// and validates the bundled asset once per config construction.
+	metadataSource := ""
+	var review capability.ReviewAsset
+	hasReview := false
 	if value, ok := tab["metadata_source"]; ok && value != nil {
-		return nil, fmt.Errorf("catalog.metadata_source: capability enrichment is unsupported; omit this setting")
+		s, ok := asString(value)
+		if !ok || s != "opencode-go-v1" {
+			return nil, fmt.Errorf("catalog.metadata_source: expected 'opencode-go-v1' or null")
+		}
+		metadataSource = s
+		ra, err := capability.LoadReviewAsset(capability.EmbeddedReviewBytes())
+		if err != nil {
+			return nil, fmt.Errorf("catalog.metadata_source: invalid bundled review asset")
+		}
+		review = ra
+		hasReview = true
 	}
 	if len(modelProviders) == 0 && len(rules) == 0 {
 		return nil, fmt.Errorf("catalog: at least one model_providers entry or [[catalog.rules]] is required")
@@ -187,5 +216,8 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 		RefreshSeconds: refresh,
 		Rules:          rules,
 		ModelProviders: modelProviders,
+		MetadataSource: metadataSource,
+		ReviewAsset:    review,
+		HasReview:      hasReview,
 	}, nil
 }

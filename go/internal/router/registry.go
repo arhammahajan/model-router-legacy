@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/redact"
 )
@@ -116,6 +117,11 @@ type Registry struct {
 	catAt   Wall
 	catOK   bool
 	llamaAt map[string]Wall
+	// review is the snapshot-owned validated bundled asset copy plus its
+	// presence flag. Copied once from trusted config at construction; later
+	// config mutation cannot reach published snapshots.
+	review    capability.ReviewAsset
+	hasReview bool
 	// catEv/llamaAggEv/llamaEv are the staged source status layers.
 	catEv      SourceEvent
 	llamaAggEv SourceEvent
@@ -162,6 +168,10 @@ func NewRegistryWithClock(cfg *config.Config, clock Clock) *Registry {
 		llamaEv:      map[string]ServerEvent{},
 		cacheEv:      CacheEvent{Enabled: cfg.DiscoveryCache != nil, Load: initialCacheLoad(cfg)},
 	}
+	if cfg.Catalog != nil && cfg.Catalog.HasReview {
+		r.review = cfg.Catalog.ReviewAsset.Clone()
+		r.hasReview = true
+	}
 	// Pin the seed with zero statuses so Current never returns nil.
 	r.ptr.Store(r.buildSeedLocked())
 	return r
@@ -201,7 +211,7 @@ func (r *Registry) buildSeedLocked() *Snapshot {
 	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder,
 		r.catE, r.catU, r.llama,
 		r.catEv, r.llamaAggEv, r.llamaEv, r.cacheEv,
-		r.catAt, r.catOK, r.llamaAt)
+		r.catAt, r.catOK, r.llamaAt, r.review, r.hasReview)
 	if err != nil {
 		// Seed layers are empty and always build; fall back to static.
 		return r.static
@@ -234,7 +244,7 @@ func (r *Registry) CommitCatalog(attempt CatalogAttempt) error {
 		catAt, catOK = attempt.Success.Wall, true
 	}
 	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, r.llama,
-		attempt.Event, r.llamaAggEv, r.llamaEv, r.cacheEv, catAt, catOK, r.llamaAt)
+		attempt.Event, r.llamaAggEv, r.llamaEv, r.cacheEv, catAt, catOK, r.llamaAt, r.review, r.hasReview)
 	if err != nil {
 		return err
 	}
@@ -288,7 +298,7 @@ func (r *Registry) CommitLlama(attempt LlamaAttempt) error {
 		}
 	}
 	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, r.catE, r.catU, staged,
-		r.catEv, attempt.Aggregate, attempt.Servers, r.cacheEv, r.catAt, r.catOK, nextAt)
+		r.catEv, attempt.Aggregate, attempt.Servers, r.cacheEv, r.catAt, r.catOK, nextAt, r.review, r.hasReview)
 	if err != nil {
 		return err
 	}
@@ -338,10 +348,13 @@ func checkLlamaLayer(layer LlamaLayer, trusted map[string]*config.Provider) erro
 // callers cannot mutate the result through the inputs afterwards. Alias
 // totals, provider activation and wall-time copies are pinned here so one
 // request derives readiness and diagnostics from one snapshot alone.
+// Catalog capability bases are built here at publication time (never on
+// GET): reviewed facts from the trusted asset when selected, otherwise
+// empty bases, plus catalog availability at the original wall time.
 func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order []string,
 	catE []CatalogEntry, catU []string, layer LlamaLayer,
 	catEv SourceEvent, llamaAggEv SourceEvent, llamaEv map[string]ServerEvent, cacheEv CacheEvent,
-	catAt Wall, catOK bool, llamaAt map[string]Wall) (*Snapshot, error) {
+	catAt Wall, catOK bool, llamaAt map[string]Wall, review capability.ReviewAsset, hasReview bool) (*Snapshot, error) {
 	s := &Snapshot{
 		capabilityOverrides: static.capabilityOverrides,
 		index:               make(map[string]int, len(static.index)),
@@ -362,6 +375,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		catAt:               catAt,
 		catOK:               catOK,
 		llamaAt:             copyWallTimes(llamaAt),
+		catalogCaps:         map[string]capability.Contract{},
 	}
 	for k, v := range static.index {
 		s.index[k] = v
@@ -498,6 +512,27 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		}
 		s.unmapped[id] = struct{}{}
 	}
+	// Private per-route catalog bases: explicit shadowing already removed
+	// those rows above, so stored bases cover listed catalog rows only.
+	// Stored at publication/restore time with the original wall success;
+	// GET only looks up, applies overrides, and renders with one clock.
+	for _, m := range s.catalog {
+		p := s.providers[m.Provider]
+		dialect := ""
+		if p != nil {
+			dialect = m.EffectiveDialect(p)
+		}
+		var base capability.Contract
+		if hasReview {
+			base = capability.CatalogReview(m.Name, dialect, review)
+		} else {
+			base = capability.Empty(dialect)
+		}
+		if catOK {
+			base.NoteCatalogAvailability(float64(catAt))
+		}
+		s.catalogCaps[m.Name] = base
+	}
 	return s, nil
 }
 
@@ -546,7 +581,8 @@ func finiteWall(v float64) bool {
 func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) (*Snapshot, error) {
 	return buildSnapshot(static, nil, nil, copyCatalogEntries(entries),
 		append([]string(nil), unmapped...), LlamaLayer{Servers: map[string]LlamaServerSnapshot{}},
-		SourceEvent{}, SourceEvent{}, map[string]ServerEvent{}, CacheEvent{}, 0, false, map[string]Wall{})
+		SourceEvent{}, SourceEvent{}, map[string]ServerEvent{}, CacheEvent{}, 0, false, map[string]Wall{},
+		capability.ReviewAsset{}, false)
 }
 
 // catalogEntryError is a static validation failure: it never carries the

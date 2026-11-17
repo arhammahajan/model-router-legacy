@@ -74,6 +74,12 @@ type Snapshot struct {
 	catOK bool
 	// llamaAt holds original per-server wall success times by provider.
 	llamaAt map[string]Wall
+	// catalogCaps holds the private per-route catalog capability bases,
+	// keyed by listed catalog name. Bases carry reviewed facts (when the
+	// review source is selected) plus the catalog-availability source at
+	// the original wall success time. Overrides, normalize and freshness
+	// apply at render; the stored bases are never mutated after build.
+	catalogCaps map[string]capability.Contract
 }
 
 // New builds an immutable snapshot from validated config. It deep-copies
@@ -95,6 +101,7 @@ func New(cfg *config.Config) *Snapshot {
 		explicitAliases:     map[string]int{},
 		llamaAliases:        map[string]int{},
 		llamaAt:             map[string]Wall{},
+		catalogCaps:         map[string]capability.Contract{},
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)
@@ -295,4 +302,19 @@ func (s *Snapshot) Models() []config.Model {
 		out = append(out, copyModel(m))
 	}
 	return out
+}
+
+// CatalogBase returns a caller-owned copy of the private per-route catalog
+// base for one listed catalog name (reviewed facts plus catalog
+// availability at the original wall time, before overrides/normalize).
+// Static, llama and dynamic routes have no stored base.
+func (s *Snapshot) CatalogBase(name string) (capability.Contract, bool) {
+	if s == nil || s.catalogCaps == nil {
+		return capability.Contract{}, false
+	}
+	base, ok := s.catalogCaps[name]
+	if !ok {
+		return capability.Contract{}, false
+	}
+	return base.Clone(), true
 }
