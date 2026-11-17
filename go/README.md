@@ -808,7 +808,8 @@ The runner reports 341 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,
-and explicit route dialect overrides (independent review pending).
+and explicit route dialect overrides. Independent route override review found no
+implementation issues; its adversarial regression tests pass with race detection.
 Operational read-path review findings are corrected and regression-tested.
 It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final

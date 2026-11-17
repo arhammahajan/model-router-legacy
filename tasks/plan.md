@@ -247,10 +247,13 @@ dialect override contract is reviewed: effective destination controls dispatch
 and codecs while credentials remain provider-owned. Implementation and thirty
 independent wire contracts are integrated. The full ten-package race suite,
 vet, formatting, 341/341 external cases, and 78 runner units pass. Independent
-review is pending; fixture usage and native alias inconsistencies are corrected.
+review found no implementation issues; its adversarial regression tests are
+integrated and race-clean. Fixture usage and native alias inconsistencies are
+corrected. The next source-grounded design unit is bearer session compatibility,
+including auth, affinity, body consumption, and effort forwarding; it is delegated.
 Full M4 parity remains incomplete.
 The current suite passes 341 external cases plus 78 runner units; the runner
-remains the source of truth for totals. Route override acceptance awaits review.
+remains the source of truth for totals. Route override acceptance is complete.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

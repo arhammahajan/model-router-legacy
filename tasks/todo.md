@@ -158,12 +158,16 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze explicit per-route dialect override contract against source,
   dispatch, provider credentials, endpoint aliases, and token-count policy;
   effective destination is separate from provider-owned credential selection.
-- [ ] Implement per-route dialect overrides and independent wire contracts;
+- [x] Implement per-route dialect overrides and independent wire contracts;
   implementation and thirty independent fixtures are integrated. Full
   ten-package race suite, vet, formatting, 341/341 external cases, and 78 runner
   units pass. Two independent fixture inconsistencies were corrected with
-  usage and alias assertions preserved. Independent adversarial review is
-  pending; no full M4 claim yet.
+  usage and alias assertions preserved. Independent review found no issues;
+  its dispatch/auth/session/count/alias/digest/snapshot regressions are
+  integrated and race-clean. No full M4 claim yet.
+- [ ] Freeze bearer session compatibility against source authentication,
+  session identity, body consumption, and effort-forwarding semantics;
+  design is delegated. Runtime support remains rejected pending review.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
