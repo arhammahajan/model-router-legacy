@@ -57,6 +57,10 @@ func run(args []string) int {
 		return 0
 	}
 	check := *checkReady || *checkAlias
+	if *validate && check {
+		fmt.Fprintf(os.Stderr, "model-router: --validate-config and --check-readiness/--check are mutually exclusive\n")
+		return 2
+	}
 	if *offline && !check && !*validate {
 		fmt.Fprintf(os.Stderr, "model-router: --offline requires --validate-config or --check-readiness/--check\n")
 		fs.Usage()

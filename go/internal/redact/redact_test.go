@@ -21,10 +21,10 @@ func TestRedactKnownAndEncoded(t *testing.T) {
 func TestRedactGenericShapes(t *testing.T) {
 	corpus := ExpandCorpus(nil)
 	cases := map[string]string{
-		"Bearer abcdef123":       "Bearer ",
-		"api_key=supersecret":    "supersecret",
-		"https://user:pw@host/": "pw@host",
-		"sk-abcdef123456":        "sk-",
+		"Bearer abcdef123":           "Bearer ",
+		"api_key=supersecret":        "supersecret",
+		"https://user:pw@host/":      "pw@host",
+		"sk-abcdef123456":            "sk-",
 		"AIza12345678901234567890AB": "AIza",
 		"gsk_12345678901234567890":   "gsk_",
 	}

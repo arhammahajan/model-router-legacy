@@ -18,6 +18,7 @@ import (
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/router"
 )
+
 // Backoff bounds (adopted from the compat doc, not the [retry]
 // generation policy): base 5s, max 300s.
 const (
@@ -152,11 +153,11 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		attempt = router.CatalogAttempt{
 			Event: router.SourceEvent{
 				LastSuccess: prior.LastSuccess,
-				LastAttempt:  monoPtr(start.Mono),
-				NextAttempt:  next,
-				Failures:     failures,
-				Err:          w.sanitize(err.Error()),
-				Cached:       prior.Cached,
+				LastAttempt: monoPtr(start.Mono),
+				NextAttempt: next,
+				Failures:    failures,
+				Err:         w.sanitize(err.Error()),
+				Cached:      prior.Cached,
 			},
 		}
 	} else {
@@ -164,8 +165,8 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		attempt = router.CatalogAttempt{
 			Event: router.SourceEvent{
 				LastSuccess: monoPtr(end.Mono),
-				LastAttempt:  monoPtr(start.Mono),
-				NextAttempt:  next,
+				LastAttempt: monoPtr(start.Mono),
+				NextAttempt: next,
 			},
 			Success: &router.CatalogSuccess{
 				Entries:  copyOutEntries(entries),
@@ -180,11 +181,11 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		fallback := router.CatalogAttempt{
 			Event: router.SourceEvent{
 				LastSuccess: prior.LastSuccess,
-				LastAttempt:  monoPtr(start.Mono),
-				NextAttempt:  next,
-				Failures:     failures,
-				Err:          w.sanitize(perr.Error()),
-				Cached:       prior.Cached,
+				LastAttempt: monoPtr(start.Mono),
+				NextAttempt: next,
+				Failures:    failures,
+				Err:         w.sanitize(perr.Error()),
+				Cached:      prior.Cached,
 			},
 		}
 		_ = w.reg.CommitCatalog(fallback)

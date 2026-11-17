@@ -22,13 +22,13 @@ func commitLlamaShim(reg *Registry, layer LlamaLayer, at float64) error {
 		case LlamaReachable:
 			agg.LastSuccess = MonoPtr(Mono(at))
 			servers[name] = ServerEvent{
-				Models:        len(snap.Entries),
-				SourceEvent:   SourceEvent{LastSuccess: MonoPtr(Mono(at)), LastAttempt: MonoPtr(Mono(at))},
+				Models:      len(snap.Entries),
+				SourceEvent: SourceEvent{LastSuccess: MonoPtr(Mono(at)), LastAttempt: MonoPtr(Mono(at))},
 			}
 		case LlamaUnreachableStale:
 			servers[name] = ServerEvent{
-				Models:        len(snap.Entries),
-				SourceEvent:   SourceEvent{LastAttempt: MonoPtr(Mono(at)), Failures: 1},
+				Models:      len(snap.Entries),
+				SourceEvent: SourceEvent{LastAttempt: MonoPtr(Mono(at)), Failures: 1},
 			}
 		default:
 			servers[name] = ServerEvent{SourceEvent: SourceEvent{LastAttempt: MonoPtr(Mono(at))}}
