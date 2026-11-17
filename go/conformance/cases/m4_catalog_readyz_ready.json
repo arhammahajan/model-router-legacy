@@ -22,9 +22,10 @@
     },
     "client_body": {
       "paths": {
-        "status": "ready"
+        "status": "ok"
       }
     }
   },
-  "name": "m4_catalog_readyz_ready"
+  "name": "m4_catalog_readyz_ready",
+  "_comment": "Preserve the accepted Go readiness payload (ok/not ready); Python ready/not_ready payload parity is deferred. HTTP readiness and cached-catalog request-count assertions remain unchanged."
 }

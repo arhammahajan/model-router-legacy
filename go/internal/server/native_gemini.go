@@ -195,6 +195,10 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 	}
 	model, provider, merr := s.resolveModel(call.name)
 	if merr != nil {
+		if merr.Code != "model_not_found" {
+			fail(merr.Status, *merr)
+			return
+		}
 		fail(404, protocol.RouterError{Status: 404, Code: "model_not_found",
 			Msg: "models/" + call.name + " is not found for API version v1beta. Call ListModels to see the list of available models."})
 		return
