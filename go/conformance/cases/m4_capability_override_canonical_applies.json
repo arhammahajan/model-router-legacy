@@ -1,1 +1,29 @@
-{"_comment":"Override keys are canonical public names shared by all aliases: canonical key applies to the single canonical row. Baseline rejects [capabilities] at startup.","config":"[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\naliases = [\"m-a-alias\"]\n\n[capabilities.overrides.\"m-a\".reasoning]\nsupported = true\n","expect":{"client_body":{"absent":["data.1"],"paths":{"data.0.id":"m-a","data.0.metadata.router.reasoning.supported.kind":"override","data.0.metadata.router.reasoning.supported.value":true,"data.0.metadata.router.schema_version":1}},"status":200,"upstream":{"exact_requests":0}},"name":"m4_capability_override_canonical_applies","request":{"method":"GET","path":"/v1/models"},"upstream":{"raw_body":{}}}
+{
+  "_comment": "Override keys are canonical public names shared by all aliases: canonical key applies to the single canonical row. Baseline rejects [capabilities] at startup.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\naliases = [\"m-a-alias\"]\n\n[capabilities.overrides.\"m-a\".reasoning]\nsupported = true\n",
+  "expect": {
+    "client_body": {
+      "absent": [
+        "data.1"
+      ],
+      "paths": {
+        "data.0.id": "m-a",
+        "data.0.metadata.router.reasoning.supported.kind": "override",
+        "data.0.metadata.router.reasoning.supported.value": true,
+        "data.0.metadata.router.schema_version": 1
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 0
+    }
+  },
+  "name": "m4_capability_override_canonical_applies",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "upstream": {
+    "raw_body": {}
+  }
+}

@@ -1,1 +1,79 @@
-{"_comment":"Deferred llama acquisition: reachable server with support-claiming /props still renders unknown in the first slice. /props is evidence for a later unit, not this listing.","config":"[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.expup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"explicit-secret\"\n\n[[models]]\nname = \"m-exp\"\nprovider = \"expup\"\nmodel = \"explicit-up\"\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n","expect":{"client_body":{"absent":["data.2"],"paths":{"data.0.id":"m-exp","data.0.metadata.router.schema_version":1,"data.0.owned_by":"model-router","data.1.id":"llama-a","data.1.metadata.label":"la","data.1.metadata.n":9007199254740993,"data.1.metadata.router.freshness.discovery.stale":false,"data.1.metadata.router.modalities.input.image.value":null,"data.1.metadata.router.reasoning.effort.supported.value":null,"data.1.metadata.router.schema_version":1,"data.1.metadata.router.streaming.value":null,"data.1.metadata.router.tools.supported.kind":"unknown","data.1.metadata.router.tools.supported.value":null,"data.1.owned_by":"model-router"}},"status":200,"upstream":{"exact_requests":3,"path":"/props","query":"autoload=false"}},"name":"m4_capability_llama_reachable_unknown","request":{"method":"GET","path":"/v1/models"},"upstream":{"sequence":[{"raw_body":{"status":"ok"}},{"raw_body":{"data":[{"id":"llama-a","metadata":{"label":"la","n":9007199254740993}}]}},{"raw_body":{"build_info":"llama.cpp b1234","chat_template_caps":{"supports_reasoning_effort":true,"supports_tool_calls":true,"supports_tools":true},"default_generation_settings":{"params":{"stream":false,"temperature":0.7}},"modalities":{"vision":true}}}]}}
+{
+  "_comment": "Deferred llama acquisition: reachable server with support-claiming /props still renders unknown in the first slice. /props is evidence for a later unit, not this listing.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.expup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"explicit-secret\"\n\n[[models]]\nname = \"m-exp\"\nprovider = \"expup\"\nmodel = \"explicit-up\"\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
+  "expect": {
+    "client_body": {
+      "absent": [
+        "data.2"
+      ],
+      "paths": {
+        "data.0.id": "m-exp",
+        "data.0.metadata.router.schema_version": 1,
+        "data.0.owned_by": "model-router",
+        "data.1.id": "llama-a",
+        "data.1.metadata.label": "la",
+        "data.1.metadata.n": 9007199254740993,
+        "data.1.metadata.router.freshness.discovery.stale": false,
+        "data.1.metadata.router.modalities.input.image.value": null,
+        "data.1.metadata.router.reasoning.effort.supported.value": null,
+        "data.1.metadata.router.schema_version": 1,
+        "data.1.metadata.router.streaming.value": null,
+        "data.1.metadata.router.tools.supported.kind": "unknown",
+        "data.1.metadata.router.tools.supported.value": null,
+        "data.1.owned_by": "model-router"
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 3,
+      "path": "/props",
+      "query": "autoload=false"
+    }
+  },
+  "name": "m4_capability_llama_reachable_unknown",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "upstream": {
+    "sequence": [
+      {
+        "raw_body": {
+          "status": "ok"
+        }
+      },
+      {
+        "raw_body": {
+          "data": [
+            {
+              "id": "llama-a",
+              "metadata": {
+                "label": "la",
+                "n": 9007199254740993
+              }
+            }
+          ]
+        }
+      },
+      {
+        "raw_body": {
+          "build_info": "llama.cpp b1234",
+          "chat_template_caps": {
+            "supports_reasoning_effort": true,
+            "supports_tool_calls": true,
+            "supports_tools": true
+          },
+          "default_generation_settings": {
+            "params": {
+              "stream": false,
+              "temperature": 0.7
+            }
+          },
+          "modalities": {
+            "vision": true
+          }
+        }
+      }
+    ]
+  }
+}

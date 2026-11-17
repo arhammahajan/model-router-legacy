@@ -1,1 +1,36 @@
-{"_comment":"Sparse operator override: explicit true leaves render override source/kind; untouched leaves stay unknown. Baseline Go rejects [capabilities] at startup, so this REDs fast via validate-config.","config":"[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\n\n[capabilities.overrides.\"m-a\".reasoning]\nsupported = true\n\n[capabilities.overrides.\"m-a\".tools]\nsupported = true\n","expect":{"client_body":{"absent":["data.1"],"paths":{"data.0.id":"m-a","data.0.metadata.router.reasoning.supported.kind":"override","data.0.metadata.router.reasoning.supported.source":"override.reasoning.supported","data.0.metadata.router.reasoning.supported.value":true,"data.0.metadata.router.schema_version":1,"data.0.metadata.router.streaming.kind":"unknown","data.0.metadata.router.streaming.value":null,"data.0.metadata.router.tools.supported.kind":"override","data.0.metadata.router.tools.supported.source":"override.tools.supported","data.0.metadata.router.tools.supported.value":true,"data.0.owned_by":"model-router"}},"status":200,"upstream":{"exact_requests":0}},"name":"m4_capability_override_true_explicit","request":{"method":"GET","path":"/v1/models"},"upstream":{"raw_body":{}}}
+{
+  "_comment": "Sparse operator override: explicit true leaves render override source/kind; untouched leaves stay unknown. Baseline Go rejects [capabilities] at startup, so this REDs fast via validate-config.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\n\n[capabilities.overrides.\"m-a\".reasoning]\nsupported = true\n\n[capabilities.overrides.\"m-a\".tools]\nsupported = true\n",
+  "expect": {
+    "client_body": {
+      "absent": [
+        "data.1"
+      ],
+      "paths": {
+        "data.0.id": "m-a",
+        "data.0.metadata.router.reasoning.supported.kind": "override",
+        "data.0.metadata.router.reasoning.supported.source": "override.reasoning.supported",
+        "data.0.metadata.router.reasoning.supported.value": true,
+        "data.0.metadata.router.schema_version": 1,
+        "data.0.metadata.router.streaming.kind": "unknown",
+        "data.0.metadata.router.streaming.value": null,
+        "data.0.metadata.router.tools.supported.kind": "override",
+        "data.0.metadata.router.tools.supported.source": "override.tools.supported",
+        "data.0.metadata.router.tools.supported.value": true,
+        "data.0.owned_by": "model-router"
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 0
+    }
+  },
+  "name": "m4_capability_override_true_explicit",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "upstream": {
+    "raw_body": {}
+  }
+}

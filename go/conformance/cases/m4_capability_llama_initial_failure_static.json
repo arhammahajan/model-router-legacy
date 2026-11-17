@@ -1,1 +1,34 @@
-{"_comment":"Llama initial failure still serves the static listing with static (null) freshness; one /health attempt, no invented llama rows.","config":"[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n","expect":{"client_body":{"absent":["data.1"],"paths":{"data.0.id":"m-a","data.0.metadata.router.freshness.discovery.stale":null,"data.0.metadata.router.reasoning.supported.value":null,"data.0.metadata.router.schema_version":1,"data.0.owned_by":"model-router"}},"status":200,"upstream":{"exact_requests":1,"path":"/health"}},"name":"m4_capability_llama_initial_failure_static","request":{"method":"GET","path":"/v1/models"},"upstream":{"raw_body":{"error":"down"},"status":500}}
+{
+  "_comment": "Llama initial failure still serves the static listing with static (null) freshness; one /health attempt, no invented llama rows.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
+  "expect": {
+    "client_body": {
+      "absent": [
+        "data.1"
+      ],
+      "paths": {
+        "data.0.id": "m-a",
+        "data.0.metadata.router.freshness.discovery.stale": null,
+        "data.0.metadata.router.reasoning.supported.value": null,
+        "data.0.metadata.router.schema_version": 1,
+        "data.0.owned_by": "model-router"
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "exact_requests": 1,
+      "path": "/health"
+    }
+  },
+  "name": "m4_capability_llama_initial_failure_static",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "upstream": {
+    "raw_body": {
+      "error": "down"
+    },
+    "status": 500
+  }
+}
