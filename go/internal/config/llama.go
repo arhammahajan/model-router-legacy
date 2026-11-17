@@ -166,7 +166,7 @@ func fillLlama(tab map[string]any, providers map[string]*Provider) (*LlamaConfig
 		if err != nil {
 			return nil, err
 		}
-		headers = hdrs
+		headers = mergeLegacyHeaders(nil, hdrs)
 	}
 	globalKey, err := resolveCredential(where, tab)
 	if err != nil {
@@ -293,9 +293,7 @@ func fillLlama(tab map[string]any, providers map[string]*Provider) (*LlamaConfig
 				if err != nil {
 					return nil, err
 				}
-				for k, val := range hdrs {
-					merged[k] = val
-				}
+				merged = mergeLegacyHeaders(headers, hdrs)
 			}
 			_, hasKey := node["api_key"]
 			_, hasEnv := node["api_key_env"]

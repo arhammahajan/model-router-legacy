@@ -96,26 +96,25 @@ func NewLlamaWorker(cfg *config.LlamaConfig, reg *router.Registry) *LlamaWorker 
 	for _, s := range cfg.Servers {
 		// Trusted global+server headers seed both probe and generated
 		// headers; the server table wins on conflict.
-		merged := copyLlamaHeaders(cfg.Headers)
+		merged := http.Header{}
+		for k, v := range cfg.Headers {
+			merged.Set(k, v)
+		}
 		for k, v := range s.Headers {
-			merged[k] = v
+			merged.Set(k, v)
+		}
+		headers := make(map[string]string, len(merged))
+		for k := range merged {
+			headers[k] = merged.Get(k)
 		}
 		w.servers = append(w.servers, llamaServer{
 			url:     s.URL,
 			name:    s.Name,
 			key:     s.APIKey,
-			headers: merged,
+			headers: headers,
 		})
 	}
 	return w
-}
-
-func copyLlamaHeaders(m map[string]string) map[string]string {
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
 }
 
 // LlamaFleetBound covers every wave of one fleet sweep: waves =
