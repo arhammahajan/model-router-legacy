@@ -83,20 +83,28 @@ type Snapshot struct {
 	// llamaCaps holds the private per-route llama capability bases, keyed
 	// by listed llama canonical name. Bases are ObservedLlama at the
 	// original per-server wall success time (stale servers reuse their
-	// prior wall, never the new fleet time), layered with the runtime
-	// mapper facts for live-known or stale-retained runtimes (Unobserved
-	// restores add none). Nil observations (cache restores) have no base:
-	// reads fall back to Empty (unknown).
+	// prior wall, never the new fleet time), layered with explicit limit
+	// policy then the runtime mapper facts for live-known or
+	// stale-retained runtimes (Unobserved restores add no mapper).
+	// Restored route-only rows have no observation: with an explicit
+	// policy they carry an empty base plus config facts (no fake probe
+	// evidence); without a policy they have no base and read as Empty.
 	llamaCaps map[string]capability.Contract
 	// llamaRuntime holds the pinned per-server engine runtime keyed by
 	// trusted generated provider name. Request preparation and listing
 	// share this same-pin selector; caches stay route-only.
 	llamaRuntime map[string]capability.LocalRuntime
+	// llamaPolicy is the trusted explicit limit policy deep-copied from
+	// config at Registry New. Nil means absent (unknown). It publishes
+	// atomically with routes, wall times and runtimes; later config
+	// mutation cannot reach pinned snapshots.
+	llamaPolicy *capability.LlamaLimitPolicy
 }
 
 // New builds an immutable snapshot from validated config. It deep-copies
 // models (aliases, metadata bytes), providers (headers map, source-header
-// slice, count_tokens flag) and the name/alias index, so later mutation of
+// slice, count_tokens flag), capability overrides and the explicit llama
+// limit policy, plus the name/alias index, so later mutation of
 // the source config cannot alter the snapshot.
 func New(cfg *config.Config) *Snapshot {
 	s := &Snapshot{
@@ -116,6 +124,9 @@ func New(cfg *config.Config) *Snapshot {
 		catalogCaps:         map[string]capability.Contract{},
 		llamaCaps:           map[string]capability.Contract{},
 		llamaRuntime:        map[string]capability.LocalRuntime{},
+	}
+	if cfg.Llama != nil {
+		s.llamaPolicy = capability.NewLlamaLimitPolicy(cfg.Llama.ContextFallback, cfg.Llama.LimitOverrides)
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)

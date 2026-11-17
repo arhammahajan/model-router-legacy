@@ -42,6 +42,13 @@ type LlamaConfig struct {
 	Prefix         string
 	ExposeAliases  bool
 	Compatibility  string // "strict" | "lossy"
+	// ContextFallback is the explicit fallback applied only when observed
+	// context_window is unknown. Nil means absent (unknown, never the
+	// Python implicit default).
+	ContextFallback *int64
+	// LimitOverrides matches raw upstream IDs exactly. Nil value is an
+	// explicit null withdraw. Nil map means absent or admitted empty.
+	LimitOverrides map[string]map[string]*int64
 }
 
 // LlamaProviders builds the trusted per-server generated providers from
@@ -192,20 +199,12 @@ func fillLlama(tab map[string]any, providers map[string]*Provider) (*LlamaConfig
 		}
 		refresh = n
 	}
-	// Enrichment is deferred: storing an explicit fallback or overrides
-	// while ignoring them would lie, so explicit values startup-reject. An
-	// empty overrides table is an exact no-op and is admitted.
-	if _, ok := tab["context_fallback"]; ok {
-		return nil, fmt.Errorf("%s.context_fallback: explicit context fallbacks are unsupported; omit this setting", where)
-	}
-	if v, ok := tab["limit_overrides"]; ok {
-		overrides, ok := asTable(v)
-		if !ok {
-			return nil, fmt.Errorf("%s.limit_overrides: must be a table", where)
-		}
-		if len(overrides) > 0 {
-			return nil, fmt.Errorf("%s.limit_overrides: per-model limit overrides are unsupported; omit this setting", where)
-		}
+	// Explicit limit policy is typed and validated here, startup
+	// value-free before any I/O. Absent fallback stays unknown; empty
+	// overrides are an exact no-op.
+	fallback, overrides, err := parseLlamaLimits(tab)
+	if err != nil {
+		return nil, err
 	}
 	prefix := ""
 	if v, ok := tab["prefix"]; ok {
@@ -385,13 +384,15 @@ func fillLlama(tab map[string]any, providers map[string]*Provider) (*LlamaConfig
 		taken[servers[i].Name] = true
 	}
 	return &LlamaConfig{
-		Servers:        servers,
-		Headers:        headers,
-		ProbeTimeout:   probe,
-		RefreshSeconds: refresh,
-		Prefix:         prefix,
-		ExposeAliases:  expose,
-		Compatibility:  compat,
+		Servers:         servers,
+		Headers:         headers,
+		ProbeTimeout:    probe,
+		RefreshSeconds:  refresh,
+		Prefix:          prefix,
+		ExposeAliases:   expose,
+		Compatibility:   compat,
+		ContextFallback: fallback,
+		LimitOverrides:  overrides,
 	}, nil
 }
 

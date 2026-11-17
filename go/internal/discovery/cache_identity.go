@@ -202,12 +202,39 @@ func cacheIdentity(cfg *config.Config) string {
 		Prefix  string            `json:"prefix"`
 		Expose  bool              `json:"expose_aliases"`
 		Compat  string            `json:"compatibility"`
+		// Explicit limit policy participates in the identity only when
+		// present: absent fallback and empty overrides omit the fields so
+		// existing baseline identities are unchanged.
+		Fallback *int64 `json:"context_fallback,omitempty"`
+		// Raw upstream overrides; nil inner values render as JSON null
+		// (explicit withdraw). Sorted at marshal time by encoding/json.
+		Overrides map[string]map[string]*int64 `json:"limit_overrides,omitempty"`
 	}
 	var llama *llamaView
 	if cfg.Llama != nil {
 		lv := &llamaView{Headers: copyStrMap(cfg.Llama.Headers), Prefix: cfg.Llama.Prefix, Expose: cfg.Llama.ExposeAliases, Compat: cfg.Llama.Compatibility}
 		for _, s := range cfg.Llama.Servers {
 			lv.Servers = append(lv.Servers, llamaServerView{URL: s.URL, Name: s.Name, APIKey: s.APIKey, Headers: copyStrMap(s.Headers)})
+		}
+		if cfg.Llama.ContextFallback != nil {
+			v := *cfg.Llama.ContextFallback
+			lv.Fallback = &v
+		}
+		if len(cfg.Llama.LimitOverrides) > 0 {
+			cp := make(map[string]map[string]*int64, len(cfg.Llama.LimitOverrides))
+			for model, fields := range cfg.Llama.LimitOverrides {
+				inner := make(map[string]*int64, len(fields))
+				for k, v := range fields {
+					if v == nil {
+						inner[k] = nil
+					} else {
+						nv := *v
+						inner[k] = &nv
+					}
+				}
+				cp[model] = inner
+			}
+			lv.Overrides = cp
 		}
 		llama = lv
 	}

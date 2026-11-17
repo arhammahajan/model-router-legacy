@@ -387,6 +387,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		catalogCaps:         map[string]capability.Contract{},
 		llamaCaps:           map[string]capability.Contract{},
 		llamaRuntime:        map[string]capability.LocalRuntime{},
+		llamaPolicy:         static.llamaPolicy.Clone(),
 	}
 	for k, v := range static.index {
 		s.index[k] = v
@@ -457,18 +458,27 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 			s.llama = append(s.llama, m)
 			// Private per-route llama base at the original per-server
 			// wall time. Stale servers reuse their prior wall, never the
-			// new fleet time. The runtime mapper facts layer onto the
-			// observed base for live-known or stale-retained runtimes
-			// only; Unobserved (restored) rows keep no mapper base.
-			// Losing rows store no base, so their caps cannot leak
-			// through aliases or later lookups.
+			// new fleet time. Order: ObservedLlama -> explicit limit
+			// policy -> runtime mapper. Unobserved (restored) rows get no
+			// mapper; with an explicit policy they still carry an empty
+			// base plus config facts (no fake probe evidence). Losing
+			// rows store no base, so their caps cannot leak through
+			// aliases or later lookups. Public aliases share the
+			// canonical fact via Resolve canonicalization (no shadow leak).
 			if e.Obs != nil {
 				if at, ok := llamaAt[name]; ok {
 					base := capability.ObservedLlama(e.Obs, float64(at))
+					capability.ApplyLlamaLimits(&base, e.Upstream, s.llamaPolicy)
 					if rt := snap.Runtime; rt == capability.RuntimeLlamaCpp ||
 						rt == capability.RuntimeStrata {
 						capability.ApplyLlamaMapper(&base, rt, float64(at))
 					}
+					s.llamaCaps[e.Name] = base
+				}
+			} else if s.llamaPolicy != nil && !s.llamaPolicy.Empty() {
+				if at, ok := llamaAt[name]; ok && s.llamaPolicy.Covers(e.Upstream) {
+					base := capability.ObservedLlama(nil, float64(at))
+					capability.ApplyLlamaLimits(&base, e.Upstream, s.llamaPolicy)
 					s.llamaCaps[e.Name] = base
 				}
 			}

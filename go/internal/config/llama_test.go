@@ -256,10 +256,19 @@ servers = ["http://127.0.0.1:9931"]
 }
 
 func TestLlamaDeferredEnrichmentRejects(t *testing.T) {
-	rejectLlama(t, llamaBase+"[llama_cpp]\ncontext_fallback = 128000\n")
-	rejectLlama(t, llamaBase+"[llama_cpp]\nlimit_overrides = { m = { context_window = 10 } }\n")
+	// Root migration (M4 Next): explicit fallback/overrides are now typed
+	// config, no longer startup-rejected. Valid values admit; empty stays
+	// an exact no-op.
+	cfg := loadLlama(t, llamaBase+"[llama_cpp]\ncontext_fallback = 128000\n")
+	if cfg.Llama.ContextFallback == nil || *cfg.Llama.ContextFallback != 128000 {
+		t.Fatalf("fallback must admit: %+v", cfg.Llama)
+	}
+	cfg = loadLlama(t, llamaBase+"[llama_cpp]\nlimit_overrides = { m = { context_window = 10 } }\n")
+	if cfg.Llama.LimitOverrides["m"]["context_window"] == nil {
+		t.Fatalf("overrides must admit: %+v", cfg.Llama.LimitOverrides)
+	}
 	// An empty overrides table is an exact no-op and is admitted.
-	cfg := loadLlama(t, llamaBase+"[llama_cpp]\nlimit_overrides = {}\n")
+	cfg = loadLlama(t, llamaBase+"[llama_cpp]\nlimit_overrides = {}\n")
 	if cfg.Llama == nil {
 		t.Fatal("empty overrides must be admitted")
 	}
