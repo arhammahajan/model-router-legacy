@@ -179,12 +179,16 @@ Architecture correction (priority before further feature expansion):
   external run passes 359/359 and 78 runner units pass. Root reproduced and
   fixed config overrides escaping pinned snapshot ownership; the full
   eleven-package race suite passes. Closed semantic types are integrated;
-  independent review is running. Root also fixed explicit empty lists rendering
-  null; unit/race and a new HTTP regression pass (360 external cases total).
-  Conflict regressions pin displaced evidence. Acceptance remains pending review.
+  independent review regressions are integrated, with no unresolved findings.
+  Its only finding was explicit empty lists rendering null, already fixed by
+  root; unit/race and HTTP regressions pass. The full eleven-package race suite
+  is green; final 360-case conformance rerun is pending. Conflict regressions
+  pin displaced evidence. Acceptance awaits that final external result.
   Source acquisition
   and typed effort mapping are separate followups; bearer compatibility stays
   startup-rejected until its full enabled path is supported and reviewed.
+- [ ] Freeze reviewed catalog capability acquisition and provenance contract;
+  design is delegated. No source acquisition runtime is implemented yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

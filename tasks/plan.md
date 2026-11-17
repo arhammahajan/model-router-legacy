@@ -261,9 +261,12 @@ evidence, and snapshot-derived freshness. Initial implementation and 18
 independent HTTP contracts are integrated; the first external run is 359/359,
 with 78 runner units green. Root fixed caller-owned config overrides escaping
 the pinned snapshot; the full eleven-package race suite passes. Closed semantic
-types are integrated and independent review is running. Root fixed explicit
+types and independent review regressions are integrated. Review found only the
+already-fixed empty-list issue, with no unresolved findings. Root fixed explicit
 empty lists rendering null; its unit/race and new HTTP regression pass, bringing
-the external inventory to 360. Acceptance remains pending review. Catalog/llama
+the external inventory to 360. Full eleven-package race checks pass; final
+360-case external acceptance is running. The reviewed catalog acquisition and
+provenance contract is the next delegated design unit. Catalog/llama
 capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.

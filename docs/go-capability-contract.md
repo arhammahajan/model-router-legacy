@@ -3,8 +3,9 @@
 Status: first implementation and independent fixtures integrated provisionally.
 Initial wire checks pass 359/359; root fixed config override ownership and the
 eleven-package race suite passes. Closed semantic types are integrated;
-independent review is running. Root fixed explicit empty-list rendering with
-unit/race and HTTP regressions. No source capability acquisition or effort admission.
+independent review regressions are integrated with no unresolved findings.
+Root fixed its empty-list finding with unit/race and HTTP regressions. Final
+360-case external acceptance is running. No source acquisition or effort admission.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` and
 `git show HEAD:router_metadata/__init__.py` only. No live `router.toml` /
 env / credential / cache / log reads. Root-owned
