@@ -56,7 +56,7 @@ type Worker struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	loopDone chan struct{}
-	running  bool
+	started  bool // one periodic-loop lifetime; canceled loops cannot restart
 }
 
 // NewCatalogWorker builds the worker. It performs no I/O; the
@@ -96,6 +96,11 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		return
 	}
 	defer w.attemptMu.Unlock()
+	select {
+	case <-w.stopCh:
+		return
+	default:
+	}
 
 	// Stop cancels in-flight probes: link the worker lifetime into the
 	// attempt without taking ownership of the caller's context.
@@ -114,6 +119,11 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 	entries, unmapped, err := FetchMapped(reqCtx, w.client, w.cat, w.providers)
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()
+	select {
+	case <-w.stopCh:
+		return
+	default:
+	}
 	if err != nil {
 		w.failures++
 		w.lastErr = err.Error()
@@ -136,10 +146,10 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 
 // Start begins periodic refresh after the startup attempt. It is a no-op
 // when RefreshSeconds==0 and idempotent otherwise: a second call while
-// running returns without spawning.
+// started returns without spawning, even after the first loop is canceled.
 func (w *Worker) Start(ctx context.Context) {
 	w.stateMu.Lock()
-	if w.cat.RefreshSeconds == 0 || w.running {
+	if w.cat.RefreshSeconds == 0 || w.started {
 		w.stateMu.Unlock()
 		return
 	}
@@ -149,18 +159,13 @@ func (w *Worker) Start(ctx context.Context) {
 		return
 	default:
 	}
-	w.running = true
+	w.started = true
 	w.stateMu.Unlock()
 	go w.loop(ctx)
 }
 
 func (w *Worker) loop(ctx context.Context) {
-	defer func() {
-		w.stateMu.Lock()
-		w.running = false
-		w.stateMu.Unlock()
-		close(w.loopDone)
-	}()
+	defer close(w.loopDone)
 	for {
 		delay := w.nextDelay()
 		timer := time.NewTimer(time.Duration(delay * float64(time.Second)))
@@ -198,9 +203,9 @@ func (w *Worker) nextDelay() float64 {
 func (w *Worker) Stop() {
 	w.stopOnce.Do(func() { close(w.stopCh) })
 	w.stateMu.Lock()
-	running := w.running
+	started := w.started
 	w.stateMu.Unlock()
-	if running {
+	if started {
 		<-w.loopDone
 	}
 	// Join an in-flight attempt; its request context is already canceled

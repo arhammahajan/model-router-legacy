@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -75,6 +76,10 @@ func run(args []string) int {
 	var worker *discovery.Worker
 	if cfg.Catalog != nil {
 		worker = discovery.NewCatalogWorker(cfg.Catalog, cfg.Providers, srv.Registry())
+		// Covers readiness and startup/listen failures too. Stop is idempotent;
+		// serve also stops early enough to precede draining active requests.
+		defer worker.CloseIdleConnections()
+		defer worker.Stop()
 	}
 	if *checkReady {
 		// One bounded catalog attempt when configured, then the
@@ -83,7 +88,6 @@ func run(args []string) int {
 			ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
 			worker.RefreshOnce(ctx)
 			cancel()
-			worker.CloseIdleConnections()
 		}
 		usable := srv.Registry().Current().UsableCount()
 		if usable == 0 {
@@ -108,6 +112,9 @@ func run(args []string) int {
 		ctx, cancel := context.WithTimeout(sigCtx, catalogBound(cfg))
 		worker.RefreshOnce(ctx)
 		cancel()
+	}
+	if sigCtx.Err() != nil {
+		return 0
 	}
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	ln, err := net.Listen("tcp", addr)
@@ -135,8 +142,14 @@ func catalogBound(cfg *config.Config) time.Duration {
 // connections and idle upstream pools. A nil worker means no catalog.
 // It returns the process exit code.
 func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeout time.Duration, stop <-chan os.Signal) int {
+	defer srv.CloseIdleConnections()
+	if worker != nil {
+		defer worker.CloseIdleConnections()
+		defer worker.Stop()
+	}
 	ln = srv.LimitListener(ln)
 	httpSrv := srv.HTTPServer(ln.Addr().String())
+	defer httpSrv.Close()
 	serveErr := make(chan error, 1)
 	go func() {
 		fmt.Fprintf(os.Stderr, "model-router-go %s listening on %s\n", version, ln.Addr())
@@ -154,6 +167,9 @@ func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeou
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// Stop admission before waiting for refresh cancellation. Shutdown below
+	// still drains accepted connections under the same absolute bound.
+	_ = ln.Close()
 	if worker != nil {
 		worker.Stop()
 	}
@@ -163,7 +179,7 @@ func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeou
 	srv.CloseIdleConnections()
 	select {
 	case err := <-serveErr:
-		if err != nil && err.Error() != "http: Server closed" {
+		if err != nil && err.Error() != "http: Server closed" && !errors.Is(err, net.ErrClosed) {
 			fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
 			return 1
 		}

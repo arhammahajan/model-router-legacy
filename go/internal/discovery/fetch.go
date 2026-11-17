@@ -63,6 +63,8 @@ func fetchClient(timeout time.Duration) *http.Client {
 // first position; unmapped IDs come back sorted. The trusted providers
 // map is read-only and never mutated.
 func FetchMapped(ctx context.Context, client *http.Client, cat *config.Catalog, providers map[string]*config.Provider) ([]router.CatalogEntry, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cat.Timeout*float64(time.Second)))
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cat.URL, nil)
 	if err != nil {
 		return nil, nil, ErrCatalogHTTP
@@ -90,15 +92,14 @@ func FetchMapped(ctx context.Context, client *http.Client, cat *config.Catalog, 
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, unmapped := mapRows(rows, cat, providers)
-	return entries, unmapped, nil
+	return mapRows(ctx, rows, cat, providers)
 }
 
 // readBoundedBody reads the body capped before and after decompression.
 // Only identity and gzip are admitted; anything else is an attempt
 // failure with no intra-attempt retry or fallback.
 func readBoundedBody(resp *http.Response) ([]byte, error) {
-	enc := strings.TrimSpace(strings.ToLower(resp.Header.Get("Content-Encoding")))
+	enc := strings.TrimSpace(strings.ToLower(strings.Join(resp.Header.Values("Content-Encoding"), ",")))
 	switch enc {
 	case "", "identity":
 	case "gzip":
@@ -139,6 +140,10 @@ func decodeRows(raw []byte) ([]any, error) {
 	if err := dec.Decode(&payload); err != nil {
 		return nil, ErrCatalogJSON
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, ErrCatalogJSON
+	}
 	if m, ok := payload.(map[string]any); ok {
 		payload = m["data"]
 	}
@@ -153,7 +158,7 @@ func decodeRows(raw []byte) ([]any, error) {
 // rows, keeps duplicate first positions with last values, resolves the
 // provider (exact first, first-rule search next) and copies mapping
 // metadata objects verbatim ({} when the row carries none).
-func mapRows(rows []any, cat *config.Catalog, providers map[string]*config.Provider) ([]router.CatalogEntry, []string) {
+func mapRows(ctx context.Context, rows []any, cat *config.Catalog, providers map[string]*config.Provider) ([]router.CatalogEntry, []string, error) {
 	type slot struct {
 		entry router.CatalogEntry
 		order int
@@ -162,6 +167,9 @@ func mapRows(rows []any, cat *config.Catalog, providers map[string]*config.Provi
 	order := []string{}
 	unmappedSet := map[string]struct{}{}
 	for _, row := range rows {
+		if ctx.Err() != nil {
+			return nil, nil, ErrCatalogHTTP
+		}
 		var id any
 		var meta any
 		if m, ok := row.(map[string]any); ok {
@@ -182,6 +190,9 @@ func mapRows(rows []any, cat *config.Catalog, providers map[string]*config.Provi
 			provider = p
 		} else {
 			for _, rule := range cat.Rules {
+				if ctx.Err() != nil {
+					return nil, nil, ErrCatalogHTTP
+				}
 				if rule.Pattern != nil && rule.Pattern.MatchString(name) {
 					provider = rule.Provider
 					break
@@ -218,5 +229,8 @@ func mapRows(rows []any, cat *config.Catalog, providers map[string]*config.Provi
 		unmapped = append(unmapped, id)
 	}
 	sort.Strings(unmapped)
-	return entries, unmapped
+	if ctx.Err() != nil {
+		return nil, nil, ErrCatalogHTTP
+	}
+	return entries, unmapped, nil
 }
