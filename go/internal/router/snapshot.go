@@ -14,20 +14,29 @@ import (
 )
 
 // Snapshot is the immutable routing table: explicit static routes plus
-// catalog entries in fetch order and the catalog-unmapped ID set.
+// llama canonicals in server order plus catalog entries in fetch order,
+// with the catalog-unmapped ID set. The unreachable set names active llama
+// providers whose last probe failed: their stale routes still resolve but
+// never count toward readiness.
 type Snapshot struct {
 	// index resolves explicit public name or alias -> models position.
 	index map[string]int
 	// models holds all explicit routes in config order (enabled and
 	// disabled); disabled entries stay reserved and never route.
 	models []config.Model
-	// providers holds defensive copies keyed by provider name.
+	// providers holds defensive copies keyed by provider name, including
+	// active llama-generated providers (reachable and stale).
 	providers map[string]*config.Provider
 	// allowDynamic mirrors server.allow_dynamic_routes for provider/model
 	// fallback after explicit (including disabled) names are checked.
 	allowDynamic bool
-	// usable counts enabled explicit routes plus catalog entries.
-	usable int
+	// llama holds llama canonicals in configured-server then fetch order
+	// (all enabled, including stale).
+	llama []config.Model
+	// llamaIndex resolves llama canonical name or alias -> llama position.
+	llamaIndex map[string]int
+	// unreachable names active llama providers excluded from readiness.
+	unreachable map[string]struct{}
 	// catalog holds mapped catalog routes in fetch order (all enabled).
 	catalog []config.Model
 	// catalogIndex resolves catalog name -> catalog position.
@@ -45,6 +54,8 @@ func New(cfg *config.Config) *Snapshot {
 		index:        make(map[string]int, len(cfg.Models)*2),
 		providers:    make(map[string]*config.Provider, len(cfg.Providers)),
 		allowDynamic: cfg.Server.AllowDynamicRoutes,
+		llamaIndex:   map[string]int{},
+		unreachable:  map[string]struct{}{},
 		catalogIndex: map[string]int{},
 		unmapped:     map[string]struct{}{},
 	}
@@ -58,9 +69,6 @@ func New(cfg *config.Config) *Snapshot {
 		s.index[cp.Name] = pos
 		for _, a := range cp.Aliases {
 			s.index[a] = pos
-		}
-		if !cp.Disabled {
-			s.usable++
 		}
 	}
 	return s
@@ -109,16 +117,28 @@ func copyProvider(p *config.Provider) *config.Provider {
 // Resolve maps a public model name to its provider route.
 //
 // Precedence: explicit name/alias first (a disabled explicit name is
-// reserved and never falls through to catalog or dynamic routing), then
-// catalog hit, then catalog-unmapped fault, then dynamic
-// "provider/model-id" when enabled. It returns fresh copies on success;
-// the fault selects the caller's ingress envelope.
+// reserved and never falls through to llama, catalog or dynamic routing),
+// then llama hit (alias resolves to its canonical), then catalog hit, then
+// catalog-unmapped fault, then dynamic "provider/model-id" when enabled.
+// The provider must be in-snapshot (active): an unreachable-stale llama
+// route still resolves, but a never-succeeded llama provider has no
+// dynamic fallback. It returns fresh copies on success; the fault selects
+// the caller's ingress envelope.
 func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, ResolveFault) {
 	if pos, found := s.index[name]; found {
 		stored := &s.models[pos]
 		if stored.Disabled {
 			return nil, nil, DisabledReserved
 		}
+		p, ok := s.providers[stored.Provider]
+		if !ok {
+			return nil, nil, NotFound
+		}
+		m := copyModel(*stored)
+		return &m, copyProvider(p), Found
+	}
+	if pos, found := s.llamaIndex[name]; found {
+		stored := &s.llama[pos]
 		p, ok := s.providers[stored.Provider]
 		if !ok {
 			return nil, nil, NotFound
@@ -150,30 +170,45 @@ func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, Resolv
 	return nil, nil, NotFound
 }
 
-// UsableCount reports the number of enabled explicit routes plus catalog
-// entries. Dynamic-only configurations count as zero: readiness requires
-// at least one usable named route. Catalog staleness never removes usable
-// routes.
+// UsableCount reports the number of enabled explicit routes plus reachable
+// llama canonicals plus catalog entries. Dynamic-only configurations count
+// as zero: readiness requires at least one usable named route. Catalog
+// staleness never removes usable routes; llama unreachability does.
 func (s *Snapshot) UsableCount() int {
-	return s.usable
+	n := 0
+	for i := range s.models {
+		if !s.models[i].Disabled {
+			n++
+		}
+	}
+	for i := range s.llama {
+		if _, bad := s.unreachable[s.llama[i].Provider]; !bad {
+			n++
+		}
+	}
+	return n + len(s.catalog)
 }
 
-// Ready reports whether at least one enabled explicit or catalog route
-// exists.
+// Ready reports whether at least one enabled explicit, llama or catalog
+// route is usable (reachable).
 func (s *Snapshot) Ready() bool {
-	return s.usable > 0
+	return s.UsableCount() > 0
 }
 
 // Models returns deep copies of the enabled explicit routes in config
-// order followed by catalog routes in fetch order, for the /v1/models
-// listing. Each call allocates fresh slices so callers cannot mutate
-// snapshot state.
+// order followed by llama canonicals in server order followed by catalog
+// routes in fetch order, for the /v1/models listing. Stale retained llama
+// routes are listed; aliases add no rows. Each call allocates fresh slices
+// so callers cannot mutate snapshot state.
 func (s *Snapshot) Models() []config.Model {
-	out := make([]config.Model, 0, s.usable)
+	out := make([]config.Model, 0, len(s.models)+len(s.llama)+len(s.catalog))
 	for _, m := range s.models {
 		if m.Disabled {
 			continue
 		}
+		out = append(out, copyModel(m))
+	}
+	for _, m := range s.llama {
 		out = append(out, copyModel(m))
 	}
 	for _, m := range s.catalog {

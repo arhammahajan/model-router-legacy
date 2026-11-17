@@ -1,14 +1,17 @@
-// Package router registry: the single immutable-snapshot publication path
-// for catalog routes.
+// Package router registry: the immutable-snapshot publication paths for
+// catalog and llama routes.
 //
-// A Registry is built once from validated config (the static seed) and
-// then only ever grows catalog entries through PublishCatalog, which
-// atomically swaps in a fully built immutable Snapshot. Readers pin one
+// A Registry is built once from validated config (the static seed plus the
+// trusted llama-generated provider inventory) and then only ever swaps in
+// fully built immutable Snapshots through PublishCatalog/PublishLlama,
+// which atomically rebuild from the staged layers. Readers pin one
 // Snapshot per request with Current and never observe a half-published
-// table. No locks on the read path.
+// table. Only the short publish mutex serializes writers; there are no
+// locks on the read path.
 package router
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/model-router/model-router-go/internal/config"
@@ -27,7 +30,7 @@ const (
 	// UnmappedCatalog means the catalog lists the ID but no trusted
 	// provider mapping covers it: 404 model_endpoint_unknown.
 	UnmappedCatalog
-	// NotFound means no explicit, catalog or dynamic route matched.
+	// NotFound means no explicit, llama, catalog or dynamic route matched.
 	NotFound
 )
 
@@ -41,20 +44,87 @@ type CatalogEntry struct {
 	Metadata []byte
 }
 
+// LlamaState is the per-server publication state. Reachable (even with a
+// valid empty model list) and UnreachableStale activate their generated
+// provider; NeverSucceeded never does.
+type LlamaState uint8
+
+const (
+	// LlamaNeverSucceeded means the server never probed successfully:
+	// no provider, no routes.
+	LlamaNeverSucceeded LlamaState = iota
+	// LlamaReachable means the last probe succeeded: provider active.
+	LlamaReachable
+	// LlamaUnreachableStale means a later probe failed: the provider
+	// stays active with retained routes, excluded only from readiness.
+	LlamaUnreachableStale
+)
+
+// LlamaEntry is one canonical llama route in fetch order. Aliases are
+// candidates published after the server's canonicals; canonical rows win
+// within each server, first-wins across servers.
+type LlamaEntry struct {
+	Name     string
+	Upstream string
+	Aliases  []string
+	Metadata []byte
+}
+
+// LlamaServerSnapshot is one server's validated publication: the state
+// plus its canonical entries in fetch order. NeverSucceeded requires an
+// empty entry list.
+type LlamaServerSnapshot struct {
+	State   LlamaState
+	Entries []LlamaEntry
+}
+
+// LlamaLayer is the validated llama publication keyed by generated
+// provider name. Keys must reference the registry's trusted
+// generated-provider inventory; the registry walks configured server order.
+type LlamaLayer struct {
+	Servers map[string]LlamaServerSnapshot
+}
+
 // Registry holds the current immutable Snapshot. The static seed owns the
-// trusted provider and explicit-route state; PublishCatalog is the only
-// mutation path and it rebuilds from that seed, so callers can never
-// replace provider or explicit-route state.
+// trusted explicit-route and provider state; PublishCatalog/PublishLlama
+// are the only mutation paths and each rebuilds from the staged layers,
+// so concurrent catalog and llama publications never lose the other
+// source. Failed publications change neither the cached layers nor the
+// pinned pointer.
 type Registry struct {
 	static *Snapshot
-	ptr    atomic.Pointer[Snapshot]
+	mu     sync.Mutex // short publish mutex only
+	// trustedLlama is the config-built generated-provider inventory,
+	// copied from trusted config, never from payloads.
+	trustedLlama map[string]*config.Provider
+	// llamaOrder is the configured server (provider) walk order.
+	llamaOrder []string
+	// catE/catU/llama are the cached independent layers.
+	catE  []CatalogEntry
+	catU  []string
+	llama LlamaLayer
+	ptr   atomic.Pointer[Snapshot]
 }
 
 // NewRegistry builds the static seed from validated config and publishes
 // it. It performs no I/O.
 func NewRegistry(cfg *config.Config) *Registry {
+	trusted := map[string]*config.Provider{}
+	var order []string
+	if cfg.Llama != nil {
+		trusted = cfg.LlamaProviders()
+		order = make([]string, 0, len(cfg.Llama.Servers))
+		for _, s := range cfg.Llama.Servers {
+			order = append(order, s.Name)
+		}
+	}
 	s := New(cfg)
-	r := &Registry{static: s}
+	r := &Registry{
+		static:       s,
+		trustedLlama: trusted,
+		llamaOrder:   order,
+		llama:        LlamaLayer{Servers: map[string]LlamaServerSnapshot{}},
+	}
 	r.ptr.Store(s)
 	return r
 }
@@ -69,34 +139,85 @@ func (r *Registry) Current() *Snapshot {
 }
 
 // PublishCatalog validates the mapped entries against the trusted static
-// providers and atomically publishes a new complete Snapshot built from
-// the static seed. On validation failure nothing is published. Entries in
-// fetch order keep first position on duplicates (last value wins);
-// entries colliding with explicit names/aliases (including disabled ones)
-// are dropped: explicit routes reserve those names.
+// providers and atomically publishes a new complete Snapshot rebuilt with
+// the cached llama layer. On validation failure nothing is published.
+// Entries in fetch order keep first position on duplicates (last value
+// wins); entries colliding with explicit names/aliases (including
+// disabled ones) or published llama routes are dropped: explicit routes
+// reserve those names and llama wins over catalog.
 func (r *Registry) PublishCatalog(entries []CatalogEntry, unmapped []string) error {
-	snap, err := NewWithCatalog(r.static, entries, unmapped)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stagedE := copyCatalogEntries(entries)
+	stagedU := append([]string(nil), unmapped...)
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, r.llama)
 	if err != nil {
 		return err
 	}
+	r.catE, r.catU = stagedE, stagedU
 	r.ptr.Store(snap)
 	return nil
 }
 
-// NewWithCatalog builds a new immutable Snapshot from a static seed plus
-// catalog entries in fetch order. Providers and explicit routes are
-// deep-copied from the seed; callers cannot mutate the result through the
-// inputs. Unknown entry providers are a validation error.
-//
-// Intentional delta from the contract sketch: the constructor returns an
-// error instead of publishing invalid provider references.
-func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) (*Snapshot, error) {
+// PublishLlama validates one llama layer against the trusted
+// generated-provider inventory and atomically publishes a new complete
+// Snapshot rebuilt with the cached catalog layer. Unknown providers or
+// states reject the whole layer; explicit collisions are skipped, not
+// fatal; aliases cannot claim a filtered canonical. Only after a
+// successful build are the cached layer and the pointer assigned: failed
+// publications change neither.
+func (r *Registry) PublishLlama(layer LlamaLayer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	staged := copyLlamaLayer(layer)
+	if err := checkLlamaLayer(staged, r.trustedLlama); err != nil {
+		return err
+	}
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, r.catE, r.catU, staged)
+	if err != nil {
+		return err
+	}
+	r.llama = staged
+	r.ptr.Store(snap)
+	return nil
+}
+
+// checkLlamaLayer rejects unknown providers, unknown states and malformed
+// entries before any build. Collision skipping is not fatal and happens
+// at build time.
+func checkLlamaLayer(layer LlamaLayer, trusted map[string]*config.Provider) error {
+	for name, snap := range layer.Servers {
+		if trusted[name] == nil {
+			return errLlamaEntry("llama layer: unknown provider")
+		}
+		if snap.State != LlamaNeverSucceeded && snap.State != LlamaReachable &&
+			snap.State != LlamaUnreachableStale {
+			return errLlamaEntry("llama layer: unknown server state")
+		}
+		if snap.State == LlamaNeverSucceeded && len(snap.Entries) > 0 {
+			return errLlamaEntry("llama layer: unreached server must publish no entries")
+		}
+		for _, e := range snap.Entries {
+			if e.Name == "" || e.Upstream == "" {
+				return errLlamaEntry("llama layer: entry with empty name or upstream")
+			}
+		}
+	}
+	return nil
+}
+
+// buildSnapshot stages a complete immutable Snapshot from the static seed
+// plus both layers. It copies everything it keeps: callers cannot mutate
+// the result through the inputs afterwards.
+func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order []string,
+	catE []CatalogEntry, catU []string, layer LlamaLayer) (*Snapshot, error) {
 	s := &Snapshot{
 		index:        make(map[string]int, len(static.index)),
-		providers:    make(map[string]*config.Provider, len(static.providers)),
-		models:       make([]config.Model, len(static.models)),
+		providers:    make(map[string]*config.Provider, len(static.providers)+len(trusted)),
+		models:       make([]config.Model, 0, len(static.models)),
 		allowDynamic: static.allowDynamic,
-		usable:       static.usable,
+		llamaIndex:   map[string]int{},
+		unreachable:  map[string]struct{}{},
 		catalogIndex: map[string]int{},
 		unmapped:     map[string]struct{}{},
 	}
@@ -106,14 +227,80 @@ func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string)
 	for name, p := range static.providers {
 		s.providers[name] = copyProvider(p)
 	}
-	copy(s.models, static.models)
-	// Repair the model slice aliasing: copyModel each entry so the new
-	// snapshot shares no backing arrays with the seed.
-	for i := range s.models {
-		s.models[i] = copyModel(static.models[i])
+	for _, m := range static.models {
+		cp := copyModel(m)
+		pos := len(s.models)
+		s.models = append(s.models, cp)
+		s.index[cp.Name] = pos
+		for _, a := range cp.Aliases {
+			s.index[a] = pos
+		}
 	}
+	// Activate llama providers in configured order: reachable and stale
+	// both activate (stale is excluded from readiness only); never-succeeded
+	// servers (or servers absent from the layer) contribute nothing.
+	active := map[string]bool{}
+	for _, name := range order {
+		snap, ok := layer.Servers[name]
+		if !ok || snap.State == LlamaNeverSucceeded {
+			continue
+		}
+		p, known := trusted[name]
+		if !known {
+			return nil, errLlamaEntry("llama layer: unknown provider")
+		}
+		s.providers[name] = copyProvider(p)
+		active[name] = true
+		if snap.State == LlamaUnreachableStale {
+			s.unreachable[name] = struct{}{}
+		}
+	}
+	// Walk configured server order, each server's canonicals then aliases.
 	seen := map[string]int{}
-	for _, e := range entries {
+	for _, name := range order {
+		if !active[name] {
+			continue
+		}
+		snap := layer.Servers[name]
+		for _, e := range snap.Entries {
+			if _, reserved := s.index[e.Name]; reserved {
+				continue // explicit (even disabled) reserves the name
+			}
+			if _, dup := seen[e.Name]; dup {
+				continue // first wins across servers
+			}
+			m := config.Model{Name: e.Name, Provider: name, Upstream: e.Upstream}
+			if len(e.Metadata) > 0 {
+				m.Metadata = append([]byte(nil), e.Metadata...)
+			}
+			seen[e.Name] = len(s.llama)
+			s.llamaIndex[e.Name] = len(s.llama)
+			s.llama = append(s.llama, m)
+		}
+		for _, e := range snap.Entries {
+			pos, published := seen[e.Name]
+			if !published {
+				continue // a filtered canonical publishes no aliases
+			}
+			_ = pos
+			for _, alias := range e.Aliases {
+				if alias == "" {
+					continue
+				}
+				if _, reserved := s.index[alias]; reserved {
+					continue
+				}
+				if _, dup := seen[alias]; dup {
+					continue
+				}
+				seen[alias] = len(s.llama)
+				s.llamaIndex[alias] = pos
+			}
+		}
+	}
+	// Catalog below llama: explicit wins, llama wins over catalog.
+	seenCat := map[string]int{}
+	for _, e := range catE {
 		if e.Name == "" {
 			return nil, errCatalogEntry("catalog entry: empty model name")
 		}
@@ -123,19 +310,22 @@ func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string)
 		if _, reserved := s.index[e.Name]; reserved {
 			continue // explicit (even disabled) reserves the name
 		}
+		if _, dup := seen[e.Name]; dup {
+			continue // llama (canonical or alias) reserves the name
+		}
 		m := config.Model{Name: e.Name, Provider: e.Provider, Upstream: e.Upstream}
 		if len(e.Metadata) > 0 {
 			m.Metadata = append([]byte(nil), e.Metadata...)
 		}
-		if pos, dup := seen[e.Name]; dup {
-			s.catalog[pos] = m // last value wins, first position kept
+		if prev, dup := seenCat[e.Name]; dup {
+			s.catalog[prev] = m // last value wins, first position kept
 			continue
 		}
-		seen[e.Name] = len(s.catalog)
+		seenCat[e.Name] = len(s.catalog)
 		s.catalogIndex[e.Name] = len(s.catalog)
 		s.catalog = append(s.catalog, m)
 	}
-	for _, id := range unmapped {
+	for _, id := range catU {
 		if id == "" {
 			continue
 		}
@@ -145,10 +335,53 @@ func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string)
 		if _, dup := seen[id]; dup {
 			continue
 		}
+		if _, dup := seenCat[id]; dup {
+			continue
+		}
 		s.unmapped[id] = struct{}{}
 	}
-	s.usable += len(s.catalog)
 	return s, nil
+}
+
+func copyCatalogEntries(entries []CatalogEntry) []CatalogEntry {
+	out := make([]CatalogEntry, 0, len(entries))
+	for _, e := range entries {
+		cp := e
+		if e.Metadata != nil {
+			cp.Metadata = append([]byte(nil), e.Metadata...)
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func copyLlamaLayer(layer LlamaLayer) LlamaLayer {
+	out := LlamaLayer{Servers: make(map[string]LlamaServerSnapshot, len(layer.Servers))}
+	for name, snap := range layer.Servers {
+		cp := LlamaServerSnapshot{State: snap.State}
+		for _, e := range snap.Entries {
+			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream}
+			if e.Aliases != nil {
+				ec.Aliases = append([]string(nil), e.Aliases...)
+			}
+			if e.Metadata != nil {
+				ec.Metadata = append([]byte(nil), e.Metadata...)
+			}
+			cp.Entries = append(cp.Entries, ec)
+		}
+		out.Servers[name] = cp
+	}
+	return out
+}
+
+// NewWithCatalog builds a new immutable Snapshot from a static seed plus
+// catalog entries in fetch order. Providers and explicit routes are
+// deep-copied from the seed; callers cannot mutate the result through the
+// inputs. Unknown entry providers are a validation error. Llama layers are
+// empty here; use PublishLlama on a Registry for the merged build.
+func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) (*Snapshot, error) {
+	return buildSnapshot(static, nil, nil, copyCatalogEntries(entries),
+		append([]string(nil), unmapped...), LlamaLayer{Servers: map[string]LlamaServerSnapshot{}})
 }
 
 // catalogEntryError is a static validation failure: it never carries the
@@ -157,4 +390,6 @@ type catalogEntryError struct{ msg string }
 
 func (e *catalogEntryError) Error() string { return e.msg }
 
-func errCatalogEntry(msg string) error { return &catalogEntryError{msg: msg} }
+func errCatalogEntry(msg string) error { return &catalogEntryError{msg} }
+
+func errLlamaEntry(msg string) error { return &catalogEntryError{msg} }
