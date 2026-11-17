@@ -158,6 +158,12 @@ despite row 10. This helper does not strip; it only compiles patterns.
 
 ## 6. Known hard gaps (not admitted, no mapping claimed yet)
 
+Independent review regressions (`0be6385`) cover additional bracket, escape,
+quantifier, alternation, Unicode, anchor, and invalid-UTF8 cases. The offline
+Python 3.14.10 / Go 1.24.6 probes found no additional drift in that bounded set;
+this is not an exhaustive equivalence proof. The exact-ID-strip precondition
+and conservative rejections remain required.
+
 - Case-insensitive matching: `(?i)` can never be admitted wholesale
   (row 6). A future per-literal proof (e.g. ASCII-only character classes
   with explicit upper/lower alternatives) needs its own probe set; the

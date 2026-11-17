@@ -112,8 +112,10 @@ Architecture correction (priority before further feature expansion):
 - [x] Portable catalog regex gate integrated. Root cross-language probes caught
   leading-zero repeat bounds that Python repeats and Go treats literally;
   reject them and preserve canonical zero bounds. Eight-package race suite passes.
-- [ ] Catalog-only implementation, independent external contracts, and
-  adversarial regex review are delegated. No catalog runtime support claimed yet.
+- [x] Independent portable-regex review found no new drift in bounded
+  cross-language probes; six adversarial regressions integrated and verified.
+- [ ] Catalog-only implementation and independent external contracts remain
+  delegated. No catalog runtime support claimed yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
