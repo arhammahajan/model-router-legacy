@@ -408,14 +408,18 @@ func PrepareChatCompat(hdr http.Header, body []byte) (out []byte, hdrOut http.He
 	if count < 2 {
 		return body, cloned, nil
 	}
-	parts := make([]string, 0, count)
-	for _, m := range msgs[:count] {
-		var s string
-		_ = json.Unmarshal(m["content"], &s)
-		parts = append(parts, s)
+	// Join validated JSON string interiors without decoding through Go
+	// strings, which would replace lone surrogate code units with U+FFFD.
+	mergedContent := json.RawMessage{'"'}
+	for i, m := range msgs[:count] {
+		if i > 0 {
+			mergedContent = append(mergedContent, `\n\n`...)
+		}
+		raw := bytes.TrimSpace(m["content"])
+		mergedContent = append(mergedContent, raw[1:len(raw)-1]...)
 	}
+	mergedContent = append(mergedContent, '"')
 	mergedRole, _ := json.Marshal("system")
-	mergedContent, _ := json.Marshal(strings.Join(parts, "\n\n"))
 	merged := map[string]json.RawMessage{"role": mergedRole, "content": mergedContent}
 	rest := make([]map[string]json.RawMessage, 0, len(msgs)-count+1)
 	rest = append(rest, merged)

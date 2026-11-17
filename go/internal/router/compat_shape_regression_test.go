@@ -60,3 +60,23 @@ func TestCompatMarkedChatMinimalContentShape(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatMarkedChatMergePreservesJSONStrings(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"system","content":"\ud800"},{"role":"system","content":"a\\b\"c\udfff"},{"role":"user","content":"\ud800","n":9007199254740993}]}`)
+	out, _, err := PrepareChatCompat(http.Header{"Authorization": {"Bearer " + compatTokA}}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Messages []struct {
+			Content json.RawMessage
+			N       json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 || string(got.Messages[0].Content) != `"\ud800\n\na\\b\"c\udfff"` || string(got.Messages[1].Content) != `"\ud800"` || string(got.Messages[1].N) != `9007199254740993` {
+		t.Fatalf("string merge must preserve surrogate code units, escapes and unrelated raw values: %s", out)
+	}
+}
