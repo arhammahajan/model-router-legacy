@@ -1,7 +1,9 @@
 # Go Gemini Stream IR Contract
 
-Status: design only. No runtime caller migrates; no shared/code/test/fixture
-edit. This doc is the cutover spec for the Gemini streaming source decoder.
+Status: implemented source decoder and runtime cutover; final independent
+architecture audit pending. The original design below records the source
+contract. Runtime acceptance and subsequent refinements are tracked in
+go-response-ir-migration.md.
 
 ## 1. Accepted source contracts (proof-backed)
 
@@ -104,8 +106,9 @@ with `NewSSEFrameReader` (SSE `?alt=sse`) or `NewJSONArrayFrameReader`
   `geminiDecodeFinish`; blocked `promptFeedback` reuses
   `geminiDecodePromptBlocked` with the legacy contradiction rules.
 - Usage: every present `usageMetadata` validates via `geminiParseUsage`
-  (exact totals, cache subset, overflow); intermediate chunks emit nothing,
-  the terminal chunk's usage becomes the single terminal `UsageEvent`.
+  (exact totals, cache subset, overflow). Reported counts at generation start
+  become `ResponseStart.InitialUsage`; later intermediate chunks emit no usage
+  event. The terminal chunk's own usage becomes the single terminal `UsageEvent`.
 - SSE framing: the finish chunk emits `BlockClose*` + `UsageEvent` +
   `CompletionEvent` and returns promptly; `Close()` validates state and
   reads nothing — no EOF read after the valid finish chunk.
@@ -191,10 +194,9 @@ intermediates or `map[string]any` semantics):
 
 - U1: Intermediate `usageMetadata` shape. Official docs describe running
   counts without guaranteeing full triples per chunk; legacy code required
-  all three whenever present. Default: validate-and-drop via
-  `geminiParseUsage` (preserves legacy strictness). Reversible: relax to
-  best-effort skip if official traffic shows partial intermediate usage —
-  terminal accounting is unaffected either way.
+  all three whenever present. Implemented: validate via `geminiParseUsage`,
+  preserve reported start counts as `InitialUsage`, and discard later running
+  updates. Terminal-owned accounting remains required independently.
 - U2: Pending model-report exact API. Default: consume it per §4; if its
   final shape cannot carry Gemini semantics, add a symmetric
   decoder-local event with identical lifecycle rules and converge on

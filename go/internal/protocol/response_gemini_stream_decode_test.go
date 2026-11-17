@@ -1,6 +1,6 @@
 // Gemini source stream decoder tests: wire facts, framing, and bounds.
 //
-// Staged only: no runtime caller selects the decoder. Every case drives
+// These source-level cases drive
 // NewGeminiStreamDecoder directly (SSE true / array false) or through
 // TranslateStream with shared framing/pipeline, never a pair translator
 // or Chat/Responses JSON intermediate.

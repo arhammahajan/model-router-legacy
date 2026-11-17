@@ -660,3 +660,26 @@ uses the shared two-counter placeholder with optional zero cache counters.
 Full six-package race tests and vet pass. Gemini is the only upstream streaming
 row still using pair-owned source state; its shared decoder has passed independent
 review and its runtime wrapper migration is underway.
+
+## Gemini streaming row runtime migrated
+
+The final source row now selects NewGeminiStreamDecoder with explicit SSE/array
+mode and a shared target encoder through TranslateStream. The replaced three
+pair state machines and their usage/finish/envelope copies are deleted (roughly
+3,775 lines). Neutral Gemini validators remain once for complete and stream
+source decoding. All four complete and streaming upstream rows now use the IR.
+
+Root review rejected the proposed loss of reported start accounting: Gemini
+usage available on the chunk that starts the generation now becomes InitialUsage
+with initial scope. Existing Anthropic start-accounting tests remain unchanged
+and pass; a source-level test also proves initial totals cannot satisfy missing
+terminal-owned usage. Later intermediate counts remain non-authoritative.
+
+The accepted empty-output change is explicit: no Gemini content yields Responses
+output:[] and no invented added/done message lifecycle, matching the complete
+Gemini row and shared target policy. The former positive test now requires no
+fabricated item and still requires successful completion.
+
+Full six-package race tests and vet pass. Final independent cross-row runtime
+and architectural audit is pending; no feature-parity or production claim follows
+from the structural migration.

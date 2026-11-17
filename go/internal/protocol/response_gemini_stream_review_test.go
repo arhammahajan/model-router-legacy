@@ -1,4 +1,4 @@
-// Independent review probes: staged Gemini stream decoder + pipeline +
+// Independent review probes: Gemini stream decoder + pipeline +
 // shared framing + four target encoders + lifecycle Result only.
 package protocol
 

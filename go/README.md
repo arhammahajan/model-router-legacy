@@ -15,13 +15,14 @@ Architecture status: requests use the shared `Generation` IR. Complete
 translated responses from all four upstream dialects decode once into `Response`
 and use shared typed target encoders. Compatibility wrappers only select the
 source decoder and target encoder; replaced pair-owned JSON parsing is removed.
-Native passthrough still bypasses translation. All translated streams from Chat,
-Anthropic, and Responses now use shared framing, source events, pipeline, and reusable
-Anthropic, Chat, Responses, or Gemini target encoders. Replaced pair-owned source
-parsing is deleted.
-Gemini-upstream streams still require source migration
-to the shared event IR, which remains the priority before further feature
-expansion. Pairwise conformance alone does not establish architectural completion.
+Native passthrough still bypasses translation. All translated streams from all
+four upstream dialects use shared framing, source events, pipeline, and reusable
+target encoders. Replaced pair-owned source parsing is deleted; compatibility
+wrappers select the source framing/decoder and destination encoder only. Gemini
+array completion waits for its closing bracket; SSE returns at its source terminal.
+Reported initial usage stays distinct from authoritative terminal accounting.
+Final independent architecture review remains pending. This does not establish
+full feature parity or production readiness.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:
 `github.com/pelletier/go-toml/v2 v2.2.4` for config parsing; everything else

@@ -85,8 +85,12 @@ Architecture correction (priority before further feature expansion):
   encoders; replaced pair-owned parsing/state is deleted. Review fixed the real
   whitespace-only argument regression with numeric-preserving canonical compare;
   corrected incomplete fixture lifecycles retain their behavior assertions.
-- [ ] Gemini source review is accepted; runtime wrapper migration remains
-  delegated and is the final source-row cutover.
+- [x] Gemini runtime streams now use shared source framing/decoder, pipeline,
+  and target encoders. Replaced pair-owned parsing/state is deleted. Restore
+  reported initial usage via InitialUsage; never borrow it for terminal totals.
+  Empty Responses output stays [] without invented message lifecycle events.
+- [ ] Final independent cross-row runtime/architecture audit before resuming
+  operational parity work. All four response source rows are now migrated.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
