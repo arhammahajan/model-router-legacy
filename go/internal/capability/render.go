@@ -262,6 +262,21 @@ func (s *Source) wire(includeAge bool) map[string]any {
 	if s.applicable != nil {
 		m["applicable"] = *s.applicable
 	}
+	if s.modelSource != nil {
+		m["model_source"] = *s.modelSource
+	}
+	if s.reviewSource != nil {
+		m["source"] = *s.reviewSource
+	}
+	if s.reviewedOn != nil {
+		m["reviewed_on"] = *s.reviewedOn
+	}
+	if s.repoRevision != nil {
+		m["repository_revision"] = *s.repoRevision
+	}
+	if s.snapshotSHA != nil {
+		m["snapshot_sha256"] = *s.snapshotSHA
+	}
 	if includeAge {
 		m["age_seconds"] = floatOrNil(s.ageSeconds)
 		if s.stale != nil {
