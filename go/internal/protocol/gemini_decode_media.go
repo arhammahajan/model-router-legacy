@@ -23,9 +23,8 @@
 //     syntax, invalid or unbounded base64) is 400 pre-I/O in both modes.
 //   - Bounded base64 via the existing per-field bound (Limits.MaxArgsChars,
 //     the same cap used for tool args/results/schemas); the payload is
-//     validated as base64 but never decoded to pixels and is preserved
-//     exactly (including the original MIME case is normalized to lowercase
-//     for the data URL, matching the Python bridge).
+//     decoded bytes remain exact. The Chat data URL uses standard padded
+//     base64 and lowercased MIME. No pixels are decoded.
 package protocol
 
 import (
@@ -45,11 +44,9 @@ var gdecImageAllow = map[string]bool{
 
 var gdecMIME = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$`)
 
-// gdecValidateInlineImage validates one inlineData payload before any loss
-// or I/O. It returns the image when the MIME is in the bounded allowlist,
-// ok=false when the payload is well-formed but unrepresentable (caller
-// records the existing diagnosed loss), and a 400 when malformed.
-func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (img *ImageContent, ok bool, rerr *RouterError) {
+// gdecValidateInlineImage validates inlineData before loss policy or I/O.
+// A nil image with no error is a well-formed but unsupported media type.
+func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (image *ImageContent, named bool, err *RouterError) {
 	bad := func(msg string) *RouterError {
 		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 	}
@@ -79,48 +76,44 @@ func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (img 
 	if len(data) > lim.MaxArgsChars {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
 	}
-	if rerr := gdecValidateBase64(path+".inlineData.data", data); rerr != nil {
-		return nil, false, rerr
+	data, valid := canonicalGeminiBase64(data)
+	if !valid {
+		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' must be base64", path))
+	}
+	if len(data) > lim.MaxArgsChars {
+		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
+	}
+	if display, present := obj["displayName"]; present && !isNull(display) {
+		if name, valid := decodeUnicodeString(display); !valid || name == "" {
+			return nil, false, bad(fmt.Sprintf("'%s.inlineData.displayName' must be a non-empty string", path))
+		}
+		named = true
 	}
 	lower := strings.ToLower(mime)
 	if !gdecImageAllow[lower] {
-		return nil, false, nil
+		return nil, named, nil
 	}
-	return &ImageContent{MIME: lower, Data: data}, true, nil
+	return &ImageContent{MIME: lower, Data: data}, named, nil
 }
 
-// gdecValidateBase64 checks the bounded base64 shape without decoding
-// pixels: only the base64 alphabet (plus surrounding whitespace and the
-// URL-safe -_ the Python bridge tolerates), valid padding, and a successful
-// standard-or-URL-safe decode discarded immediately.
-func gdecValidateBase64(where, data string) *RouterError {
-	bad := &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: fmt.Sprintf("'%s' must be base64", where)}
-	for i := 0; i < len(data); i++ {
-		c := data[i]
-		if c <= ' ' {
-			continue
-		}
-		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
-			c == '+' || c == '/' || c == '=' || c == '-' || c == '_' {
-			continue
-		}
-		return bad
+// ProtoJSON bytes can use padded or unpadded standard or URL-safe base64.
+// Chat data URLs use standard padded base64.
+// https://protobuf.dev/programming-guides/json/
+// https://www.rfc-editor.org/rfc/rfc2397
+func canonicalGeminiBase64(data string) (string, bool) {
+	if data == "" || strings.ContainsAny(data, "\r\n") {
+		return "", false
 	}
-	stripped := strings.Map(func(r rune) rune {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-			return -1
-		}
-		return r
-	}, data)
-	if len(stripped) == 0 || len(stripped)%4 != 0 {
-		return bad
+	encoding := base64.StdEncoding
+	if strings.ContainsAny(data, "-_") {
+		encoding = base64.URLEncoding
 	}
-	if _, err := base64.StdEncoding.DecodeString(stripped); err != nil {
-		if _, err := base64.URLEncoding.DecodeString(stripped); err != nil {
-			if _, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(stripped, "=")); err != nil {
-				return bad
-			}
-		}
+	if !strings.ContainsRune(data, '=') {
+		encoding = encoding.WithPadding(base64.NoPadding)
 	}
-	return nil
+	decoded, err := encoding.Strict().DecodeString(data)
+	if err != nil {
+		return "", false
+	}
+	return base64.StdEncoding.EncodeToString(decoded), true
 }

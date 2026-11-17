@@ -138,3 +138,31 @@ func TestG11WellFormedUnrepresentableIsLoss(t *testing.T) {
 		t.Fatalf("image+response mix must be 400, got %v", rerr)
 	}
 }
+
+func TestGeminiImageCanonicalBase64ForChat(t *testing.T) {
+	for _, data := range []string{"_w", "_w==", "/w", "/w=="} {
+		raw := `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"` + data + `"}}]}]}`
+		gen, losses, err := DecodeGeminiRequest([]byte(raw), "m", false, DefaultLimits())
+		if err != nil || len(losses) != 0 {
+			t.Fatalf("%q: expected byte-exact translation, got %v and %v", data, err, losses)
+		}
+		out, err := EncodeChatRequest(gen, AbsentEffort(), "up")
+		if err != nil || !strings.Contains(string(out), "data:image/png;base64,/w==") {
+			t.Fatalf("%q must encode the same bytes in standard padded base64: %v %s", data, err, out)
+		}
+	}
+	for _, data := range []string{"eA======", "eA== eA==", `eA\n==`} {
+		raw := `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"` + data + `"}}]}]}`
+		if _, _, err := DecodeGeminiRequest([]byte(raw), "m", false, DefaultLimits()); err == nil || err.Status != 400 {
+			t.Fatalf("%q must fail before media translation: %v", data, err)
+		}
+	}
+}
+
+func TestGeminiImageDisplayNameLoss(t *testing.T) {
+	raw := `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"eA==","displayName":"sample"}}]}]}`
+	_, losses, err := DecodeGeminiRequest([]byte(raw), "m", false, DefaultLimits())
+	if err != nil || len(losses) != 1 || losses[0].Field != "contents[0].parts[0].inlineData.displayName" || losses[0].Action != "dropped" {
+		t.Fatalf("dropping the display name requires a specific loss: %v %v", err, losses)
+	}
+}

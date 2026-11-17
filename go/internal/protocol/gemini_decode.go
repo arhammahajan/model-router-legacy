@@ -625,18 +625,19 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 				ordered = append(ordered, ContentBlock{Text: s})
 			}
 		case "inlineData":
-			img, ok, rerr := gdecValidateInlineImage(path, part["inlineData"], d.lim)
+			img, named, rerr := gdecValidateInlineImage(path, part["inlineData"], d.lim)
 			if rerr != nil {
 				return nil, rerr
 			}
-			if ok && d.dest == geminiDestChat {
+			if img != nil && d.dest == geminiDestChat {
+				if named {
+					d.lose(path+".inlineData.displayName", "image display names have no Chat equivalent", false)
+				}
 				hasImage = true
 				ordered = append(ordered, ContentBlock{IsImage: true, Image: *img})
 				continue
 			}
-			if rerr := d.loseDataPart(path, kind, part[kind]); rerr != nil {
-				return nil, rerr
-			}
+			d.lose(path+".inlineData", "media input has no reviewed bridge mapping", false)
 		case "functionResponse":
 			hasResponse = true
 			tool, rerr := d.functionResponse(path, part["functionResponse"])
@@ -675,12 +676,8 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 func (d *gdecDecoder) loseDataPart(path, kind string, raw json.RawMessage) *RouterError {
 	switch kind {
 	case "inlineData":
-		if _, ok, rerr := gdecValidateInlineImage(path, raw, d.lim); rerr != nil {
+		if _, _, rerr := gdecValidateInlineImage(path, raw, d.lim); rerr != nil {
 			return rerr
-		} else if ok && d.dest == geminiDestChat {
-			// Chat image payloads only bridge from userTurn; any other
-			// caller (model turns) keeps the existing diagnosed loss.
-			_ = ok
 		}
 		d.lose(path+"."+kind, "media input has no reviewed bridge mapping", false)
 		return nil

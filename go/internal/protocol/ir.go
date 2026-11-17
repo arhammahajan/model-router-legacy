@@ -51,8 +51,8 @@ const (
 type TextContent struct{ Text string }
 
 // ImageContent is one bounded inline image for the Gemini->Chat image
-// vertical. MIME is lowercased (e.g. "image/png"); Data is the exact
-// base64 payload as sent, never decoded to pixels and never fetched.
+// bridge. MIME is lowercased and Data is standard padded base64 for the
+// original bytes. Image content is never fetched or decoded to pixels.
 type ImageContent struct {
 	MIME string
 	Data string
