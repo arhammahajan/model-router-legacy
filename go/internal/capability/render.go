@@ -185,7 +185,7 @@ func (v Value) wire() any {
 	case tagString:
 		return v.s
 	case tagStrings:
-		return append([]string(nil), v.ss...)
+		return append([]string{}, v.ss...)
 	case tagNative:
 		m := map[string]any{"protocol": v.np.protocol, "path": v.np.path}
 		if v.np.values != nil {
