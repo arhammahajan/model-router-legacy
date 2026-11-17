@@ -80,6 +80,12 @@ type Snapshot struct {
 	// the original wall success time. Overrides, normalize and freshness
 	// apply at render; the stored bases are never mutated after build.
 	catalogCaps map[string]capability.Contract
+	// llamaCaps holds the private per-route llama capability bases, keyed
+	// by listed llama canonical name. Bases are ObservedLlama at the
+	// original per-server wall success time (stale servers reuse their
+	// prior wall, never the new fleet time). Nil observations (cache
+	// restores) have no base: reads fall back to Empty (unknown).
+	llamaCaps map[string]capability.Contract
 }
 
 // New builds an immutable snapshot from validated config. It deep-copies
@@ -102,6 +108,7 @@ func New(cfg *config.Config) *Snapshot {
 		llamaAliases:        map[string]int{},
 		llamaAt:             map[string]Wall{},
 		catalogCaps:         map[string]capability.Contract{},
+		llamaCaps:           map[string]capability.Contract{},
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)
@@ -313,6 +320,21 @@ func (s *Snapshot) CatalogBase(name string) (capability.Contract, bool) {
 		return capability.Contract{}, false
 	}
 	base, ok := s.catalogCaps[name]
+	if !ok {
+		return capability.Contract{}, false
+	}
+	return base.Clone(), true
+}
+
+// LlamaBase returns a caller-owned copy of the private per-route llama
+// base for one listed llama canonical name (observed facts at the
+// original per-server wall time, before overrides/normalize). Losing
+// collisions, aliases, static, catalog and dynamic routes have no base.
+func (s *Snapshot) LlamaBase(name string) (capability.Contract, bool) {
+	if s == nil || s.llamaCaps == nil {
+		return capability.Contract{}, false
+	}
+	base, ok := s.llamaCaps[name]
 	if !ok {
 		return capability.Contract{}, false
 	}

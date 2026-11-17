@@ -65,12 +65,15 @@ const (
 
 // LlamaEntry is one canonical llama route in fetch order. Aliases are
 // candidates published after the server's canonicals; canonical rows win
-// within each server, first-wins across servers.
+// within each server, first-wins across servers. Obs is the optional
+// closed llama observation (nil means no observed evidence, including
+// cache restores); it is cloned on every ownership boundary.
 type LlamaEntry struct {
 	Name     string
 	Upstream string
 	Aliases  []string
 	Metadata []byte
+	Obs      *capability.LlamaModelObs
 }
 
 // LlamaServerSnapshot is one server's validated publication: the state
@@ -376,6 +379,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		catOK:               catOK,
 		llamaAt:             copyWallTimes(llamaAt),
 		catalogCaps:         map[string]capability.Contract{},
+		llamaCaps:           map[string]capability.Contract{},
 	}
 	for k, v := range static.index {
 		s.index[k] = v
@@ -441,6 +445,15 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 			seen[e.Name] = struct{}{}
 			s.llamaIndex[e.Name] = len(s.llama)
 			s.llama = append(s.llama, m)
+			// Private per-route llama base at the original per-server
+			// wall time. Stale servers reuse their prior wall, never the
+			// new fleet time. Losing rows store no base, so their caps
+			// cannot leak through aliases or later lookups.
+			if e.Obs != nil {
+				if at, ok := llamaAt[name]; ok {
+					s.llamaCaps[e.Name] = capability.ObservedLlama(e.Obs, float64(at))
+				}
+			}
 		}
 		if event, ok := s.llamaServers[name]; ok && snap.State == LlamaReachable {
 			event.Models = len(publishedRows)
@@ -553,7 +566,7 @@ func copyLlamaLayer(layer LlamaLayer) LlamaLayer {
 	for name, snap := range layer.Servers {
 		cp := LlamaServerSnapshot{State: snap.State}
 		for _, e := range snap.Entries {
-			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream}
+			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream, Obs: e.Obs.Clone()}
 			if e.Aliases != nil {
 				ec.Aliases = append([]string(nil), e.Aliases...)
 			}

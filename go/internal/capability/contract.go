@@ -29,11 +29,27 @@ func validKind(k string) bool {
 }
 
 // Fact is one typed leaf: value + provenance + conflict evidence.
+// special is the closed default-output marker: nil normally, otherwise
+// exactly "unlimited" (-1) or "until_context" (-2, i.e. -1 and below other
+// than -1 in this port). Only limits.default_output_tokens may carry it,
+// and only with a null value.
 type Fact struct {
 	value     Value
 	source    *string
 	kind      string
 	conflicts []Fact
+	special   *string
+}
+
+// LimitSpecialUnlimited renders a -1 default as null with marker unlimited.
+const LimitSpecialUnlimited = "unlimited"
+
+// LimitSpecialUntilContext renders a -2 (or below, i.e. until-context)
+// default as null with marker until_context.
+const LimitSpecialUntilContext = "until_context"
+
+func validSpecial(s string) bool {
+	return s == LimitSpecialUnlimited || s == LimitSpecialUntilContext
 }
 
 func (f Fact) clone() Fact {
@@ -41,6 +57,10 @@ func (f Fact) clone() Fact {
 	if f.source != nil {
 		v := *f.source
 		out.source = &v
+	}
+	if f.special != nil {
+		v := *f.special
+		out.special = &v
 	}
 	if len(f.conflicts) > 0 {
 		out.conflicts = make([]Fact, len(f.conflicts))
@@ -60,6 +80,8 @@ func (f Fact) clone() Fact {
 // repository_revision/snapshot_sha256). They are optional typed strings,
 // cloned and copied like every other field; the wire names are
 // model_source, source, reviewed_on, repository_revision, snapshot_sha256.
+// serverBuild is the exact /props build_info string for llama.props only
+// (nil means unknown); the wire name is server_build.
 type Source struct {
 	retrievedAt       *float64
 	staleAfterSeconds *float64
@@ -74,6 +96,7 @@ type Source struct {
 	reviewedOn        *string
 	repoRevision      *string
 	snapshotSHA       *string
+	serverBuild       *string
 }
 
 // ModelSource returns a copy of the bundled row source (nil when absent).
@@ -167,6 +190,10 @@ func (s *Source) clone() *Source {
 		v := *s.snapshotSHA
 		out.snapshotSHA = &v
 	}
+	if s.serverBuild != nil {
+		v := *s.serverBuild
+		out.serverBuild = &v
+	}
 	return &out
 }
 
@@ -174,10 +201,11 @@ func (s *Source) clone() *Source {
 // unexported: invalid fields, values, or provenance cannot be smuggled in
 // except through the validated Put and the admitted Overrides path.
 type Contract struct {
-	sources   map[string]*Source
-	facts     map[string]Fact
-	limits    map[string]Fact
-	freshness *Discovery
+	sources          map[string]*Source
+	facts            map[string]Fact
+	limits           map[string]Fact
+	limitConstraints map[string]Fact
+	freshness        *Discovery
 }
 
 // Empty returns the unknown skeleton plus configured transport claims.
@@ -414,9 +442,10 @@ func (c *Contract) Normalize() {
 // Clone deep-copies the contract.
 func (c Contract) Clone() Contract {
 	out := Contract{
-		sources: make(map[string]*Source, len(c.sources)),
-		facts:   make(map[string]Fact, len(c.facts)),
-		limits:  make(map[string]Fact, len(c.limits)),
+		sources:          make(map[string]*Source, len(c.sources)),
+		facts:            make(map[string]Fact, len(c.facts)),
+		limits:           make(map[string]Fact, len(c.limits)),
+		limitConstraints: make(map[string]Fact, len(c.limitConstraints)),
 	}
 	for k, s := range c.sources {
 		out.sources[k] = s.clone()
@@ -426,6 +455,12 @@ func (c Contract) Clone() Contract {
 	}
 	for k, f := range c.limits {
 		out.limits[k] = f.clone()
+	}
+	for k, f := range c.limitConstraints {
+		out.limitConstraints[k] = f.clone()
+	}
+	if c.limitConstraints == nil {
+		out.limitConstraints = nil
 	}
 	if c.freshness != nil {
 		d := c.freshness.clone()

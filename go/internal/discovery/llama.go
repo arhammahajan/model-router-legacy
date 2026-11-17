@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/model-router/model-router-go/internal/catalog"
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/router"
 )
@@ -259,7 +260,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 			perr := w.sanitize(srv.url + ": " + out.err.Error())
 			aggErrs = append(aggErrs, perr)
 			if w.active[srv.name] {
-				retained := append([]router.LlamaEntry(nil), w.retained[srv.name]...)
+				retained := cloneLlamaEntries(w.retained[srv.name])
 				layer.Servers[srv.name] = router.LlamaServerSnapshot{
 					State:   router.LlamaUnreachableStale,
 					Entries: retained,
@@ -294,7 +295,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 		mode := out.mode
 		layer.Servers[srv.name] = router.LlamaServerSnapshot{
 			State:   router.LlamaReachable,
-			Entries: append([]router.LlamaEntry(nil), out.entries...),
+			Entries: cloneLlamaEntries(out.entries),
 		}
 		total += len(out.entries)
 		servers[srv.name] = router.ServerEvent{
@@ -351,7 +352,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 	for i, srv := range w.servers {
 		if outcomes[i].err == nil {
 			w.active[srv.name] = true
-			w.retained[srv.name] = append([]router.LlamaEntry(nil), outcomes[i].entries...)
+			w.retained[srv.name] = cloneLlamaEntries(outcomes[i].entries)
 			reachable++
 		}
 	}
@@ -421,11 +422,12 @@ func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]ro
 	if ctx.Err() != nil {
 		return nil, "", ErrLlamaHTTP
 	}
-	entries := w.mapRows(rows)
+	mode := llamaMode(props, rows)
+	entries := w.mapRows(rows, props, mode)
 	if ctx.Err() != nil {
 		return nil, "", ErrLlamaHTTP
 	}
-	return entries, llamaMode(props, rows), nil
+	return entries, mode, nil
 }
 
 // llamaMode classifies a llama.cpp endpoint the way pi-llama-cpp does:
@@ -449,8 +451,12 @@ func llamaMode(props map[string]any, rows []any) string {
 	return "single"
 }
 
-// fetchProps attempts GET {base}/props?autoload=false and returns a JSON
-// object or {}. Failures never fail the attempt.
+// fetchProps attempts GET {base}/props?autoload=false and returns exactly
+// one JSON object or {}. A bad optional props body becomes no evidence
+// without dropping valid model routes: non-2xx/3xx handled by status,
+// non-object JSON, trailing data, decode errors and oversize bodies all
+// yield {}. Exactly one probe runs per server per attempt (no per-model
+// fan-out); timeouts, auth and route statuses are unchanged.
 func (w *LlamaWorker) fetchProps(ctx context.Context, base string, headers map[string]string) map[string]any {
 	resp, err := llamaGet(ctx, w.client, base+"/props?autoload=false", headers)
 	if err != nil {
@@ -471,17 +477,23 @@ func (w *LlamaWorker) fetchProps(ctx context.Context, base string, headers map[s
 	if err := dec.Decode(&payload); err != nil {
 		return map[string]any{}
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return map[string]any{}
+	}
 	if m, ok := payload.(map[string]any); ok {
 		return m
 	}
 	return map[string]any{}
 }
 
-// mapRows maps valid rows to canonical entries in fetch order. All
-// statuses publish: the loaded/sleeping filter gates only the deferred
-// optional per-model props fan-out, never publication here. Unknown,
-// blank or duplicate IDs are skipped by the registry's first-wins build.
-func (w *LlamaWorker) mapRows(rows []any) []router.LlamaEntry {
+// mapRows maps valid rows to canonical entries in fetch order, attaching
+// one closed per-row observation from the shared global props (or unknown
+// when router/swap gates them out). All statuses publish: the
+// loaded/sleeping filter gates only the deferred optional per-model props
+// fan-out, never publication here. Unknown, blank or duplicate IDs are
+// skipped by the registry's first-wins build.
+func (w *LlamaWorker) mapRows(rows []any, props map[string]any, mode string) []router.LlamaEntry {
 	var out []router.LlamaEntry
 	for _, row := range rows {
 		m, ok := row.(map[string]any)
@@ -514,7 +526,7 @@ func (w *LlamaWorker) mapRows(rows []any) []router.LlamaEntry {
 			}
 			aliases = prefixed
 		}
-		entry := router.LlamaEntry{Name: public, Upstream: id, Aliases: aliases}
+		entry := router.LlamaEntry{Name: public, Upstream: id, Aliases: aliases, Obs: capability.ExtractLlamaObs(m, props, mode)}
 		if meta, ok := m["metadata"].(map[string]any); ok {
 			if raw, err := json.Marshal(meta); err == nil {
 				entry.Metadata = raw
@@ -644,21 +656,46 @@ func errLlamaBody(err error) error {
 // existing stateMu, marked UnreachableStale, never Reachable. Only called
 // after an accepted restore and before the first probe. Unseeded, the
 // first failed probe would see active=false and drop restored routes.
+// Restored entries carry no observations (route-only v2 cache): the copy
+// preserves that nil, never fabricating observations from metadata.
 func (w *LlamaWorker) seedRetained(inv router.DiscoveryInventory) {
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()
 	for name, unit := range inv.Llama {
 		cp := make([]router.LlamaEntry, 0, len(unit.Entries))
 		for _, e := range unit.Entries {
-			ec := router.LlamaEntry{Name: e.Name, Upstream: e.Upstream}
+			ec := router.LlamaEntry{Name: e.Name, Upstream: e.Upstream, Obs: e.Obs.Clone()}
 			if e.Aliases != nil {
 				ec.Aliases = append([]string(nil), e.Aliases...)
+			}
+			if e.Metadata != nil {
+				ec.Metadata = append([]byte(nil), e.Metadata...)
 			}
 			cp = append(cp, ec)
 		}
 		w.active[name] = true
 		w.retained[name] = cp
 	}
+}
+
+// cloneLlamaEntries deep-copies entries across the worker/registry
+// boundary (aliases, metadata bytes and closed observations).
+func cloneLlamaEntries(in []router.LlamaEntry) []router.LlamaEntry {
+	if in == nil {
+		return nil
+	}
+	out := make([]router.LlamaEntry, 0, len(in))
+	for _, e := range in {
+		ec := router.LlamaEntry{Name: e.Name, Upstream: e.Upstream, Obs: e.Obs.Clone()}
+		if e.Aliases != nil {
+			ec.Aliases = append([]string(nil), e.Aliases...)
+		}
+		if e.Metadata != nil {
+			ec.Metadata = append([]byte(nil), e.Metadata...)
+		}
+		out = append(out, ec)
+	}
+	return out
 }
 
 // CacheAttach sets the persistence owner notified after accepted

@@ -217,6 +217,9 @@ func (f Fact) wire() map[string]any {
 	if f.source != nil {
 		m["source"] = *f.source
 	}
+	if f.special != nil {
+		m["special"] = *f.special
+	}
 	if len(f.conflicts) > 0 {
 		arr := make([]any, 0, len(f.conflicts))
 		for _, e := range f.conflicts {
@@ -277,6 +280,9 @@ func (s *Source) wire(includeAge bool) map[string]any {
 	if s.snapshotSHA != nil {
 		m["snapshot_sha256"] = *s.snapshotSHA
 	}
+	if s.serverBuild != nil {
+		m["server_build"] = *s.serverBuild
+	}
 	if includeAge {
 		m["age_seconds"] = floatOrNil(s.ageSeconds)
 		if s.stale != nil {
@@ -317,6 +323,26 @@ func (c Contract) MarshalJSON() ([]byte, error) {
 	for name, src := range c.sources {
 		srcMap[name] = src.wire(includeAge)
 	}
+	// llama.props always carries the full key set: retrieved_at and
+	// server_build render as explicit null when unobserved, matching the
+	// Python source shape. Other sources keep their existing shape.
+	if m, ok := srcMap["llama.props"].(map[string]any); ok {
+		if _, has := m["retrieved_at"]; !has {
+			m["retrieved_at"] = nil
+		}
+		if _, has := m["server_build"]; !has {
+			m["server_build"] = nil
+		}
+		if _, has := m["endpoint"]; !has {
+			m["endpoint"] = nil
+		}
+		if _, has := m["available"]; !has {
+			m["available"] = nil
+		}
+		if _, has := m["verification"]; !has {
+			m["verification"] = nil
+		}
+	}
 	root["sources"] = srcMap
 	paths := make([]string, 0, len(c.facts))
 	for p := range c.facts {
@@ -329,6 +355,13 @@ func (c Contract) MarshalJSON() ([]byte, error) {
 	limMap := make(map[string]any, len(c.limits))
 	for k, f := range c.limits {
 		limMap[k] = f.wire()
+	}
+	if c.limitConstraints != nil {
+		cons := make(map[string]any, len(c.limitConstraints))
+		for k, f := range c.limitConstraints {
+			cons[k] = f.wire()
+		}
+		limMap["constraints"] = cons
 	}
 	root["limits"] = limMap
 	if c.freshness != nil {

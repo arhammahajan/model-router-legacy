@@ -446,13 +446,24 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	for _, lm := range snap.ListedModels() {
 		effDialect := lm.Model.EffectiveDialect(lm.Provider)
 		var base capability.Contract
-		if lm.Source == "catalog" {
+		switch lm.Source {
+		case "catalog":
 			if stored, ok := snap.CatalogBase(lm.Model.Name); ok {
 				base = stored
 			} else {
 				base = capability.Empty(effDialect)
 			}
-		} else {
+		case "llama":
+			// Observed llama base built at publication with the original
+			// per-server wall time; restored rows have no base (unknown
+			// until a fresh probe). Raw metadata.router stays overwritten
+			// by Render; no I/O on this path.
+			if stored, ok := snap.LlamaBase(lm.Model.Name); ok {
+				base = stored
+			} else {
+				base = capability.Empty(effDialect)
+			}
+		default:
 			base = capability.Empty(effDialect)
 		}
 		overrides := snap.CapabilityOverrides(lm.Model.Name)

@@ -45,7 +45,7 @@ func (r *Registry) ExportDiscovery() DiscoveryInventory {
 		}
 		cp := make([]LlamaEntry, 0, len(snap.Entries))
 		for _, e := range snap.Entries {
-			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream}
+			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream, Obs: e.Obs.Clone()}
 			if e.Aliases != nil {
 				ec.Aliases = append([]string(nil), e.Aliases...)
 			}
@@ -122,6 +122,10 @@ func (r *Registry) restoreLocked(inv DiscoveryInventory, load string, expired *i
 				if e.Name == "" || e.Upstream == "" {
 					return errLlamaEntry("discovery restore: invalid llama entry")
 				}
+				// Route-only v2 cache persists no observations: restored
+				// rows carry nil obs (unknown until a fresh probe), even
+				// when the staged inventory carries a live obs. Never
+				// reconstruct observations from cached metadata.
 				ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream}
 				if e.Aliases != nil {
 					ec.Aliases = append([]string(nil), e.Aliases...)
