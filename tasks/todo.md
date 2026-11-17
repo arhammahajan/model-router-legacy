@@ -208,7 +208,7 @@ Architecture correction (priority before further feature expansion):
 - [x] Integrate the first request-reasoning vertical: Chat -> Responses named
   effort, canonical capability checks, exact wire emission, and replaced-loss deletion.
   Thirteen independent wire contracts integrated; full race (11 packages), vet,
-  and 78 runner units pass. External acceptance and independent review pending.
+  78 runner units, and 412/412 external cases pass. Independent review pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
