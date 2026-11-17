@@ -52,7 +52,7 @@ func TestLlamaObsPublishWallAndStale(t *testing.T) {
 	if !ok {
 		t.Fatalf("fresh base missing")
 	}
-	rendered := capability.Render(base, snap.CapabilityOverrides("m1"), snap.LlamaDiscovery(30, Mono(1000)), 1000)
+	rendered := capability.Render(base, snap.CapabilityOverrides("m1"), snap.LlamaDiscovery("llama-a", 30, Mono(1000)), 1000)
 	raw, _ := rendered.MarshalJSON()
 	_ = raw
 	// Stale retains old wall, not new fleet time.
@@ -73,7 +73,7 @@ func TestLlamaObsPublishWallAndStale(t *testing.T) {
 	if !ok {
 		t.Fatalf("stale base missing")
 	}
-	r1 := capability.Render(b1, nil, snap.LlamaDiscovery(30, Mono(2000)), 2000)
+	r1 := capability.Render(b1, nil, snap.LlamaDiscovery("llama-a", 30, Mono(2000)), 2000)
 	wire1 := mustLlamaWire(t, r1)
 	if got := wire1["sources"].(map[string]any)["llama.models"].(map[string]any)["retrieved_at"]; got != float64(1000) {
 		t.Fatalf("stale must keep old wall, got %v", got)
@@ -82,7 +82,7 @@ func TestLlamaObsPublishWallAndStale(t *testing.T) {
 	if !ok {
 		t.Fatalf("fresh b missing")
 	}
-	r2 := capability.Render(b2, nil, snap.LlamaDiscovery(30, Mono(2000)), 2000)
+	r2 := capability.Render(b2, nil, snap.LlamaDiscovery("llama-b", 30, Mono(2000)), 2000)
 	wire2 := mustLlamaWire(t, r2)
 	if got := wire2["sources"].(map[string]any)["llama.models"].(map[string]any)["retrieved_at"]; got != float64(2000) {
 		t.Fatalf("fresh must advance, got %v", got)
@@ -175,7 +175,7 @@ func TestLlamaObsCopyIsolationAndRace(t *testing.T) {
 			defer wg.Done()
 			snap := reg.Current()
 			if base, ok := snap.LlamaBase("m1"); ok {
-				_ = capability.Render(base, snap.CapabilityOverrides("m1"), snap.LlamaDiscovery(30, Mono(100)), 100)
+				_ = capability.Render(base, snap.CapabilityOverrides("m1"), snap.LlamaDiscovery("llama-a", 30, Mono(100)), 100)
 			}
 			_ = snap.ListedModels()
 		}()

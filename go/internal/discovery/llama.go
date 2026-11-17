@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/model-router/model-router-go/internal/catalog"
 	"github.com/model-router/model-router-go/internal/capability"
+	"github.com/model-router/model-router-go/internal/catalog"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/router"
 )

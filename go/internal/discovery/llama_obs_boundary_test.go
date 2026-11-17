@@ -73,9 +73,9 @@ func TestLlamaObsOneOptionalPropsProbe(t *testing.T) {
 
 func TestLlamaObsBadPropsKeepsRoutes(t *testing.T) {
 	for _, bad := range []struct {
-		name  string
-		body  string
-		code  int
+		name string
+		body string
+		code int
 	}{
 		{"trailing", `{"build_info":"b"} trailing`, 200},
 		{"array", `[1,2]`, 200},

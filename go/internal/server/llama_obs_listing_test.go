@@ -10,7 +10,11 @@ import (
 
 func TestLlamaObsListingBaseSelection(t *testing.T) {
 	cfg := &config.Config{
-		Server:    config.Server{AllowDynamicRoutes: true, AuthMode: "none"},
+		Server: config.Server{
+			AllowDynamicRoutes: true, AuthMode: "none",
+			MaxConnections: config.DefaultMaxConnections,
+			MaxGenerations: config.DefaultMaxGenerations,
+		},
 		Providers: map[string]*config.Provider{},
 		Models:    []config.Model{},
 		Llama: &config.LlamaConfig{

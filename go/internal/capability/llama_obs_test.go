@@ -127,23 +127,23 @@ func TestLlamaObsToolsConjunction(t *testing.T) {
 	mk := func(m map[string]any) map[string]any {
 		return map[string]any{"chat_template_caps": m}
 	}
-	obs := ExtractLlamaObs(mk(map[string]any{"supports_tools": true}), nil, "single")
+	obs := ExtractLlamaObs(nil, mk(map[string]any{"supports_tools": true}), "single")
 	if got := llamaObsFact(t, llamaObsWire(t, obs, 1), "tools.supported")["value"]; got != true {
 		t.Fatalf("one-sided true: %v", got)
 	}
-	obs = ExtractLlamaObs(mk(map[string]any{"supports_tools": true, "supports_tool_calls": false}), nil, "single")
+	obs = ExtractLlamaObs(nil, mk(map[string]any{"supports_tools": true, "supports_tool_calls": false}), "single")
 	if got := llamaObsFact(t, llamaObsWire(t, obs, 1), "tools.supported")["value"]; got != false {
 		t.Fatalf("true+false must be false: %v", got)
 	}
-	obs = ExtractLlamaObs(mk(map[string]any{}), nil, "single")
+	obs = ExtractLlamaObs(nil, mk(map[string]any{}), "single")
 	if got := llamaObsFact(t, llamaObsWire(t, obs, 1), "tools.supported")["value"]; got != nil {
 		t.Fatalf("both absent unknown: %v", got)
 	}
-	obs = ExtractLlamaObs(mk(map[string]any{"supports_tools": "yes"}), nil, "single")
+	obs = ExtractLlamaObs(nil, mk(map[string]any{"supports_tools": "yes"}), "single")
 	if got := llamaObsFact(t, llamaObsWire(t, obs, 1), "tools.supported")["value"]; got != nil {
 		t.Fatalf("non-bool ignored: %v", got)
 	}
-	obs = ExtractLlamaObs(mk(map[string]any{"supports_parallel_tool_calls": false}), nil, "single")
+	obs = ExtractLlamaObs(nil, mk(map[string]any{"supports_parallel_tool_calls": false}), "single")
 	if got := llamaObsFact(t, llamaObsWire(t, obs, 1), "tools.parallel")["value"]; got != false {
 		t.Fatalf("parallel false: %v", got)
 	}
