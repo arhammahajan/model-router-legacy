@@ -96,7 +96,7 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateChatJSONToResponses(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateChatJSONToResponsesWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
@@ -379,7 +379,7 @@ func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Re
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	lim := protocol.DefaultLimits()
-	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: lim}
+	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
 	toolsRaw, choiceRaw := responsesRequestEcho(gen)
 	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
 	rerr := tr.Translate(tracker, echo, func() {

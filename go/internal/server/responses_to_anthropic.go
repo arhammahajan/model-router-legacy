@@ -72,7 +72,7 @@ func (s *Server) serveResponsesToAnthropic(w http.ResponseWriter, r *http.Reques
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateAnthropicJSONToResponses(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateAnthropicJSONToResponsesWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
@@ -114,7 +114,7 @@ func (s *Server) copyResponsesToAnthropicStream(w http.ResponseWriter, r *http.R
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	lim := protocol.DefaultLimits()
-	tr := &protocol.AnthropicToResponsesSSETranslator{PublicModel: publicModel, Limits: lim}
+	tr := &protocol.AnthropicToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
 	toolsRaw, choiceRaw := responsesRequestEcho(gen)
 	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
 	rerr := tr.Translate(tracker, echo, func() {

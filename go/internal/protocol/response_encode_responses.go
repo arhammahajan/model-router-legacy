@@ -85,11 +85,15 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 			})
 		}
 		for _, c := range calls {
-			output = append(output, map[string]any{
+			item := map[string]any{
 				"type": "function_call", "id": newResponsesID("fc"),
 				"call_id": string(c.CallID), "name": c.Name,
 				"arguments": string(c.Arguments), "status": itemStatus,
-			})
+			}
+			if c.Namespace != "" {
+				item["namespace"] = c.Namespace
+			}
+			output = append(output, item)
 		}
 		return output, nil
 	}
@@ -120,11 +124,15 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				"content": []any{map[string]any{"type": "refusal", "refusal": v.Text}},
 			})
 		case ToolCallItem:
-			output = append(output, map[string]any{
+			item := map[string]any{
 				"type": "function_call", "id": newResponsesID("fc"),
 				"call_id": string(v.CallID), "name": v.Name,
 				"arguments": string(v.Arguments), "status": itemStatus,
-			})
+			}
+			if v.Namespace != "" {
+				item["namespace"] = v.Namespace
+			}
+			output = append(output, item)
 		default:
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 		}

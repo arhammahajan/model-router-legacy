@@ -108,6 +108,10 @@ type Generation struct {
 	// Reasoning carries the closed validated Chat effort control
 	// (absent when no reasoning_effort was supplied).
 	Reasoning ReasoningIntent
+	// ToolPlan carries the optional request-scoped namespace plan (Responses
+	// ingress only, nil/empty when no namespaces). Immutable after decode:
+	// encoders and restoration read it, never mutate it.
+	ToolPlan *ToolPlan
 }
 
 // Limits bounds all translation buffers.

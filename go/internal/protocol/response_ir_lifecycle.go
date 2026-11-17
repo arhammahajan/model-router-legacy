@@ -37,6 +37,7 @@ import (
 type lifeBlock struct {
 	kind      BlockKind
 	call      CallID
+	namespace string
 	name      string
 	closed    bool
 	malformed bool
@@ -322,7 +323,7 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	}
 	switch e.Kind {
 	case BlockText, BlockRefusal:
-		if e.Call != "" || e.Name != "" {
+		if e.Call != "" || e.Namespace != "" || e.Name != "" {
 			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 		if e.SourceIndex != nil {
@@ -374,10 +375,10 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
 	}
-	if rerr := l.addIdentBytes(len(string(e.Item)) + len(string(e.Call)) + len(e.Name)); rerr != nil {
+	if rerr := l.addIdentBytes(len(string(e.Item)) + len(string(e.Call)) + len(e.Namespace) + len(e.Name)); rerr != nil {
 		return rerr
 	}
-	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, name: e.Name, index: 0, hasIndex: false, textHash: sha256.New(), argsHash: sha256.New()}
+	l.blocks[e.Item] = &lifeBlock{kind: e.Kind, call: e.Call, namespace: e.Namespace, name: e.Name, index: 0, hasIndex: false, textHash: sha256.New(), argsHash: sha256.New()}
 	if e.SourceIndex != nil {
 		l.blocks[e.Item].index = *e.SourceIndex
 		l.blocks[e.Item].hasIndex = true
@@ -587,7 +588,11 @@ type BlockSummary struct {
 	Item ItemID
 	Kind BlockKind
 	Call CallID
-	Name string
+	// Namespace is the restored Responses namespace ("" = plain),
+	// retained from the typed BlockOpen identity for the terminal
+	// summary so targets gate on facts, never on ID prefixes.
+	Namespace string
+	Name      string
 	// SourceIndex retains the source-dialect logical position
 	// (Chat tool index, Anthropic content index, Responses
 	// output_index) so targets order by typed provenance instead of
@@ -664,7 +669,7 @@ func (l *ResponseLifecycle) Result() (LifecycleResult, *RouterError) {
 			sourceIndex = intPtr(b.index)
 		}
 		blocks = append(blocks, BlockSummary{
-			Item: item, Kind: b.kind, Call: b.call, Name: b.name,
+			Item: item, Kind: b.kind, Call: b.call, Namespace: b.namespace, Name: b.name,
 			SourceIndex: sourceIndex, Malformed: b.malformed,
 			TextBytes: b.textBytes, TextHash: th,
 			ArgsBytes: b.argsBytes, ArgsHash: ah,

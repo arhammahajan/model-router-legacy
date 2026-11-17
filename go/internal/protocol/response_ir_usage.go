@@ -324,6 +324,18 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 			Msg: fmt.Sprintf("Upstream response feature %q has no %s representation", what, string(dest))}
 	}
 	source := resp.Source
+	// Namespaced tool identities have a Responses representation only.
+	// Every other destination refuses them explicitly rather than
+	// silently dropping the namespace (which would collide distinct
+	// tools). Source decoders never set Namespace; only the request
+	// plan restoration does.
+	if dest != DialectResponses {
+		for _, item := range resp.Items {
+			if call, ok := item.(ToolCallItem); ok && call.Namespace != "" {
+				return unrep("response.output.function_call.namespace")
+			}
+		}
+	}
 	if source == DialectResponses && dest == DialectAnthropic {
 		for _, item := range resp.Items {
 			if _, refusal := item.(RefusalItem); refusal {

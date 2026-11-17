@@ -70,6 +70,9 @@ func renderResponsesResponse(publicModel string, createdAt int64, status, incomp
 type ChatToResponsesSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// Plan restores Responses namespace identities on tool blocks. Nil or
+	// empty restores nothing; native streams stay raw.
+	Plan *ToolPlan
 }
 
 // Translate reads Chat SSE from r and writes Responses SSE events to w,
@@ -82,7 +85,10 @@ type ChatToResponsesSSETranslator struct {
 // unrepresentable event is an error with no synthetic success marker.
 func (t *ChatToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewChatStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewChatStreamDecoder(t.Limits)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec)
+	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
 }

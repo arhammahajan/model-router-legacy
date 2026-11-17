@@ -25,6 +25,9 @@ import (
 type AnthropicToResponsesSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// Plan restores Responses namespace identities on tool blocks. Nil or
+	// empty restores nothing; native streams stay raw.
+	Plan *ToolPlan
 }
 
 // Translate reads Anthropic SSE from r and writes Responses SSE events to
@@ -37,7 +40,10 @@ type AnthropicToResponsesSSETranslator struct {
 // invented after a successful completion.
 func (t *AnthropicToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewAnthropicStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewAnthropicStreamDecoder(t.Limits)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec)
+	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }

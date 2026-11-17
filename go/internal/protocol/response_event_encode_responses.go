@@ -69,12 +69,13 @@ type ResponsesEventEncoder struct {
 
 // responsesBlock tracks one downstream output block in emission order.
 type responsesBlock struct {
-	kind   BlockKind
-	outIdx int
-	msgID  string
-	fcID   string
-	callID string
-	name   string
+	kind      BlockKind
+	outIdx    int
+	msgID     string
+	fcID      string
+	callID    string
+	namespace string
+	name      string
 }
 
 // NewResponsesEventEncoder creates the Responses target stream encoder
@@ -250,7 +251,7 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 	blk := &responsesBlock{kind: v.Kind, outIdx: e.nextIdx}
 	switch v.Kind {
 	case BlockText, BlockRefusal:
-		if v.Call != "" || v.Name != "" {
+		if v.Call != "" || v.Namespace != "" || v.Name != "" {
 			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}, WriteFailed: false}
 		}
 		blk.msgID = newResponsesID("msg")
@@ -282,6 +283,7 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 		}
 		blk.fcID = newResponsesID("fc")
 		blk.callID = string(v.Call)
+		blk.namespace = v.Namespace
 		blk.name = v.Name
 	default:
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -328,13 +330,17 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 			},
 		})
 	default:
+		item := map[string]any{
+			"type": "function_call", "id": blk.fcID,
+			"call_id": blk.callID, "name": blk.name,
+			"arguments": "", "status": "in_progress",
+		}
+		if blk.namespace != "" {
+			item["namespace"] = blk.namespace
+		}
 		return e.writeEvent(w, flush, "response.output_item.added", map[string]any{
 			"output_index": blk.outIdx,
-			"item": map[string]any{
-				"type": "function_call", "id": blk.fcID,
-				"call_id": blk.callID, "name": blk.name,
-				"arguments": "", "status": "in_progress",
-			},
+			"item":         item,
 		})
 	}
 }
@@ -502,19 +508,31 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 			}
 			if eerr := e.writeEvent(w, flush, "response.output_item.done", map[string]any{
 				"output_index": blk.outIdx,
-				"item": map[string]any{
-					"type": "function_call", "id": blk.fcID,
-					"call_id": blk.callID, "name": blk.name,
-					"arguments": args, "status": itemStatus,
-				},
+				"item": func() map[string]any {
+					m := map[string]any{
+						"type": "function_call", "id": blk.fcID,
+						"call_id": blk.callID, "name": blk.name,
+						"arguments": args, "status": itemStatus,
+					}
+					if blk.namespace != "" {
+						m["namespace"] = blk.namespace
+					}
+					return m
+				}(),
 			}); eerr != nil {
 				return eerr
 			}
-			output = append(output, map[string]any{
-				"type": "function_call", "id": blk.fcID,
-				"call_id": blk.callID, "name": blk.name,
-				"arguments": args, "status": itemStatus,
-			})
+			output = append(output, func() map[string]any {
+				m := map[string]any{
+					"type": "function_call", "id": blk.fcID,
+					"call_id": blk.callID, "name": blk.name,
+					"arguments": args, "status": itemStatus,
+				}
+				if blk.namespace != "" {
+					m["namespace"] = blk.namespace
+				}
+				return m
+			}())
 		}
 	}
 	usage := responsesResponseUsage(resp)
@@ -565,7 +583,7 @@ func (e *ResponsesEventEncoder) assembleResponse(finish Finish) (Response, *Rout
 			if rerr != nil {
 				return Response{}, rerr
 			}
-			call2, rerr := NewToolCallItem(id, call, blk.name, raw)
+			call2, rerr := NewToolCallItemWithNamespace(id, call, blk.namespace, blk.name, raw)
 			if rerr != nil {
 				return Response{}, rerr
 			}

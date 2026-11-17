@@ -15,6 +15,9 @@ import "io"
 type GeminiToResponsesJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
+	// Plan restores Responses namespace identities on tool blocks. Nil or
+	// empty restores nothing; native streams stay raw.
+	Plan *ToolPlan
 }
 
 // Translate reads the JSON array from r and writes Responses SSE events to
@@ -23,7 +26,10 @@ type GeminiToResponsesJSONArrayTranslator struct {
 // failures emit exactly one response.failed.
 func (t *GeminiToResponsesJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewJSONArrayFrameReader(r, t.Limits)
-	dec := NewGeminiStreamDecoder(t.Limits, false)
+	var dec StreamDecoder = NewGeminiStreamDecoder(t.Limits, false)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec)
+	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectGemini)
 }

@@ -86,7 +86,7 @@ func (s *Server) serveResponsesToGemini(w http.ResponseWriter, r *http.Request, 
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateGeminiJSONToResponses(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateGeminiJSONToResponsesWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
@@ -147,9 +147,9 @@ func (s *Server) copyResponsesToGeminiStream(w http.ResponseWriter, r *http.Requ
 	}
 	switch media {
 	case "text/event-stream":
-		tr = &protocol.GeminiToResponsesSSETranslator{PublicModel: publicModel, Limits: lim}
+		tr = &protocol.GeminiToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
 	case "application/json":
-		tr = &protocol.GeminiToResponsesJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
+		tr = &protocol.GeminiToResponsesJSONArrayTranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
 	default:
 		// Unsupported encoding or protocol shape: ordinary pre-commit 502.
 		// The upstream body is closed promptly on every path.

@@ -253,6 +253,15 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 		}
 	}
 
+	// Namespace plan: validated once from the source tools + complete
+	// history before any flattening. Choices, history, and returned calls
+	// share this one plan; provenance comes from its bindings, never from
+	// parsing an alias prefix. A nil/empty plan means no namespaces.
+	nsPlan, flatTools, rerr := BuildResponsesNamespacePlan(top, dest)
+	if rerr != nil {
+		return nil, nil, rerr
+	}
+
 	// input: string shorthand or an ordered array of items. Item order is
 	// preserved one-to-one in the IR; each item becomes exactly one message.
 	if rawInput, ok := top["input"]; ok && !isNull(rawInput) {
@@ -272,7 +281,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: fmt.Sprintf("'input[%d]' must be an input item object", i)}
 				}
-				m, rerr := decodeResponsesInputItem(i, item, lose, lim)
+				m, rerr := decodeResponsesInputItem(i, item, lose, lim, nsPlan)
 				if rerr != nil {
 					return nil, nil, rerr
 				}
@@ -285,38 +294,55 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			Msg: "'input' must contain at least one translatable message"}
 	}
 
-	// tools: ordinary JSON-schema function tools only. Hosted, versioned,
-	// namespaced and custom tools have no bridge mapping for this
-	// destination and are rejected specifically, in both modes.
+	// tools: ordinary JSON-schema function tools, flattened from Responses
+	// namespace groups (tools[i].tools[j]) into collision-safe aliases.
+	// Origins retain tools[i] vs tools[i].tools[j] for losses. Hosted,
+	// versioned, and custom tools have no bridge mapping for these
+	// destinations and are rejected specifically, in both modes.
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
-		var arr []map[string]json.RawMessage
-		if err := json.Unmarshal(rawTools, &arr); err != nil {
-			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'tools' must contain objects"}
-		}
 		names := map[string]bool{}
-		for i, item := range arr {
+		for i, item := range flatTools {
 			if item == nil {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'tools' must contain objects"}
 			}
-			def, rerr := decodeResponsesToolForDest(i, item, lose, lim, dest)
+			flatPath := fmt.Sprintf("tools[%d]", i)
+			origin, hasOrigin := nsPlan.OriginFor(flatPath)
+			if !hasOrigin {
+				origin = flatPath
+			}
+			// Route losses through the static source path so
+			// namespace children report tools[i].tools[j].
+			originLose := func(field, reason string, approx bool) {
+				if field == flatPath {
+					field = origin
+				} else if strings.HasPrefix(field, flatPath+".") {
+					field = origin + strings.TrimPrefix(field, flatPath)
+				} else if strings.HasPrefix(field, flatPath+"[") {
+					field = origin + strings.TrimPrefix(field, flatPath)
+				}
+				lose(field, reason, approx)
+			}
+			def, rerr := decodeResponsesToolForDest(i, item, originLose, lim, dest)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
 			if names[def.Name] {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: fmt.Sprintf("'tools[%d].name' conflicts with another tool definition", i)}
+					Msg: fmt.Sprintf("'%s.name' conflicts with another tool definition", origin)}
 			}
 			names[def.Name] = true
 			g.Tools = append(g.Tools, *def)
 		}
 		g.HasTools = true
 	}
+	if !nsPlan.Empty() {
+		g.ToolPlan = nsPlan
+	}
 
-	// tool_choice.
+	// tool_choice: flattened through the same namespace plan.
 	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
-		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose, dest)
+		choice, dropped, rerr := decodeResponsesToolChoice(rawTC, lose, dest, nsPlan)
 		if rerr != nil {
 			return nil, nil, rerr
 		}
@@ -951,8 +977,9 @@ func validateResponsesImagePart(prefix string, p map[string]json.RawMessage) *Ro
 }
 
 // decodeResponsesInputItem decodes one ordered `input` array element into
-// exactly one IR message, preserving the caller's item order.
-func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits) (*Message, *RouterError) {
+// exactly one IR message, preserving the caller's item order. Namespaced
+// function_call history flattens through the request plan.
+func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits, plan *ToolPlan) (*Message, *RouterError) {
 	prefix := fmt.Sprintf("input[%d]", i)
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
@@ -970,7 +997,7 @@ func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, stri
 	case "", "message":
 		return decodeResponsesMessageItem(prefix, obj, lose)
 	case "function_call":
-		return decodeResponsesFunctionCall(prefix, obj, lim)
+		return decodeResponsesFunctionCall(prefix, obj, lim, plan)
 	case "function_call_output":
 		return decodeResponsesFunctionCallOutput(prefix, obj, lose, lim)
 	default:
@@ -1059,7 +1086,7 @@ func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, l
 // an assistant message carrying one tool call. The stable call identity is
 // call_id; the upstream item id (when present) is validated but not carried
 // over the Chat bridge, which has no separate item-identity field.
-func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, lim Limits) (*Message, *RouterError) {
+func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, lim Limits, plan *ToolPlan) (*Message, *RouterError) {
 	for k := range obj {
 		switch k {
 		case "type", "id", "call_id", "name", "arguments", "status", "namespace", "caller":
@@ -1087,10 +1114,6 @@ func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, 
 	if rawN, ok := obj["name"]; ok && !isNull(rawN) {
 		_ = json.Unmarshal(rawN, &name)
 	}
-	if err := validateToolName(name); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.name' %s", prefix, err.Error())}
-	}
 	if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
 		var ns string
 		if err := json.Unmarshal(rawNS, &ns); err != nil {
@@ -1098,9 +1121,17 @@ func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, 
 				Msg: fmt.Sprintf("'%s.namespace' must be a string", prefix)}
 		}
 		if ns != "" {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("'%s.namespace' namespaced tools require a same-protocol route", prefix)}
+			alias, ok := plan.AliasFor(ns, name)
+			if plan.Empty() || !ok {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s' names an unknown tool", prefix)}
+			}
+			name = alias
 		}
+	}
+	if err := validateToolName(name); err != nil {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.name' %s", prefix, err.Error())}
 	}
 	if rawCaller, ok := obj["caller"]; ok && !isNull(rawCaller) {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
@@ -1347,12 +1378,13 @@ func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose fun
 
 // decodeResponsesToolChoice validates the tool_choice control. The string
 // union maps onto the IR exactly; a named function choice must reference a
-// retained tool (checked by the caller). An allowed_tools set has no
+// retained tool (checked by the caller). A namespaced function choice
+// flattens through the request plan. An allowed_tools set has no
 // reviewed bridge contract for any destination: it is validated, then
 // reported as a dropped loss so strict policy refuses it and lossy mode
 // reconciles to no forced choice. Hosted-tool choices have no mapping and
 // are refused.
-func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool), dest responsesDestination) (*ToolChoice, bool, *RouterError) {
+func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bool), dest responsesDestination, plan *ToolPlan) (*ToolChoice, bool, *RouterError) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		switch s {
@@ -1374,7 +1406,7 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 	}
 	for k := range obj {
 		switch k {
-		case "type", "name", "mode", "tools", "server_label":
+		case "type", "name", "namespace", "mode", "tools", "server_label":
 		default:
 			return nil, false, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice."+k)}
@@ -1389,6 +1421,21 @@ func decodeResponsesToolChoice(raw json.RawMessage, lose func(string, string, bo
 		var name string
 		if rawN, ok := obj["name"]; ok && !isNull(rawN) {
 			_ = json.Unmarshal(rawN, &name)
+		}
+		if rawNS, ok := obj["namespace"]; ok && !isNull(rawNS) {
+			var ns string
+			if err := json.Unmarshal(rawNS, &ns); err != nil {
+				return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: "'tool_choice.namespace' must be a string"}
+			}
+			if ns != "" {
+				alias, ok := plan.AliasFor(ns, name)
+				if plan.Empty() || !ok {
+					return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: "'tool_choice' names an unknown tool"}
+				}
+				name = alias
+			}
 		}
 		if err := validateToolName(name); err != nil {
 			return nil, false, &RouterError{Status: 400, Code: CodeInvalidRequest,

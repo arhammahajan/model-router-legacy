@@ -213,10 +213,14 @@ func (t RefusalItem) responseItemID() ItemID { return t.ID }
 
 // ToolCallItem is one ordered function invocation. Name and CallID are
 // opaque source identities; Arguments is the exact compact JSON object
-// (never a scalar, array, or string fragment).
+// (never a scalar, array, or string fragment). Namespace is the optional
+// Responses namespace restored from the request plan ("" = plain); only
+// the Responses target renders it, every other target refuses it via
+// CheckRepresentable rather than silently dropping it.
 type ToolCallItem struct {
 	ID        ItemID
 	CallID    CallID
+	Namespace string
 	Name      string
 	Arguments json.RawMessage
 }
@@ -269,14 +273,24 @@ func CompactArgs(raw json.RawMessage) (json.RawMessage, *RouterError) {
 // Chat->Gemini path provably renders grammar-invalid names while the
 // Chat->Anthropic/Responses paths refuse them.
 func NewToolCallItem(id ItemID, call CallID, name string, args json.RawMessage) (ToolCallItem, *RouterError) {
+	return NewToolCallItemWithNamespace(id, call, "", name, args)
+}
+
+// NewToolCallItemWithNamespace builds a validated tool-call item carrying
+// the optional Responses namespace restored from the request plan.
+// Namespace == "" is a plain function and behaves exactly as before.
+func NewToolCallItemWithNamespace(id ItemID, call CallID, namespace, name string, args json.RawMessage) (ToolCallItem, *RouterError) {
 	if !validOpaqueID(string(id)) || !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 		return ToolCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+	}
+	if strings.TrimSpace(namespace) == "" {
+		namespace = ""
 	}
 	compacted, rerr := CompactArgs(args)
 	if rerr != nil {
 		return ToolCallItem{}, rerr
 	}
-	return ToolCallItem{ID: id, CallID: call, Name: name, Arguments: compacted}, nil
+	return ToolCallItem{ID: id, CallID: call, Namespace: namespace, Name: name, Arguments: compacted}, nil
 }
 
 // --- Terminal finish (closed, distinctions preserved) ----------------------
@@ -435,7 +449,12 @@ type BlockOpen struct {
 	Item ItemID
 	Kind BlockKind
 	Call CallID // tool blocks only
-	Name string // tool blocks only
+	// Namespace is the optional Responses namespace restored from the
+	// request plan (tool blocks only, "" = plain). The restoring stage
+	// sets it from the binding table; source decoders always leave it
+	// empty and other targets refuse it via CheckRepresentable.
+	Namespace string
+	Name      string // tool blocks only
 	// SourceIndex is the optional source-dialect logical position.
 	// Nil means absent; a non-nil zero is an explicit index zero.
 	// Any block kind may carry one when its source numbers content
@@ -455,25 +474,37 @@ func (BlockOpen) responseEvent() {}
 // require complete item/call/name, text and refusal blocks require item
 // and forbid call/name. Item/call identities are opaque (validOpaqueID);
 // name must be nonempty here while its 1..64 grammar stays target-side
-// (see NewToolCallItem).
+// (see NewToolCallItem). Namespace stays empty on source-decoded blocks;
+// the restoring stage sets it via NewBlockOpenWithNamespace.
 func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockOpen, *RouterError) {
+	return NewBlockOpenWithNamespace(item, kind, call, "", name)
+}
+
+// NewBlockOpenWithNamespace validates a block opening carrying the optional
+// Responses namespace restored from the request plan. Text/refusal blocks
+// forbid namespace, call and name; tool blocks allow an optional namespace
+// with a required nonempty name.
+func NewBlockOpenWithNamespace(item ItemID, kind BlockKind, call CallID, namespace, name string) (BlockOpen, *RouterError) {
 	if !validOpaqueID(string(item)) {
 		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
 	}
 	switch kind {
 	case BlockText, BlockRefusal:
-		if call != "" || name != "" {
+		if call != "" || namespace != "" || name != "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
 	case BlockTool:
 		if !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 		}
+		if strings.TrimSpace(namespace) == "" {
+			namespace = ""
+		}
 	default:
 		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response block kind %q has no representation", string(kind))}
 	}
-	return BlockOpen{Item: item, Kind: kind, Call: call, Name: name}, nil
+	return BlockOpen{Item: item, Kind: kind, Call: call, Namespace: namespace, Name: name}, nil
 }
 
 // NewIndexedBlockOpen validates a block opening with its source-dialect

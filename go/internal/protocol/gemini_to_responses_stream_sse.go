@@ -14,6 +14,9 @@ import "io"
 type GeminiToResponsesSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// Plan restores Responses namespace identities on tool blocks. Nil or
+	// empty restores nothing; native streams stay raw.
+	Plan *ToolPlan
 }
 
 // Translate reads Gemini SSE from r and writes Responses SSE events to w,
@@ -22,7 +25,10 @@ type GeminiToResponsesSSETranslator struct {
 // emit no bytes; post-commit failures emit exactly one response.failed.
 func (t *GeminiToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewGeminiStreamDecoder(t.Limits, true)
+	var dec StreamDecoder = NewGeminiStreamDecoder(t.Limits, true)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec)
+	}
 	enc := NewResponsesEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectGemini)
 }
