@@ -158,10 +158,30 @@ func TestChatCustomMalformedShapesRefused(t *testing.T) {
 	}
 }
 
-func TestChatCustomOtherDestsRefuse(t *testing.T) {
+func TestChatCustomEmulatedOtherDests(t *testing.T) {
 	raw := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"custom","custom":{"name":"patch"}}]}`
-	if _, _, rerr := DecodeChatRequest([]byte(raw), DefaultLimits()); rerr == nil {
-		t.Fatalf("anthropic dest must refuse custom")
+	gen, losses, rerr := DecodeChatRequest([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("anthropic dest must emulate custom: %v", rerr)
+	}
+	if gen.ToolPlan == nil || !gen.ToolPlan.IsEmulatedCustom("patch") {
+		t.Fatalf("anthropic emu binding missing")
+	}
+	found := false
+	for _, l := range losses {
+		if l.Action == "approximated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("anthropic custom must approximate: %v", losses)
+	}
+	genG, _, rerr := DecodeChatForGemini([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("gemini dest must emulate custom: %v", rerr)
+	}
+	if genG.ToolPlan == nil || !genG.ToolPlan.IsEmulatedCustom("patch") {
+		t.Fatalf("gemini emu binding missing")
 	}
 }
 

@@ -42,7 +42,21 @@ func DecodeChatRequest(raw []byte, lim Limits) (*Generation, []Loss, *RouterErro
 // decodeChatToolAnthropic adapts decodeChatTool to the shared source
 // policy hook. The Anthropic destination carries no strict slot in the
 // reviewed scope: an explicit bool is validated and otherwise ignored.
+// Freeform custom tools are emulated as string-valued functions (see
+// responsesCustomEmuReason); the definition loss is recorded by the
+// caller as an approximation so strict policy refuses pre-I/O.
 func decodeChatToolAnthropic(i int, item map[string]json.RawMessage, lim Limits, _ func(string, string)) (*ToolDef, *RouterError) {
+	var typ string
+	if raw, ok := item["type"]; ok && !isNull(raw) {
+		_ = json.Unmarshal(raw, &typ)
+	}
+	if typ == "custom" {
+		name, desc, format, rerr := parseChatCustomSpec(i, item, lim)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return &ToolDef{Kind: ToolKindCustom, Name: name, Description: desc, Format: format}, nil
+	}
 	return decodeChatTool(i, item, lim)
 }
 
@@ -583,6 +597,65 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 		}
 		// An empty plan still declares that no custom replies are expected.
 		g.ToolPlan = builder.Build()
+	}
+	// Chat -> Anthropic/Gemini emulated custom plan: freeform customs are
+	// approximated as single {"content":string} functions upstream. Each
+	// definition and each orphan history custom carries its own
+	// approximation diagnostic so strict policy refuses pre-I/O; the
+	// shared typed restore stage maps returned functions back to Chat
+	// custom calls. Function/custom family mismatches fail closed.
+	if pol.dest == chatDestAnthropic || pol.dest == chatDestGemini {
+		hasCustomDef := false
+		for _, t := range g.Tools {
+			if t.IsCustom() {
+				hasCustomDef = true
+				break
+			}
+		}
+		hasCustomHist := false
+		for _, m := range g.Messages {
+			for _, tc := range m.ToolCalls {
+				if tc.IsCustom {
+					hasCustomHist = true
+					break
+				}
+			}
+		}
+		if hasCustomDef || hasCustomHist {
+			funcNames := map[string]bool{}
+			for _, t := range g.Tools {
+				if !t.IsCustom() {
+					funcNames[t.Name] = true
+				}
+			}
+			plan := NewToolPlanBuilder(nil).Build()
+			for i, t := range g.Tools {
+				if t.IsCustom() {
+					lose(fmt.Sprintf("tools[%d]", i), responsesCustomEmuReason, true)
+					plan.addEmulatedCustom(t.Name, ToolIdentity{Name: t.Name})
+				}
+			}
+			for mi, m := range g.Messages {
+				for _, tc := range m.ToolCalls {
+					if tc.IsCustom {
+						if funcNames[tc.Name] {
+							return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+								Msg: fmt.Sprintf("'messages[%d]' uses a conflicting tool identity", mi)}
+						}
+						if !plan.IsEmulatedCustom(tc.Name) {
+							lose(fmt.Sprintf("messages[%d].tool_calls", mi), responsesCustomEmuReason, true)
+							plan.addEmulatedCustom(tc.Name, ToolIdentity{Name: tc.Name})
+						}
+					} else if plan.IsEmulatedCustom(tc.Name) {
+						return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+							Msg: fmt.Sprintf("'messages[%d]' uses a conflicting tool identity", mi)}
+					}
+				}
+			}
+			if !plan.Empty() {
+				g.ToolPlan = plan
+			}
+		}
 	}
 	return g, boundLosses(losses), nil
 }
@@ -1388,9 +1461,10 @@ func decodeChatToolChoice(raw json.RawMessage) (*ToolChoice, *RouterError) {
 }
 
 // decodeChatToolChoiceForDest validates the tool_choice union with
-// destination-aware custom support: the Responses destination admits
-// {"type":"custom","custom":{"name"}} exactly; every other destination
-// keeps the function-only contract.
+// destination-aware custom support: every destination admits
+// {"type":"custom","custom":{"name"}} exactly (Responses natively,
+// Anthropic/Gemini as emulated functions); any other destination
+// keeps the function-only contract for unknown shapes.
 func decodeChatToolChoiceForDest(raw json.RawMessage, dest chatDest) (*ToolChoice, *RouterError) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
@@ -1455,10 +1529,6 @@ func decodeChatToolChoiceForDest(raw json.RawMessage, dest chatDest) (*ToolChoic
 		}
 		return &ToolChoice{Mode: "specific", Name: name, Kind: ToolKindFunction}, nil
 	case "custom":
-		if dest != chatDestResponses {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
-		}
 		if _, ok := obj["function"]; ok && !isNull(obj["function"]) {
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
@@ -1474,19 +1544,16 @@ func decodeChatToolChoiceForDest(raw json.RawMessage, dest chatDest) (*ToolChoic
 	}
 }
 
-// decodeChatToolCallForDest validates one history tool call with
-// destination-aware custom support (Responses destination only).
+// decodeChatToolCallForDest validates one history tool call. Custom
+// history is admitted on every destination (Responses natively,
+// Anthropic/Gemini as emulated functions); the caller builds the
+// emulated plan and records orphan losses.
 func decodeChatToolCallForDest(mi, ci int, c map[string]json.RawMessage, lim Limits, dest chatDest) (*ToolCall, *RouterError) {
 	var typ string
 	if raw, ok := c["type"]; ok && !isNull(raw) {
 		_ = json.Unmarshal(raw, &typ)
 	}
 	if typ == "custom" {
-		if dest != chatDestResponses {
-			prefix := fmt.Sprintf("messages[%d].tool_calls[%d]", mi, ci)
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
-		}
 		return decodeChatCustomToolCall(mi, ci, c, lim)
 	}
 	return decodeChatToolCall(mi, ci, c, lim)

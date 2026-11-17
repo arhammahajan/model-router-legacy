@@ -178,14 +178,31 @@ func TestAuditPlanAwareFamilyRestoration(t *testing.T) {
 	}
 }
 
-// Old function-only routes must keep refusing custom (positive checks).
+// Old function-only routes now emulate Chat customs (positive checks).
 func TestAuditOldRoutesRefuseCustom(t *testing.T) {
 	raw := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"custom","custom":{"name":"patch"}}]}`
-	if _, _, rerr := DecodeChatRequest([]byte(raw), DefaultLimits()); rerr == nil {
-		t.Fatalf("anthropic dest must refuse custom")
+	genA, lossesA, rerr := DecodeChatRequest([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("anthropic dest must emulate custom: %v", rerr)
 	}
-	if _, _, rerr := DecodeChatForGemini([]byte(raw), DefaultLimits()); rerr == nil {
-		t.Fatalf("gemini dest must refuse custom")
+	if genA.ToolPlan == nil || !genA.ToolPlan.IsEmulatedCustom("patch") {
+		t.Fatalf("anthropic emu binding missing")
+	}
+	found := false
+	for _, l := range lossesA {
+		if l.Action == "approximated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("anthropic custom must approximate: %v", lossesA)
+	}
+	genG, _, rerr := DecodeChatForGemini([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("gemini dest must emulate custom: %v", rerr)
+	}
+	if genG.ToolPlan == nil || !genG.ToolPlan.IsEmulatedCustom("patch") {
+		t.Fatalf("gemini emu binding missing")
 	}
 	up := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[` +
 		`{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"patch","input":"x","status":"completed"}],` +

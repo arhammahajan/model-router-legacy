@@ -103,6 +103,9 @@ type SSETranslator struct {
 	PublicModel  string
 	IncludeUsage bool
 	Limits       Limits
+	// Plan restores emulated Chat customs on tool blocks. Nil or empty
+	// restores nothing; native streams stay raw.
+	Plan *ToolPlan
 }
 
 // Translate reads Anthropic SSE from r and writes Chat SSE frames to w,
@@ -111,7 +114,10 @@ type SSETranslator struct {
 // event is an error.
 func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewAnthropicStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewAnthropicStreamDecoder(t.Limits)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec, t.Limits)
+	}
 	enc := NewChatEventEncoder(t.PublicModel, t.IncludeUsage, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }

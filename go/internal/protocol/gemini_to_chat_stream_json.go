@@ -16,6 +16,9 @@ type GeminiToChatJSONArrayTranslator struct {
 	PublicModel  string
 	IncludeUsage bool
 	Limits       Limits
+	// Plan restores emulated Chat customs on tool blocks. Nil or empty
+	// restores nothing.
+	Plan *ToolPlan
 }
 
 // Translate reads the JSON array from r and writes Chat SSE chunks to w,
@@ -24,7 +27,10 @@ type GeminiToChatJSONArrayTranslator struct {
 // are left unread.
 func (t *GeminiToChatJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewJSONArrayFrameReader(r, t.Limits)
-	dec := NewGeminiStreamDecoder(t.Limits, false)
+	var dec StreamDecoder = NewGeminiStreamDecoder(t.Limits, false)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec, t.Limits)
+	}
 	enc := NewChatEventEncoder(t.PublicModel, t.IncludeUsage, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectGemini)
 }

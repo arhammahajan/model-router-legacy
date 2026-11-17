@@ -18,6 +18,9 @@ type GeminiToChatSSETranslator struct {
 	PublicModel  string
 	IncludeUsage bool
 	Limits       Limits
+	// Plan restores emulated Chat customs on tool blocks. Nil or empty
+	// restores nothing.
+	Plan *ToolPlan
 }
 
 // Translate reads Gemini SSE from r and writes Chat SSE chunks to w,
@@ -26,7 +29,10 @@ type GeminiToChatSSETranslator struct {
 // terminal belong to the next generation and are left unread.
 func (t *GeminiToChatSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewGeminiStreamDecoder(t.Limits, true)
+	var dec StreamDecoder = NewGeminiStreamDecoder(t.Limits, true)
+	if t.Plan != nil {
+		dec = t.Plan.WrapDecoder(dec, t.Limits)
+	}
 	enc := NewChatEventEncoder(t.PublicModel, t.IncludeUsage, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectGemini)
 }

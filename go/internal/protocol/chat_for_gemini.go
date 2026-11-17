@@ -71,7 +71,7 @@ func DecodeChatForGemini(raw []byte, lim Limits) (*Generation, []Loss, *RouterEr
 func c2gDecodeTool(i int, item map[string]json.RawMessage, lim Limits, lose func(string, string)) (*ToolDef, *RouterError) {
 	for k := range item {
 		switch k {
-		case "type", "function":
+		case "type", "function", "custom":
 		default:
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].%s", i, k)}
@@ -83,6 +83,17 @@ func c2gDecodeTool(i int, item map[string]json.RawMessage, lim Limits, lose func
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].type", i)}
 		}
+	}
+	// Freeform custom tools are emulated as string-valued functions on the
+	// Gemini destination (see responsesCustomEmuReason); the caller records
+	// the approximation loss. Ordinary function tools keep the existing
+	// strict-loss contract.
+	if typ == "custom" {
+		name, desc, format, rerr := parseChatCustomSpec(i, item, lim)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return &ToolDef{Kind: ToolKindCustom, Name: name, Description: desc, Format: format}, nil
 	}
 	// Milestone scope supports ordinary JSON-schema function tools only.
 	if typ != "" && typ != "function" {
