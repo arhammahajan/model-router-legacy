@@ -295,7 +295,7 @@ func (r *Registry) CommitLlama(attempt LlamaAttempt) error {
 	r.llama = staged
 	r.llamaAt = nextAt
 	r.llamaAggEv = copySourceEvent(attempt.Aggregate)
-	r.llamaEv = copyServerEvents(attempt.Servers)
+	r.llamaEv = copyServerEvents(snap.llamaServers)
 	r.livePublished = true
 	r.ptr.Store(snap)
 	return nil
@@ -427,6 +427,10 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 			s.llamaIndex[e.Name] = len(s.llama)
 			s.llama = append(s.llama, m)
 		}
+		if event, ok := s.llamaServers[name]; ok && snap.State == LlamaReachable {
+			event.Models = len(publishedRows)
+			s.llamaServers[name] = event
+		}
 		for row, e := range snap.Entries {
 			pos, published := publishedRows[row]
 			if !published {
@@ -450,6 +454,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 	}
 	// Catalog below llama: explicit wins, llama wins over catalog.
 	seenCat := map[string]int{}
+	sourceCatalog := map[string]struct{}{}
 	for _, e := range catE {
 		if e.Name == "" {
 			return nil, errCatalogEntry("catalog entry: empty model name")
@@ -457,6 +462,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		if _, known := s.providers[e.Provider]; !known {
 			return nil, errCatalogEntry("catalog entry: unknown provider")
 		}
+		sourceCatalog[e.Name] = struct{}{}
 		if _, reserved := s.index[e.Name]; reserved {
 			continue // explicit (even disabled) reserves the name
 		}
@@ -475,6 +481,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		s.catalogIndex[e.Name] = len(s.catalog)
 		s.catalog = append(s.catalog, m)
 	}
+	s.catalogModels = len(sourceCatalog)
 	for _, id := range catU {
 		if id == "" {
 			continue

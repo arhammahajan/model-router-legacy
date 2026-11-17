@@ -268,7 +268,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 				pe := priorEv[srv.name]
 				servers[srv.name] = router.ServerEvent{
 					URL:    srv.url,
-					Models: len(retained),
+					Models: pe.Models,
 					SourceEvent: router.SourceEvent{
 						LastSuccess: pe.LastSuccess,
 						LastAttempt: monoPtr(start.Mono),

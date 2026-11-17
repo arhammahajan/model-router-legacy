@@ -184,7 +184,7 @@ func (s *Snapshot) CatalogStatus(enabled bool, url string, sanitize func(string)
 	return map[string]any{
 		"enabled":         enabled,
 		"url":             urlOrNil(enabled, url, sanitize),
-		"models":          len(s.catalog),
+		"models":          s.catalogModels,
 		"loaded":          s.cat.LastSuccess != nil,
 		"error":           errOrNil(s.cat.Err),
 		"cached":          s.cat.Cached,
@@ -297,7 +297,7 @@ func urlOrNil(enabled bool, url string, sanitize func(string) string) any {
 }
 
 func (s *Snapshot) unmappedModels() []string {
-	var out []string
+	out := []string{}
 	for id := range s.unmapped {
 		if _, reserved := s.index[id]; reserved {
 			continue

@@ -49,6 +49,8 @@ type Snapshot struct {
 	catalog []config.Model
 	// catalogIndex resolves catalog name -> catalog position.
 	catalogIndex map[string]int
+	// catalogModels counts distinct source IDs before public precedence filtering.
+	catalogModels int
 	// unmapped holds catalog IDs with no trusted provider mapping.
 	unmapped map[string]struct{}
 	// cat is the staged catalog source event.

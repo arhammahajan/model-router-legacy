@@ -5,7 +5,6 @@ package server
 import (
 	"compress/gzip"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -134,37 +133,22 @@ func (s *Server) HTTPServer(addr string) *http.Server {
 // --- helpers ---
 
 func (s *Server) authed(r *http.Request) bool {
-	if s.cfg.Server.AuthMode == "none" {
-		return true
-	}
-	given := clientKey(r.Header)
-	for _, k := range s.cfg.Server.APIKeys {
-		if subtle.ConstantTimeCompare([]byte(given), []byte(k)) == 1 && given != "" {
-			return true
-		}
-	}
-	return false
+	return s.authedQuery(r, false)
 }
 
-func clientKey(h http.Header) string {
-	if v := h.Get("Authorization"); v != "" {
-		if rest, ok := strings.CutPrefix(v, "Bearer "); ok {
-			return strings.TrimSpace(rest)
+func clientKeys(h http.Header) []string {
+	var keys []string
+	if v := h.Get("Authorization"); len(v) >= 7 && strings.EqualFold(v[:7], "bearer ") {
+		if key := strings.TrimSpace(v[7:]); key != "" {
+			keys = append(keys, key)
 		}
-		if rest, ok := strings.CutPrefix(v, "bearer "); ok {
-			return strings.TrimSpace(rest)
+	}
+	for _, name := range []string{"X-Api-Key", "Api-Key", "X-Goog-Api-Key"} {
+		if key := strings.TrimSpace(h.Get(name)); key != "" {
+			keys = append(keys, key)
 		}
-		return ""
 	}
-	// Shared scheme mirrors the Python baseline: Bearer plus x-api-key,
-	// api-key and x-goog-api-key header credentials.
-	if v := h.Get("X-Api-Key"); v != "" {
-		return strings.TrimSpace(v)
-	}
-	if v := h.Get("X-Goog-Api-Key"); v != "" {
-		return strings.TrimSpace(v)
-	}
-	return strings.TrimSpace(h.Get("Api-Key"))
+	return keys
 }
 
 func (s *Server) writeChatError(w http.ResponseWriter, rerr protocol.RouterError) {

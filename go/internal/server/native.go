@@ -124,16 +124,13 @@ func (s *Server) nativeNotFound(w http.ResponseWriter, r *http.Request) bool {
 
 // authedQuery is the shared client-auth check. Gemini ingress additionally
 // accepts the documented ?key= query credential (and the x-goog-api-key
-// header, handled via clientKey); every other ingress uses headers only.
+// header, handled via clientKeys); every other ingress uses headers only.
 // Client credentials are only used for this check and are never forwarded.
 func (s *Server) authedQuery(r *http.Request, allowQueryKey bool) bool {
 	if s.cfg.Server.AuthMode == "none" {
 		return true
 	}
-	candidates := []string{}
-	if k := clientKey(r.Header); k != "" {
-		candidates = append(candidates, k)
-	}
+	candidates := clientKeys(r.Header)
 	if allowQueryKey {
 		for _, k := range r.URL.Query()["key"] {
 			if strings.TrimSpace(k) != "" {
