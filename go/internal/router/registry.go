@@ -256,13 +256,17 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		}
 	}
 	// Walk configured server order, each server's canonicals then aliases.
-	seen := map[string]int{}
+	seen := map[string]struct{}{}
 	for _, name := range order {
 		if !active[name] {
 			continue
 		}
 		snap := layer.Servers[name]
-		for _, e := range snap.Entries {
+		// Only the exact rows accepted in this pass may contribute aliases.
+		// A name alone cannot distinguish a winning row from a duplicate
+		// canonical or a row shadowed by an earlier server's alias.
+		publishedRows := map[int]int{}
+		for row, e := range snap.Entries {
 			if _, reserved := s.index[e.Name]; reserved {
 				continue // explicit (even disabled) reserves the name
 			}
@@ -273,16 +277,16 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 			if len(e.Metadata) > 0 {
 				m.Metadata = append([]byte(nil), e.Metadata...)
 			}
-			seen[e.Name] = len(s.llama)
+			publishedRows[row] = len(s.llama)
+			seen[e.Name] = struct{}{}
 			s.llamaIndex[e.Name] = len(s.llama)
 			s.llama = append(s.llama, m)
 		}
-		for _, e := range snap.Entries {
-			pos, published := seen[e.Name]
+		for row, e := range snap.Entries {
+			pos, published := publishedRows[row]
 			if !published {
 				continue // a filtered canonical publishes no aliases
 			}
-			_ = pos
 			for _, alias := range e.Aliases {
 				if alias == "" {
 					continue
@@ -293,7 +297,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 				if _, dup := seen[alias]; dup {
 					continue
 				}
-				seen[alias] = len(s.llama)
+				seen[alias] = struct{}{}
 				s.llamaIndex[alias] = pos
 			}
 		}
