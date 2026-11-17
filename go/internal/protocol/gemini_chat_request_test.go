@@ -64,7 +64,7 @@ func TestGeminiDecodeTextAndControls(t *testing.T) {
 	// The shared Chat encoder must render the IR with include_usage on
 	// streams and the public model replaced by the upstream id.
 	g.Stream = true
-	wire, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream-id")
+	wire, rerr := EncodeChatRequest(g, AbsentEffort(), "upstream-id")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr.Msg)
 	}
@@ -149,7 +149,7 @@ func TestGeminiDecodeFunctionRoundTrip(t *testing.T) {
 		t.Fatalf("choice wrong: %+v", g.Choice)
 	}
 	// Large integers survive exactly through the Chat wire encoding.
-	wire, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "up")
+	wire, rerr := EncodeChatRequest(g, AbsentEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr.Msg)
 	}
@@ -248,7 +248,7 @@ func TestGeminiDecodeParametersJsonSchemaExact(t *testing.T) {
 	g := mustGeminiDecode(t, `{"contents":[{"parts":[{"text":"hi"}]}],
 		"tools":[{"functionDeclarations":[{"name":"f",
 			"parametersJsonSchema":{"type":"object","properties":{"n":{"const":9007199254740993}}}}]}]}`, false)
-	wire, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "up")
+	wire, rerr := EncodeChatRequest(g, AbsentEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr.Msg)
 	}

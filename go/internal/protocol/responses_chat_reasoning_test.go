@@ -125,12 +125,12 @@ func TestRCPlannerSupportedFalseNoneExact(t *testing.T) {
 	c.Normalize()
 	caps := capability.ReasoningFor(c)
 	none, _ := NewResponsesEffort("none")
-	planned, losses := PlanNamedEffort(none, caps, false)
+	planned, losses := PlanEffort(none, caps, OrdinaryRoute())
 	if len(losses) != 0 || planned.IsPresent() {
 		t.Fatalf("supported=false+none must strip exactly: %+v %v", planned, losses)
 	}
 	named, _ := NewResponsesEffort("medium")
-	_, losses = PlanNamedEffort(named, caps, false)
+	_, losses = PlanEffort(named, caps, OrdinaryRoute())
 	if len(losses) != 1 || losses[0].Field != "reasoning.effort" || losses[0].Action != "dropped" {
 		t.Fatalf("supported=false named must drop with origin: %v", losses)
 	}
@@ -142,7 +142,7 @@ func TestRCPlannerSupportedFalseNoneExact(t *testing.T) {
 func TestRCPlannerNoneGatingToggleEffortEnum(t *testing.T) {
 	none, _ := NewResponsesEffort("none")
 	unknown := capability.ReasoningFor(capability.Empty("openai-chat"))
-	planned, losses := PlanNamedEffort(none, unknown, false)
+	planned, losses := PlanEffort(none, unknown, OrdinaryRoute())
 	if len(losses) != 0 {
 		t.Fatalf("unknown none must be neutral: %v", losses)
 	}
@@ -152,13 +152,13 @@ func TestRCPlannerNoneGatingToggleEffortEnum(t *testing.T) {
 	cT := capability.Empty("openai-chat")
 	rcPut(t, &cT, "reasoning.toggle.supported", capability.BoolValue(false))
 	cT.Normalize()
-	if _, losses := PlanNamedEffort(none, capability.ReasoningFor(cT), false); len(losses) != 1 {
+	if _, losses := PlanEffort(none, capability.ReasoningFor(cT), OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("toggle=false none must drop: %v", losses)
 	}
 	cE := capability.Empty("openai-chat")
 	rcPut(t, &cE, "reasoning.effort.supported", capability.BoolValue(false))
 	cE.Normalize()
-	_, losses = PlanNamedEffort(none, capability.ReasoningFor(cE), false)
+	_, losses = PlanEffort(none, capability.ReasoningFor(cE), OrdinaryRoute())
 	if len(losses) != 1 || !strings.Contains(losses[0].Reason, "cannot express") {
 		t.Fatalf("effort=false none must drop as inexpressible: %v", losses)
 	}
@@ -166,14 +166,14 @@ func TestRCPlannerNoneGatingToggleEffortEnum(t *testing.T) {
 	cN := capability.Empty("openai-chat")
 	rcPut(t, &cN, "reasoning.effort.values", vals)
 	cN.Normalize()
-	if _, losses := PlanNamedEffort(none, capability.ReasoningFor(cN), false); len(losses) != 1 {
+	if _, losses := PlanEffort(none, capability.ReasoningFor(cN), OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("enum-without-none must drop: %v", losses)
 	}
 	vals2, _ := capability.StringListValue([]string{"low", "none"})
 	cY := capability.Empty("openai-chat")
 	rcPut(t, &cY, "reasoning.effort.values", vals2)
 	cY.Normalize()
-	if planned, losses := PlanNamedEffort(none, capability.ReasoningFor(cY), false); len(losses) != 0 || !planned.IsPresent() {
+	if planned, losses := PlanEffort(none, capability.ReasoningFor(cY), OrdinaryRoute()); len(losses) != 0 || !planned.IsPresent() {
 		t.Fatalf("enum-with-none must be exact: %+v %v", planned, losses)
 	}
 }
@@ -181,7 +181,7 @@ func TestRCPlannerNoneGatingToggleEffortEnum(t *testing.T) {
 func TestRCPlannerNamedGatesNoClamp(t *testing.T) {
 	intent, _ := NewResponsesEffort("medium")
 	unknown := capability.ReasoningFor(capability.Empty("openai-chat"))
-	planned, losses := PlanNamedEffort(intent, unknown, false)
+	planned, losses := PlanEffort(intent, unknown, OrdinaryRoute())
 	if len(losses) != 0 {
 		t.Fatalf("unknown must pass neutral: %v", losses)
 	}
@@ -191,7 +191,7 @@ func TestRCPlannerNamedGatesNoClamp(t *testing.T) {
 	cE := capability.Empty("openai-chat")
 	rcPut(t, &cE, "reasoning.effort.supported", capability.BoolValue(false))
 	cE.Normalize()
-	if _, losses := PlanNamedEffort(intent, capability.ReasoningFor(cE), false); len(losses) != 1 {
+	if _, losses := PlanEffort(intent, capability.ReasoningFor(cE), OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("effort=false must drop: %v", losses)
 	}
 	emptyVals, _ := capability.StringListValue([]string{})
@@ -202,7 +202,7 @@ func TestRCPlannerNamedGatesNoClamp(t *testing.T) {
 	if !emptyCaps.EffortValues.Set {
 		t.Fatalf("known-empty must stay set")
 	}
-	if _, losses := PlanNamedEffort(intent, emptyCaps, false); len(losses) != 1 {
+	if _, losses := PlanEffort(intent, emptyCaps, OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("known-empty must drop: %v", losses)
 	}
 	vals, _ := capability.StringListValue([]string{"low", "medium"})
@@ -211,16 +211,16 @@ func TestRCPlannerNamedGatesNoClamp(t *testing.T) {
 	cM.Normalize()
 	caps := capability.ReasoningFor(cM)
 	good, _ := NewResponsesEffort("medium")
-	if _, losses := PlanNamedEffort(good, caps, false); len(losses) != 0 {
+	if _, losses := PlanEffort(good, caps, OrdinaryRoute()); len(losses) != 0 {
 		t.Fatalf("known value must be exact: %v", losses)
 	}
 	bad, _ := NewResponsesEffort("high")
-	_, losses = PlanNamedEffort(bad, caps, false)
+	_, losses = PlanEffort(bad, caps, OrdinaryRoute())
 	if len(losses) != 1 {
 		t.Fatalf("unknown value must drop: %v", losses)
 	}
 	minimal, _ := NewResponsesEffort("minimal")
-	pMin, losses := PlanNamedEffort(minimal, caps, false)
+	pMin, losses := PlanEffort(minimal, caps, OrdinaryRoute())
 	if len(losses) != 1 || pMin.IsPresent() {
 		t.Fatalf("minimal must drop, never become low: %+v %v", pMin, losses)
 	}
@@ -236,7 +236,7 @@ func TestRCEncoderEmitsChatWire(t *testing.T) {
 			t.Fatalf("decode %s: %v", lvl, rerr)
 		}
 		caps := capability.ReasoningFor(capability.Empty("openai-chat"))
-		planned, losses := PlanNamedEffort(g.Reasoning, caps, false)
+		planned, losses := PlanEffort(g.Reasoning, caps, OrdinaryRoute())
 		if len(losses) != 0 {
 			t.Fatalf("unknown must be exact for %s: %v", lvl, losses)
 		}
@@ -257,17 +257,28 @@ func TestRCEncoderEmitsChatWire(t *testing.T) {
 	}
 }
 
-func TestRCPlannerLlamaRetainsLoss(t *testing.T) {
+func TestRCPlannerLlamaBudgetMapping(t *testing.T) {
+	// Migrated vertical: Responses effort on a known LlamaCpp server maps
+	// to the exact native budget rendered on the Chat wire; none maps to
+	// the disable toggle; unknown names drop with the source origin.
 	intent, _ := NewResponsesEffort("medium")
 	caps := capability.ReasoningFor(capability.Empty("openai-chat"))
-	planned, losses := PlanNamedEffort(intent, caps, true)
-	if len(losses) != 1 || losses[0].Field != "reasoning.effort" || planned.IsPresent() {
-		t.Fatalf("llama named must retain diagnosed loss: %+v %v", planned, losses)
+	planned, losses := PlanEffort(intent, caps, LocalRoute(capability.RuntimeLlamaCpp))
+	if len(losses) != 0 {
+		t.Fatalf("llama mapped level must be exact: %v", losses)
+	}
+	if budget, ok := planned.Budget(); !ok || budget != 8192 {
+		t.Fatalf("llama medium must map to 8192: %+v", planned)
 	}
 	none, _ := NewResponsesEffort("none")
-	pNone, lNone := PlanNamedEffort(none, caps, true)
-	if len(lNone) != 0 || !pNone.IsPresent() {
-		t.Fatalf("llama none currently emits (unreachable via inventory): %+v %v", pNone, lNone)
+	pNone, lNone := PlanEffort(none, caps, LocalRoute(capability.RuntimeLlamaCpp))
+	if len(lNone) != 0 || pNone.Kind() != EffortOff {
+		t.Fatalf("llama none must disable: %+v %v", pNone, lNone)
+	}
+	unknown, _ := NewResponsesEffort("ultra")
+	pUnk, lUnk := PlanEffort(unknown, caps, LocalRoute(capability.RuntimeLlamaCpp))
+	if len(lUnk) != 1 || lUnk[0].Field != "reasoning.effort" || pUnk.IsPresent() {
+		t.Fatalf("unknown must drop with source origin: %+v %v", pUnk, lUnk)
 	}
 }
 

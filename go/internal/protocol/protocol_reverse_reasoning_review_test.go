@@ -40,8 +40,8 @@ func TestRvrProtoSharedPlannerOrigins(t *testing.T) {
 		t.Fatalf("responses origin: %+v", resp)
 	}
 	caps := rvrProtoCaps(t, nil)
-	pChat, lChat := PlanNamedEffort(chat, caps, false)
-	pResp, lResp := PlanNamedEffort(resp, caps, false)
+	pChat, lChat := PlanEffort(chat, caps, OrdinaryRoute())
+	pResp, lResp := PlanEffort(resp, caps, OrdinaryRoute())
 	if len(lChat) != 0 || len(lResp) != 0 {
 		t.Fatalf("unknown must be exact: %v %v", lChat, lResp)
 	}
@@ -148,7 +148,7 @@ func TestRvrProtoSummaryNeverPartiallyAdmits(t *testing.T) {
 func TestRvrProtoGatesLiteralNoClamp(t *testing.T) {
 	caps := rvrProtoCaps(t, nil)
 	minimal, _ := NewResponsesEffort("minimal")
-	planned, losses := PlanNamedEffort(minimal, caps, false)
+	planned, losses := PlanEffort(minimal, caps, OrdinaryRoute())
 	if len(losses) != 0 {
 		t.Fatalf("unknown minimal must be exact: %v", losses)
 	}
@@ -161,7 +161,7 @@ func TestRvrProtoGatesLiteralNoClamp(t *testing.T) {
 	c.Normalize()
 	known := capability.ReasoningFor(c)
 	bad, _ := NewResponsesEffort("high")
-	if _, losses := PlanNamedEffort(bad, known, false); len(losses) != 1 {
+	if _, losses := PlanEffort(bad, known, OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("enum mismatch must drop: %v", losses)
 	} else if strings.Contains(losses[0].Reason, "high") {
 		t.Fatalf("diagnostic must be value-free: %v", losses[0])
@@ -170,7 +170,7 @@ func TestRvrProtoGatesLiteralNoClamp(t *testing.T) {
 	ce := capability.Empty("openai-chat")
 	rvrProtoPut(t, &ce, "reasoning.effort.values", emptyVals)
 	ce.Normalize()
-	if _, losses := PlanNamedEffort(bad, capability.ReasoningFor(ce), false); len(losses) != 1 {
+	if _, losses := PlanEffort(bad, capability.ReasoningFor(ce), OrdinaryRoute()); len(losses) != 1 {
 		t.Fatalf("known-empty must drop: %v", losses)
 	}
 }

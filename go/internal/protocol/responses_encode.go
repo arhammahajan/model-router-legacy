@@ -35,7 +35,7 @@ import (
 // EncodeResponsesRequest renders the IR plus the planned named effort as a
 // Responses request body. The upstream model ID replaces the public ingress
 // model.
-func EncodeResponsesRequest(gen *Generation, planned PlannedNamedEffort, upstreamModel string) ([]byte, *RouterError) {
+func EncodeResponsesRequest(gen *Generation, planned PlannedEffort, upstreamModel string) ([]byte, *RouterError) {
 	input, rerr := rencBuildInput(gen)
 	if rerr != nil {
 		return nil, rerr
@@ -92,9 +92,15 @@ func EncodeResponsesRequest(gen *Generation, planned PlannedNamedEffort, upstrea
 		body["parallel_tool_calls"] = *gen.ParallelToolCalls
 	}
 	if planned.IsPresent() {
-		if effort, ok := planned.Effort(); ok {
-			body["reasoning"] = map[string]any{"effort": effort}
+		// The Responses encoder admits only named-effort/absence variants.
+		// Budget/off targets are Chat-native controls; reaching this
+		// encoder with one is an internal misuse, never a silent drop.
+		effort, ok := planned.Effort()
+		if !ok {
+			return nil, &RouterError{Status: 500, Code: "encoding_error",
+				Msg: "failed to encode upstream request"}
 		}
+		body["reasoning"] = map[string]any{"effort": effort}
 	}
 	out, err := json.Marshal(body)
 	if err != nil {

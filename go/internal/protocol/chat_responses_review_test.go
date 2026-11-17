@@ -66,7 +66,7 @@ func TestReviewEncoderStrictFalse(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("decode: %v", rerr)
 	}
-	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "up")
+	out, rerr := EncodeResponsesRequest(g, AbsentEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}

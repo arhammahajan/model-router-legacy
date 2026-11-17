@@ -52,7 +52,7 @@ func TestReverseToolChoiceWireUnion(t *testing.T) {
 		if len(losses) != 0 {
 			t.Fatalf("%s unexpected losses %v", c.in, losses)
 		}
-		out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "up")
+		out, rerr := EncodeChatRequest(g, AbsentEffort(), "up")
 		if rerr != nil {
 			t.Fatalf("%s encode: %v", c.in, rerr)
 		}
@@ -215,7 +215,7 @@ func TestReverseTopKLossAndValidation(t *testing.T) {
 		t.Fatalf("lossy must report: %v", kept)
 	}
 	g, _, _ := DecodeAnthropicRequest([]byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"top_k":3}`), DefaultLimits())
-	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "up")
+	out, rerr := EncodeChatRequest(g, AbsentEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}

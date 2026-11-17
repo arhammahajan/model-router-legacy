@@ -25,7 +25,7 @@ func TestChatToolResultContentPreservedExactly(t *testing.T) {
 				if destination == "anthropic" {
 					wire, err = EncodeAnthropicRequest(gen, "upstream")
 				} else {
-					wire, err = EncodeResponsesRequest(gen, AbsentNamedEffort(), "upstream")
+					wire, err = EncodeResponsesRequest(gen, AbsentEffort(), "upstream")
 				}
 				if err != nil {
 					t.Fatal(err)

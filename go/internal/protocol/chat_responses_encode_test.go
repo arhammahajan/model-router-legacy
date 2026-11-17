@@ -18,7 +18,7 @@ func TestREncRequestWire(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("decode: %v", rerr)
 	}
-	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "upstream-model")
+	out, rerr := EncodeResponsesRequest(g, AbsentEffort(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -57,7 +57,7 @@ func TestREncRequestWire(t *testing.T) {
 	}
 	// Large integers survive exactly.
 	g2, _, _ := DecodeChatForResponses([]byte(`{"model":"m","messages":[{"role":"assistant","content":"","tool_calls":[{"id":"call-9","type":"function","function":{"name":"calc","arguments":"{\"n\": 9007199254740993}"}}]}]}`), DefaultLimits())
-	out2, rerr := EncodeResponsesRequest(g2, AbsentNamedEffort(), "up")
+	out2, rerr := EncodeResponsesRequest(g2, AbsentEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode2: %v", rerr)
 	}
@@ -73,7 +73,7 @@ func TestREncToolChoiceStrings(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("decode %s: %v", chat, rerr)
 		}
-		out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "up")
+		out, rerr := EncodeResponsesRequest(g, AbsentEffort(), "up")
 		if rerr != nil {
 			t.Fatalf("encode %s: %v", chat, rerr)
 		}

@@ -17,7 +17,7 @@ import (
 // mapping and is diagnosed as a loss at decode time, never forwarded here.
 // A present planned named effort is emitted as the Chat wire member
 // reasoning_effort; absent (dropped or stripped) emits nothing.
-func EncodeChatRequest(gen *Generation, planned PlannedNamedEffort, upstreamModel string) ([]byte, *RouterError) {
+func EncodeChatRequest(gen *Generation, planned PlannedEffort, upstreamModel string) ([]byte, *RouterError) {
 	msgs, rerr := encodeChatMessages(gen.Messages)
 	if rerr != nil {
 		return nil, rerr
@@ -68,10 +68,21 @@ func EncodeChatRequest(gen *Generation, planned PlannedNamedEffort, upstreamMode
 	if gen.ParallelToolCalls != nil {
 		body["parallel_tool_calls"] = *gen.ParallelToolCalls
 	}
-	if planned.IsPresent() {
+	// The typed target renders directly: ordinary/Strata named effort as
+	// reasoning_effort, llama disable as the kwargs toggle, and llama
+	// budgets as the exact thinking member. Absent emits nothing.
+	switch planned.Kind() {
+	case EffortNamed:
 		if effort, ok := planned.Effort(); ok {
 			body["reasoning_effort"] = effort
 		}
+	case EffortOff:
+		body["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	case EffortBudget:
+		if budget, ok := planned.Budget(); ok {
+			body["thinking_budget_tokens"] = budget
+		}
+	case EffortAbsent:
 	}
 	out, err := json.Marshal(body)
 	if err != nil {

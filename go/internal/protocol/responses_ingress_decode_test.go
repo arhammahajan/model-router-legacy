@@ -58,7 +58,7 @@ func TestResponsesDecodeArrayInputWithHistory(t *testing.T) {
 	if g.Messages[2].Results[0].Content != "4" {
 		t.Fatalf("bad result: %+v", g.Messages[2].Results)
 	}
-	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream-model")
+	out, rerr := EncodeChatRequest(g, AbsentEffort(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -88,7 +88,7 @@ func TestResponsesDecodeForcedChoiceWire(t *testing.T) {
 		"parameters":{"type":"object","properties":{"city":{"type":"string"}}}}],
 		"tool_choice":{"type":"function","name":"get_weather"},
 		"parallel_tool_calls":false}`)
-	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
+	out, rerr := EncodeChatRequest(g, AbsentEffort(), "upstream")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -128,7 +128,7 @@ func TestResponsesDecodeEmptyArgsPreserved(t *testing.T) {
 	if string(g.Messages[0].ToolCalls[0].Arguments) != "{}" {
 		t.Fatalf("empty args vanished: %s", g.Messages[0].ToolCalls[0].Arguments)
 	}
-	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
+	out, rerr := EncodeChatRequest(g, AbsentEffort(), "upstream")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -448,7 +448,7 @@ func TestResponsesDecodeStrictExplicitRetained(t *testing.T) {
 		if g.Tools[0].Strict == nil || *g.Tools[0].Strict != tc.want {
 			t.Fatalf("explicit strict not retained for %s: %+v", tc.raw, g.Tools[0])
 		}
-		out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
+		out, rerr := EncodeChatRequest(g, AbsentEffort(), "upstream")
 		if rerr != nil {
 			t.Fatalf("encode failed: %v", rerr)
 		}
