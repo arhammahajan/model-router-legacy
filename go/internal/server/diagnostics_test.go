@@ -27,12 +27,12 @@ func diagnosticsCfg(catURL, llamaURL string, keys ...string) *config.Config {
 		},
 		Providers: map[string]*config.Provider{
 			"up": {
-				Name:     "up",
-				Dialect:  config.DialectAnthropic,
-				BaseURL:  "http://127.0.0.1:9",
-				APIKey:   "sk-testproviderkey1",
-				Headers:  map[string]string{"X-Custom": "header-secret-value"},
-				Timeout:  5,
+				Name:    "up",
+				Dialect: config.DialectAnthropic,
+				BaseURL: "http://127.0.0.1:9",
+				APIKey:  "sk-testproviderkey1",
+				Headers: map[string]string{"X-Custom": "header-secret-value"},
+				Timeout: 5,
 			},
 		},
 		Models: []config.Model{
@@ -48,10 +48,10 @@ func diagnosticsCfg(catURL, llamaURL string, keys ...string) *config.Config {
 			Servers: []config.LlamaServer{
 				{URL: llamaURL, Name: "llama-a"},
 			},
-			ProbeTimeout:    5,
-			RefreshSeconds:  30,
-			ExposeAliases:   true,
-			Compatibility:   "strict",
+			ProbeTimeout:   5,
+			RefreshSeconds: 30,
+			ExposeAliases:  true,
+			Compatibility:  "strict",
 		},
 	}
 }
