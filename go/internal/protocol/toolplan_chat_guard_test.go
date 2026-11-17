@@ -312,3 +312,35 @@ func TestChatCustomPlanGuardBothPaths(t *testing.T) {
 		t.Fatalf("refused stream must not emit [DONE]")
 	}
 }
+
+func TestParallelCustomCallsReleaseInOpenOrder(t *testing.T) {
+	enc := NewChatEventEncoder("public", false, DefaultLimits())
+	var out bytes.Buffer
+	emit := func(ev ResponseEvent) {
+		t.Helper()
+		if err := enc.Encode(&out, nil, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emit(ResponseStart{ID: "r", Model: "up", Source: DialectResponses})
+	first, err := NewBlockOpen("b0", BlockCustom, "first_call", "patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewBlockOpen("b1", BlockCustom, "second_call", "patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit(first)
+	emit(second)
+	emit(BlockClose{Item: "b1"})
+	if strings.Contains(out.String(), "second_call") {
+		t.Fatal("later custom call was emitted ahead of the earlier pending custom call")
+	}
+	emit(BlockClose{Item: "b0"})
+	wire := out.String()
+	a, b := strings.Index(wire, "first_call"), strings.Index(wire, "second_call")
+	if a < 0 || b < a {
+		t.Fatalf("custom identities must be released in open order: %s", wire)
+	}
+}

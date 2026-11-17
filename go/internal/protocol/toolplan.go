@@ -53,7 +53,6 @@ type ToolPlan struct {
 	origins      map[string]string
 	declarations []ToolDeclaration
 	customNative map[string]string
-	customOrder  []string
 }
 
 // IsNativeCustom reports whether name is a native custom tool for this plan.
@@ -72,14 +71,6 @@ func (p *ToolPlan) CustomOrigin(name string) (string, bool) {
 	}
 	o, ok := p.customNative[name]
 	return o, ok
-}
-
-// NativeCustomNames returns native custom tool names in declaration order.
-func (p *ToolPlan) NativeCustomNames() []string {
-	if p == nil {
-		return nil
-	}
-	return append([]string(nil), p.customOrder...)
 }
 
 // Bindings returns the plan bindings in build order. The returned slice is a
@@ -144,7 +135,6 @@ type ToolPlanBuilder struct {
 	origins      map[string]string
 	declarations []ToolDeclaration
 	customNative map[string]string
-	customOrder  []string
 }
 
 // AddNativeCustom records one native custom tool name with its source
@@ -157,7 +147,6 @@ func (b *ToolPlanBuilder) AddNativeCustom(name, origin string) {
 	}
 	if _, ok := b.customNative[name]; !ok {
 		b.customNative[name] = origin
-		b.customOrder = append(b.customOrder, name)
 	}
 	if b.reserved != nil {
 		b.reserved[name] = true
@@ -240,7 +229,7 @@ func (b *ToolPlanBuilder) Build() *ToolPlan {
 	for k, v := range b.customNative {
 		custom[k] = v
 	}
-	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...), customNative: custom, customOrder: append([]string(nil), b.customOrder...)}
+	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...), customNative: custom}
 }
 
 // RestoreResponse maps flattened upstream tool identities back onto source

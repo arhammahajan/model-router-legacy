@@ -20,23 +20,10 @@ package protocol
 // round-trip, so family mismatches fail closed instead of being
 // repaired (deliberate difference from the Python LiteLLM facade).
 
-// hasCustomPlan reports whether the plan carries any native custom
-// declaration. A nil plan or a plan without customs guards nothing and
-// preserves the native passthrough.
-func (p *ToolPlan) hasCustomPlan() bool {
-	if p == nil {
-		return false
-	}
-	return len(p.NativeCustomNames()) > 0
-}
-
 // CheckResponsesFamilyForChat validates one decoded Responses response
 // against the Chat request plan for the Chat destination. It is the
 // shared semantic check used by both the JSON and stream paths.
 func (p *ToolPlan) CheckResponsesFamilyForChat(resp Response) *RouterError {
-	if !p.hasCustomPlan() {
-		return nil
-	}
 	bad := func() *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream response feature \"response.choices[0].message.tool_calls\" has no Chat representation"}
@@ -58,8 +45,8 @@ func (p *ToolPlan) CheckResponsesFamilyForChat(resp Response) *RouterError {
 
 // TranslateResponsesJSONToChatWithPlan converts one Responses response
 // into Chat Completions, enforcing the Chat request plan's native custom
-// family contract after decode and before encode. A nil plan or a plan
-// without customs behaves exactly like TranslateResponsesJSONToChat.
+// family contract after decode and before encode. A nil plan declares
+// no custom tools.
 func TranslateResponsesJSONToChatWithPlan(raw []byte, publicModel string, lim Limits, plan *ToolPlan) ([]byte, *RouterError) {
 	resp, rerr := DecodeResponsesResponse(raw, lim)
 	if rerr != nil {
@@ -80,11 +67,10 @@ type chatCustomGuardDecoder struct {
 }
 
 // WrapResponsesForChat returns a StreamDecoder that validates Responses
-// BlockOpen family against the Chat request plan. A nil plan or a plan
-// without customs returns the inner decoder unchanged. Close passes
-// through without extra reads.
+// BlockOpen family against the Chat request plan. Close passes through
+// without extra reads.
 func (p *ToolPlan) WrapResponsesForChat(inner StreamDecoder) StreamDecoder {
-	if !p.hasCustomPlan() || inner == nil {
+	if inner == nil {
 		return inner
 	}
 	return &chatCustomGuardDecoder{inner: inner, plan: p}
@@ -112,9 +98,6 @@ func (d *chatCustomGuardDecoder) Close() ([]ResponseEvent, *RouterError) {
 // events: declared customs must arrive as BlockCustom, and BlockCustom
 // names must have been declared.
 func (p *ToolPlan) checkGuardEvents(events []ResponseEvent) ([]ResponseEvent, *RouterError) {
-	if !p.hasCustomPlan() {
-		return events, nil
-	}
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad,
 		Msg: "Upstream response feature \"response.choices[0].message.tool_calls\" has no Chat representation"}
 	for _, ev := range events {

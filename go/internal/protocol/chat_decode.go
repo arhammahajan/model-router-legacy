@@ -568,11 +568,7 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 	// exact (no loss); history orphans without a current definition are
 	// admitted with their own binding, mirroring the Python flattener.
 	if pol.dest == chatDestResponses {
-		reserved := make([]string, 0, len(g.Tools))
-		for _, t := range g.Tools {
-			reserved = append(reserved, t.Name)
-		}
-		builder := NewToolPlanBuilder(reserved)
+		builder := NewToolPlanBuilder(nil)
 		for i, t := range g.Tools {
 			if t.IsCustom() {
 				builder.AddNativeCustom(t.Name, fmt.Sprintf("tools[%d]", i))
@@ -585,10 +581,8 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 				}
 			}
 		}
-		plan := builder.Build()
-		if len(plan.NativeCustomNames()) > 0 {
-			g.ToolPlan = plan
-		}
+		// An empty plan still declares that no custom replies are expected.
+		g.ToolPlan = builder.Build()
 	}
 	return g, boundLosses(losses), nil
 }

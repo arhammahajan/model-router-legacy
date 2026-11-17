@@ -98,3 +98,16 @@ func TestChatToResponsesCustomPlanStreamBranch(t *testing.T) {
 		t.Fatalf("refused stream must not fabricate finish: %s", text)
 	}
 }
+
+func TestChatToResponsesRejectsCustomWithoutToolPlan(t *testing.T) {
+	h := newResponsesBridgeHarness(t, responsesBridgeCfg(t))
+	h.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-4.1","output":[{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"ghost","input":"x","status":"completed"}],"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}`)
+	}
+	status, _, data := postResponsesBridge(t, h.router.URL+"/v1/chat/completions",
+		`{"model":"bridge-chat","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if status != 502 {
+		t.Fatalf("an unsolicited custom call must be rejected even when no tools were requested: %d %s", status, data)
+	}
+}
