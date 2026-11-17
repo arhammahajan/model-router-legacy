@@ -50,34 +50,42 @@ func EncodeChatResponse(resp Response, publicModel string) ([]byte, *RouterError
 	if rerr != nil {
 		return nil, rerr
 	}
-	text, refusal, calls, customs := chatResponseContent(resp)
+	var text, refusal string
+	var calls []any
+	// The representability gate has checked that content precedes calls.
+	// A single pass preserves the relative order of function and custom calls.
+	for _, it := range resp.Items {
+		switch v := it.(type) {
+		case TextItem:
+			text += v.Text
+		case RefusalItem:
+			refusal += v.Text
+		case ToolCallItem:
+			calls = append(calls, map[string]any{
+				"id":   string(v.CallID),
+				"type": "function",
+				"function": map[string]any{
+					"name":      v.Name,
+					"arguments": string(v.Arguments),
+				},
+			})
+		case CustomCallItem:
+			calls = append(calls, map[string]any{
+				"id":   string(v.CallID),
+				"type": "custom",
+				"custom": map[string]any{
+					"name":  v.Name,
+					"input": v.Input,
+				},
+			})
+		}
+	}
 	message := map[string]any{"role": "assistant", "content": text}
 	if refusal != "" {
 		message["refusal"] = refusal
 	}
-	if len(calls)+len(customs) > 0 {
-		wire := make([]any, 0, len(calls)+len(customs))
-		for _, c := range calls {
-			wire = append(wire, map[string]any{
-				"id":   string(c.CallID),
-				"type": "function",
-				"function": map[string]any{
-					"name":      c.Name,
-					"arguments": string(c.Arguments),
-				},
-			})
-		}
-		for _, c := range customs {
-			wire = append(wire, map[string]any{
-				"id":   string(c.CallID),
-				"type": "custom",
-				"custom": map[string]any{
-					"name":  c.Name,
-					"input": c.Input,
-				},
-			})
-		}
-		message["tool_calls"] = wire
+	if len(calls) > 0 {
+		message["tool_calls"] = calls
 	}
 	usage := chatResponseUsage(resp)
 	out := map[string]any{
@@ -95,25 +103,6 @@ func EncodeChatResponse(resp Response, publicModel string) ([]byte, *RouterError
 		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
 	}
 	return data, nil
-}
-
-// chatResponseContent concatenates ordered texts/refusals (the gate
-// already refused text-after-tool interleaving and refusal+tools, so
-// concatenation here preserves order without reordering).
-func chatResponseContent(resp Response) (text, refusal string, calls []ToolCallItem, customs []CustomCallItem) {
-	for _, it := range resp.Items {
-		switch v := it.(type) {
-		case TextItem:
-			text += v.Text
-		case RefusalItem:
-			refusal += v.Text
-		case ToolCallItem:
-			calls = append(calls, v)
-		case CustomCallItem:
-			customs = append(customs, v)
-		}
-	}
-	return text, refusal, calls, customs
 }
 
 // chatResponseFinish maps the canonical finish onto the Chat

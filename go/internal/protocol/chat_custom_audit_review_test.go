@@ -84,9 +84,8 @@ func TestAuditMixedOrderStreamToChat(t *testing.T) {
 	}
 }
 
-// F3: grammar-invalid custom names diverge between complete and stream.
-// Complete accepts "has space" as valid; stream classifies malformed and
-// then fails the terminal lineage (complete says 0 malformed, stream says 1).
+// A grammar-invalid custom name follows the same malformed classification
+// as a function name in complete and streamed responses.
 func TestAuditBadNameCompleteVsStream(t *testing.T) {
 	raw := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[` +
 		`{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"has space","input":"x","status":"completed"}],` +
@@ -95,12 +94,9 @@ func TestAuditBadNameCompleteVsStream(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("complete decode: %v", rerr)
 	}
-	if resp.MalformedTools != 0 {
-		t.Fatalf("complete should classify grammar-invalid custom as malformed like function does; got %d", resp.MalformedTools)
+	if resp.MalformedTools != 1 {
+		t.Fatalf("complete must classify a grammar-invalid custom name as one malformed tool, got %d", resp.MalformedTools)
 	}
-	// The stream path classifies it malformed (badName) and then the
-	// terminal contradicts the complete row's 0 count. Assert agreement:
-	// complete must also count it, otherwise stream terminal fails.
 	final := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed",` +
 		`"output":[{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"has space","input":"x","status":"completed"}],` +
 		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
@@ -113,15 +109,12 @@ func TestAuditBadNameCompleteVsStream(t *testing.T) {
 	tr := &ResponsesToChatSSETranslator{PublicModel: "public", Limits: DefaultLimits()}
 	var out strings.Builder
 	rerr2 := tr.Translate(strings.NewReader(sse), &out, nil)
-	// Complete to Chat succeeds (passes grammar through for Chat); stream
-	// must agree. Currently stream fails at the terminal with contradictory
-	// output because malformed counts disagree.
 	_, rerr3 := TranslateResponsesJSONToChat([]byte(raw), "public", DefaultLimits())
-	if (rerr2 == nil) != (rerr3 == nil) {
-		t.Fatalf("complete/stream disagree on bad-name custom: complete err=%v stream err=%v", rerr3, rerr2)
+	if rerr2 == nil || rerr2.Status != 502 || rerr3 == nil || rerr3.Status != 502 {
+		t.Fatalf("both paths must refuse a malformed tool: complete err=%v stream err=%v", rerr3, rerr2)
 	}
-	if resp.MalformedTools == 0 {
-		t.Fatalf("complete must classify grammar-invalid custom name as malformed (function parity); got valid")
+	if strings.Contains(out.String(), "[DONE]") || strings.Contains(out.String(), `"type":"custom"`) {
+		t.Fatalf("malformed tool must not be emitted or terminate successfully: %s", out.String())
 	}
 }
 

@@ -614,15 +614,14 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 					Msg: "Upstream returned conflicting tool call identities"}
 			}
 			seenCall[callID] = true
-			var itemID string
-			// Preserve the provider item identity when present; the IR
-			// synthesizes an ordered surrogate otherwise (complete row
-			// has no separate item namespace, call identity stays opaque).
+			if len(seenCall) > lim.MaxToolCalls {
+				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+			}
+			// Provider item IDs are optional for complete responses. Track
+			// duplicates separately from canonical block and call identity.
 			if rawI, ok := cc["id"]; ok && !isNull(rawI) {
-				if err := json.Unmarshal(rawI, &itemID); err != nil || strings.TrimSpace(itemID) == "" {
-					return nil, 0, bad
-				}
-				if err := validateCallID(itemID, lim); err != nil {
+				itemID, valid := decodeUnicodeString(rawI)
+				if !valid || validateCallID(itemID, lim) != nil {
 					return nil, 0, bad
 				}
 				if seenItem[itemID] {
@@ -630,8 +629,6 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 						Msg: "Upstream returned conflicting response item identities"}
 				}
 				seenItem[itemID] = true
-			} else {
-				return nil, 0, bad
 			}
 			if rawSt, ok := cc["status"]; ok && !isNull(rawSt) {
 				var st string
@@ -644,7 +641,10 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 			if rawN, ok := cc["name"]; ok && !isNull(rawN) {
 				_ = json.Unmarshal(rawN, &name)
 			}
-			if strings.TrimSpace(name) == "" || len(name) > lim.MaxArgsChars {
+			if len(name) > lim.MaxArgsChars {
+				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			if validateToolName(name) != nil {
 				malformed++
 				continue
 			}
@@ -667,9 +667,6 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 			out = append(out, CustomCallItem{
 				ID: ItemID(fmt.Sprintf("b%d", len(out))), CallID: CallID(callID), Name: name, Input: input,
 			})
-			if len(seenCall) > lim.MaxToolCalls {
-				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
-			}
 		default:
 			return nil, 0, unrep(fmt.Sprintf("response.output[%d].type", oi))
 		}
