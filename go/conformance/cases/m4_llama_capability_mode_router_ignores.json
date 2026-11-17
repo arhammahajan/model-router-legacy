@@ -1,5 +1,5 @@
 {
-  "_comment": "Router mode ignores global props (tools/effort/sampling/streaming unknown; available false; build null); row arch stays; trained from row context_length only.",
+  "_comment": "Router mode ignores global model-property reports. Server runtime identity still supports the working mapper configured effort facts; no global modality/template/limit evidence is promoted.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
   "expect": {
     "client_body": {
@@ -16,15 +16,32 @@
         "data.0.metadata.router.modalities.input.image.kind": "reported",
         "data.0.metadata.router.tools.supported.value": null,
         "data.0.metadata.router.tools.supported.kind": "unknown",
-        "data.0.metadata.router.reasoning.effort.supported.value": null,
-        "data.0.metadata.router.reasoning.effort.supported.kind": "unknown",
+        "data.0.metadata.router.reasoning.effort.supported.value": true,
+        "data.0.metadata.router.reasoning.effort.supported.kind": "configured",
         "data.0.metadata.router.sampling.temperature.supported.value": null,
         "data.0.metadata.router.sampling.temperature.supported.kind": "unknown",
         "data.0.metadata.router.streaming.value": null,
         "data.0.metadata.router.streaming.kind": "unknown",
         "data.0.metadata.router.limits.trained_context_window.value": 200000,
         "data.0.metadata.router.limits.trained_context_window.kind": "reported",
-        "data.0.metadata.router.limits.trained_context_window.source": "/v1/models.context_length"
+        "data.0.metadata.router.limits.trained_context_window.source": "/v1/models.context_length",
+        "data.0.metadata.router.reasoning.effort.supported.source": "router.llama_thinking_map.supported",
+        "data.0.metadata.router.reasoning.effort.values.value": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "data.0.metadata.router.reasoning.effort.values.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.values.source": "router.llama_thinking_map.values",
+        "data.0.metadata.router.reasoning.effort.native_parameter.value": {
+          "protocol": "openai-chat",
+          "path": "reasoning_effort"
+        },
+        "data.0.metadata.router.reasoning.effort.native_parameter.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.native_parameter.source": "router.llama_thinking_map.native_parameter"
       }
     },
     "status": 200,

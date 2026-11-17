@@ -1,5 +1,5 @@
 {
-  "_comment": "Raw metadata.router injection overwritten (effort unknown); unrelated label/n preserved exact.",
+  "_comment": "Raw metadata.router is overwritten. Known server runtime supplies configured mapper facts independently of injected metadata; unknown model capabilities stay unknown.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
   "expect": {
     "client_body": {
@@ -14,8 +14,25 @@
         "data.0.metadata.router.freshness.discovery.stale": false,
         "data.0.metadata.label": "kept",
         "data.0.metadata.n": 7,
-        "data.0.metadata.router.reasoning.effort.supported.value": null,
-        "data.0.metadata.router.reasoning.effort.supported.kind": "unknown"
+        "data.0.metadata.router.reasoning.effort.supported.value": true,
+        "data.0.metadata.router.reasoning.effort.supported.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.supported.source": "router.llama_thinking_map.supported",
+        "data.0.metadata.router.reasoning.effort.values.value": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "data.0.metadata.router.reasoning.effort.values.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.values.source": "router.llama_thinking_map.values",
+        "data.0.metadata.router.reasoning.effort.native_parameter.value": {
+          "protocol": "openai-chat",
+          "path": "reasoning_effort"
+        },
+        "data.0.metadata.router.reasoning.effort.native_parameter.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.native_parameter.source": "router.llama_thinking_map.native_parameter"
       }
     },
     "status": 200,

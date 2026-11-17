@@ -1,5 +1,5 @@
 {
-  "_comment": "Observed effort true reports effort+reasoning support and infers native openai-chat/reasoning_effort; values/toggle/budget stay unknown (Go has no mapper).",
+  "_comment": "Observed reasoning support remains upstream evidence; the working mapper owns configured effort supported/values/native shape. No effort default, llama native toggle, or budget support is inferred.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
   "expect": {
     "client_body": {
@@ -13,23 +13,32 @@
         "data.0.metadata.router.schema_version": 1,
         "data.0.metadata.router.freshness.discovery.stale": false,
         "data.0.metadata.router.reasoning.effort.supported.value": true,
-        "data.0.metadata.router.reasoning.effort.supported.kind": "reported",
-        "data.0.metadata.router.reasoning.effort.supported.source": "llama.props.chat_template_caps.supports_reasoning_effort",
+        "data.0.metadata.router.reasoning.effort.supported.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.supported.source": "router.llama_thinking_map.supported",
         "data.0.metadata.router.reasoning.supported.value": true,
         "data.0.metadata.router.reasoning.supported.kind": "reported",
         "data.0.metadata.router.reasoning.effort.native_parameter.value": {
           "protocol": "openai-chat",
           "path": "reasoning_effort"
         },
-        "data.0.metadata.router.reasoning.effort.native_parameter.kind": "inferred",
-        "data.0.metadata.router.reasoning.effort.values.value": null,
-        "data.0.metadata.router.reasoning.effort.values.kind": "unknown",
+        "data.0.metadata.router.reasoning.effort.native_parameter.kind": "configured",
+        "data.0.metadata.router.reasoning.effort.values.value": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "data.0.metadata.router.reasoning.effort.values.kind": "configured",
         "data.0.metadata.router.reasoning.effort.default.value": null,
         "data.0.metadata.router.reasoning.effort.default.kind": "unknown",
         "data.0.metadata.router.reasoning.toggle.supported.value": null,
         "data.0.metadata.router.reasoning.toggle.supported.kind": "unknown",
         "data.0.metadata.router.reasoning.budget.supported.value": null,
-        "data.0.metadata.router.reasoning.budget.supported.kind": "unknown"
+        "data.0.metadata.router.reasoning.budget.supported.kind": "unknown",
+        "data.0.metadata.router.reasoning.effort.values.source": "router.llama_thinking_map.values",
+        "data.0.metadata.router.reasoning.effort.native_parameter.source": "router.llama_thinking_map.native_parameter"
       }
     },
     "status": 200,
