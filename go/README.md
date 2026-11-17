@@ -191,8 +191,8 @@ freshness from the pinned snapshot. Unknown upstream support remains null;
 explicit false is distinct. Raw display `metadata.router` is overwritten,
 and other metadata retains exact numeric values. Alias keys do not override
 their canonical route; absent-name overrides validate for later discovery.
-This first listing slice is reviewed and verified. Reviewed catalog acquisition
-is integrated pending final verification and review; llama acquisition and
+This first listing slice and reviewed catalog acquisition are reviewed and
+verified. Llama acquisition and
 request-effort controls remain separate followups.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
@@ -208,7 +208,7 @@ use the fixed bundled observation time, independently of catalog refreshes.
 Availability carries its own source and original catalog success timestamp,
 including after cache restore. Other non-null source values reject at startup.
 Review timestamps render as epoch seconds in Go. This acquisition slice is
-reviewed, with final acceptance checks running; it does not enable effort controls.
+reviewed and verified; it does not enable effort controls.
 
 One bounded catalog GET runs before listening; `refresh_seconds = 0` performs
 that attempt only. Periodic refresh publishes immutable complete snapshots;
@@ -822,7 +822,7 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 360 passing external cases and remains the source of the
+The runner reports 376 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,

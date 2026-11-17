@@ -1,9 +1,9 @@
 # Go catalog capability contract (M4 design freeze: catalog acquisition only)
 
-Status: implementation and independent fixtures integrated provisionally;
-Initial full eleven-package race suite and 376 external cases pass.
-Independent review regressions are integrated; root fixed null-limit admission
-by skipping nulls without inventing reviewed provenance. Final checks are running.
+Status: accepted. Implementation, independent fixtures, and review regressions
+are integrated. Root fixed null-limit admission by skipping nulls without
+inventing reviewed provenance. Final 376 external cases, 78 runner tests, full
+eleven-package race suite, vet, and formatting pass.
 Design base: local `1ebfbf2`.
 First-slice U1-U4 (typed facts, overrides, snapshot ownership, canonical
 listing with `effectiveDialect` + operator-override precedence) is integrated;

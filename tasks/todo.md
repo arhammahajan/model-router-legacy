@@ -184,12 +184,11 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze reviewed catalog capability acquisition and provenance contract:
   explicit source opt-in, exact-ID/dialect gates, immutable bundled evidence,
   independent review TTL, original availability timestamps, route-only cache.
-- [ ] Implement reviewed catalog acquisition and independent HTTP contracts;
-  implementation and 16 independent fixtures are integrated provisionally.
-  Initial full eleven-package race suite, 376/376 external cases, and 78 runner
-  units pass. Independent review regressions are integrated; root fixed its
-  latent null-limit finding by preserving unknown provenance. Final checks run.
-  Review
+- [x] Implement reviewed catalog acquisition and independent HTTP contracts;
+  implementation, 16 independent fixtures, and review regressions are accepted.
+  Root fixed latent null-limit admission without inventing observed provenance.
+  Final 376/376 external cases, 78 runner units, full eleven-package race suite,
+  vet, and formatting pass. Review
   timestamps use Go epoch seconds rather than Python's bundled ISO string,
   preserving the instant/TTL. Llama acquisition and effort admission remain separate.
 - [ ] Freeze truthful llama capability observations and effort prerequisites;

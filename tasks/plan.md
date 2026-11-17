@@ -266,19 +266,19 @@ Reviewed catalog acquisition and provenance contract is frozen: exact-ID and
 dialect gates, config-owned offline asset validation, immutable source evidence,
 review TTL independent of availability refresh, and route-only cache identity.
 Implementation and 16 independent HTTP contracts are integrated provisionally.
-Initial full eleven-package race suite, 376/376 external cases, and 78 runner
-units pass. Independent provenance/TTL/restore regressions are integrated; root
-fixed latent null limits by skipping them with unknown provenance. Final checks
-are running. Truthful llama observation acquisition and effort prerequisites are
+Reviewed catalog capability acquisition, 16 independent HTTP contracts, and
+provenance/TTL/restore regressions are accepted. Root fixed latent null limits
+by skipping them with unknown provenance. Final 376/376 external cases,
+78 runner units, full eleven-package race suite, vet, and formatting pass.
+Truthful llama observation acquisition and effort prerequisites are
 the next delegated design unit.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
-Catalog/llama capability acquisition and typed
+Llama capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
-The accepted baseline passes 360 external cases plus 78 runner units; the 16
-catalog acquisition cases form a separate pending partition. The runner remains
-the source of truth for totals.
+The accepted baseline passes 376 external cases plus 78 runner units; the runner
+remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
