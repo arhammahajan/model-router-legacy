@@ -1,237 +1,203 @@
-# Go llama/Strata reasoning-mapper contract (M4 bounded vertical, design freeze)
+# Go llama/Strata request mapper contract
 
-Status: frozen design only. No runtime/config/test edits in this slice.
-Base: root `a44f641` (bidirectional ordinary named-effort accepted pending
-review-regression rerun; 432 external / 78 runner / full 11-package race green).
-Artifact: this file only, `<=330` lines. Root reviews freeze BEFORE implementation.
-No children/PR/push. Source: stable `git show HEAD:model_router/{common,reasoning,
-app,adapters,protocol,constants,discovery,config}.py`,
-`HEAD:router_metadata/__init__.py`, `HEAD:model_router/client_compat.py` (effort
-header only). NEVER working `gemini.py`/live `router.toml`/env/credentials/cache/
-logs. Read: `docs/go-request-reasoning-contract.md` (planner/seams),
-`docs/go-llama-capability-contract.md` (observed-only slice),
-`docs/go-bearer-session-compat-contract.md` (F6 sequencing). Go baseline read from
-worktree: `go/internal/{protocol,capability,router,server,transport,discovery}`.
+Status: frozen design, no runtime changes yet. Root source review supersedes
+contradictions in the initial proposal. Ordinary bidirectional named effort is
+accepted: 432 external cases, 78 runner units, full eleven-package race suite,
+and independent review. This contract bounds the next implementation unit.
 
-## 1. Scope
+Source: stable `git show HEAD:model_router/{common,app,reasoning,adapters,
+protocol,constants,discovery}.py` and `HEAD:router_metadata/__init__.py`.
+Never working Python files or live config/environment/credentials/cache/logs.
+Related contracts: `go-request-reasoning-contract.md`,
+`go-llama-capability-contract.md`, `go-bearer-session-compat-contract.md`.
 
-Freeze source-exact WORKING Go llama/Strata effort conversion, and only then the
-truthful router-configured enum/toggle/budget claims that depend on it. This is the
-prerequisite vertical for bearer effort F6. Out of scope: response IR, media/private
-reasoning output state, Muse/Gemini resources, YAML, tool expansion,
-`context_fallback`, non-empty `limit_overrides`, `bearer_session_compat=true`
-admission (all stay startup-rejected / deferred as today).
+## 1. Source facts and scope
 
-## 2. Python source facts (frozen)
+`common._apply_llama_thinking` is called only by native Chat `_passthrough`
+when `provider.llama_cpp` is true. The caller first pops `reasoning_effort`.
+Translated requests instead use `reasoning.plan_reasoning` and its body fields;
+`adapters._translation_call_kwargs` merges those into the actual outbound body.
+Go must render the concrete fields directly, without LiteLLM or an extra_body
+semantic intermediary.
 
-- Constants (`constants.py`): `LLAMA_THINKING_BUDGETS =
-  {minimal:1024, low:2048, medium:8192, high:16384, xhigh:32768}`. `"max"` is
-  deliberately absent (means server default). `router_metadata`: `LLAMA_EFFORT_VALUES
-  = (none,minimal,low,medium,high,xhigh)`; `STRATA_EFFORT_VALUES =
-  (none,low,medium,high)`.
-- Mapper (`common.py:_apply_llama_thinking(body, effort)`): request-only. Non-string
-  effort returns without touching the body. `none`: `chat_template_kwargs` absent
-  creates `{"enable_thinking": False}`; dict merges as
-  `{"enable_thinking": False, **kwargs}` (explicit native fields win, existing keys
-  preserved). Non-dict `chat_template_kwargs` (incl null) is left untouched (no
-  crash, no overwrite). Named budget level: `body.setdefault(
-  "thinking_budget_tokens", BUDGET)` (explicit native budget wins). Unknown/`max`/
-  non-string adds nothing; server default applies. No clamp, no rename.
-- ONLY runtime caller (`app.py:_passthrough`, native same-protocol path): `if
-  provider.llama_cpp and ingress == OPENAI_CHAT: _apply_llama_thinking(body,
-  body.pop("reasoning_effort", None))`. The wire member is consumed (`pop`), never
-  forwarded. Translated paths NEVER call it directly; they use `plan_reasoning`
-  with `llama=provider.llama_cpp`, whose `plan.body` carries the same two native
-  fields and is merged in `adapters._translation_call_kwargs` via `native["body"]`
-  into `extra_body`. Strata providers have `llama_cpp == False` (`discovery:
-  llama_cpp=engine != "strata"`), so NEITHER path applies the llama budget map to
-  them. `local_engine(props)`: first whitespace token of string `build_info`
-  lowercased; `strata|polystrata` else `llama.cpp`; non-mapping/absent/blank props
-  fall back to `llama.cpp`. Engine is independent of model names and of membership.
-- `plan_reasoning(ingress, target, llama, ...)`: `none` + llama emits
-  `body={chat_template_kwargs:{enable_thinking:False}}`; named level in map emits
-  `body={thinking_budget_tokens: BUDGET}`; level outside map drops
-  (`"llama.cpp has no control for this effort level"`); thinking-disabled + llama
-  same `none` body. Thinking-enabled budget + llama emits
-  `body={thinking_budget_tokens: budget}` after bounds gating. Budget bounds and
-  `effort+thinking` conflict are validated BEFORE planning (400, value-free).
-- Strata configured claims (`router_metadata.llama(..., engine)`): when
-  `engine=="strata"`, and ONLY then: `reasoning.effort.supported=true` (inferred,
-  `strata.compat`), `values=list(STRATA_EFFORT_VALUES)` (inferred),
-  `native_parameter={protocol:openai-chat, path:reasoning_effort}` (inferred),
-  `reasoning.toggle.supported=true` (inferred, field `none`),
-  `toggle.native_parameter={protocol:openai-chat, path:reasoning_effort,
-  values:{off:none}}` (inferred), source `strata.compat` with verification
-  `PolyStrata 0.1.45 serve/frontend.py effort_kwargs; identified by
-  /props.build_info`. Llama branch mirrors with `router.llama_thinking_map`,
-  kind `configured`, values `LLAMA_EFFORT_VALUES`, no toggle/budget/default.
-  Control recognition MUST key on `engine=="strata"` at extraction; a matching
-  effort enum NEVER proves Strata. Observed template shape
-  (`chat_template_caps.supports_reasoning_effort` native `reasoning_effort`) is an
-  upstream-shape report, not a Go conversion claim.
-- Headers: `x-model-router-reasoning-effort` exists ONLY on the Gemini+compat path
-  (`client_compat.prepare_gemini_effort`), validated against the rendered canonical
-  contract, conflicts rejected, never forwarded (`_DROP_REQUEST_HEADERS`). Ordinary
-  Chat/Responses `reasoning_effort`/`reasoning.effort` are BODY members, not headers.
-- Request-only boundary: reasoning controls are ingress params. Output
-  thinking/summary/signature/private state is never an input control (fail-closed
-  on response decode, scalar usage only).
+The exact budget map is minimal=1024, low=2048, medium=8192, high=16384,
+xhigh=32768. Native unknown/max/non-string/null values are consumed without
+adding controls. Native does not apply capability-policy gates or translated
+source validation. `none` sets a default `enable_thinking=false` inside
+`chat_template_kwargs`. An absent OR null kwargs value becomes an object;
+an existing object wins key-by-key, including an explicit true or null value;
+an existing non-object/non-null value remains untouched. A mapped budget uses
+setdefault: any existing thinking_budget_tokens member wins, including null.
 
-## 3. Go baseline (same base, no new domain yet)
+`discovery` calls `local_engine` on the SERVER props before model-property
+mode filtering. A string build_info's first whitespace-separated token,
+lowercased, identifies strata or polystrata as Strata; everything else,
+including absent/blank/malformed props, defaults to llama.cpp on that live
+successful probe. Python sets provider.llama_cpp = engine != strata.
+This server identity is independent of per-model capability evidence.
 
-- Typed intent: `ReasoningIntent` (closed, `protocol/reasoning_intent.go`: absent /
-  literal level + `ChatEffortOrigin|ResponsesEffortOrigin`), constructors
-  `NewChatEffort`/`NewResponsesEffort` (empty rejected). Planner
-  `PlanNamedEffort(intent, caps, isLlama)` (`protocol/plan_reasoning.go`): unknown
-  nil facts neutral; explicit `false`/known-empty-mismatch dropped; literals never
-  renamed/clamped; llama branch currently diagnosed loss (`no reviewed bridge
-  mapping`). Encoders own wire names: `EncodeChatRequest` emits `reasoning_effort`,
-  `EncodeResponsesRequest` emits `reasoning:{effort}`. Decoders own malformed shape
-  (`chat_decode.go`, `responses_decode.go:decodeResponsesReasoningForChat`): null =
-  absent, empty object = no control, unknown nested keys/non-string members = 400
-  pre-loss both modes, summary/`generate_summary` retain hard refusal both modes.
-- Membership: `Snapshot.HasLlamaProvider(name)` (`router/snapshot.go`) = active from
-  the llama layer (reachable or stale), never a name heuristic. Planning pin:
-  `RequestCapability(model, provider)` = `CanonicalBase` (catalog base | llama base
-  | `Empty(effDialect)`) + trusted overrides + `Normalize`, caller-owned; same pin
-  supplies route/provider/caps (`server/chat_to_responses.go`,
-  `server/responses_to_chat.go`). Raw `metadata.router` never read.
-- Observed facts: `LlamaModelObs` (private, `capability/llama.go`) via
-  `ExtractLlamaObs` boundary only; `ObservedLlama(obs, wall)` -> private `Contract`;
-  `LlamaEntry.Obs` cloned on every ownership boundary (`router/registry.go`,
-  `discovery/llama.go`); nil Obs (incl cache restore, route-only v2 cache) = unknown
-  until fresh probe; router/swap modes pass empty props (global props never become
-  per-model policy); no per-model fan-out; no reads during listing/generation.
-- Native: same-protocol Chat/Responses forward byte-identical except documented
-  `model`-alias rewrite via `RawMessage` members (`server/native.go:
-  rewriteModelAlias`, `serveNative`, `handleResponses`); transport/session/provider
-  identity/retry stable (`transport.OutboundHeaders`, `prepareSession`). Ordinary
-  nativeChat/Responses stay unchanged in this vertical.
-- ReverseResponses (`server/responses_to_chat.go`): preflight hard-refuses generated
-  llama when `gen.Reasoning.IsPresent()` (400 `invalid_generation_parameter` both
-  modes, before I/O). Deletion is tied to the REAL mapper landing below.
+Strata native Chat does NOT consume effort or apply llama budgets. Its native
+reasoning_effort member passes through. For translated Requests, named effort
+is rendered as reasoning_effort through the ordinary shared planner, with
+capability checks. Source-pinned Strata values are none/low/medium/high.
+No additional Strata budget conversion is inferred.
 
-## 4. Frozen contract
+First runtime unit: native Chat generated-provider compatibility plus Responses
+named effort to generated Chat providers, and matching configured capability
+claims. Chat ingress to a generated Chat provider is native, NOT an additional
+translated path. Other ingress controls (thinking objects, Anthropic scope,
+Gemini controls), summaries and private output reasoning remain unmigrated.
+Bearer compatibility, context_fallback, nonempty limit_overrides, media/tools,
+YAML, Muse and Gemini resources remain outside scope and rejected as before.
 
-### 4.1 Wire matrix (source-grounded; body members unless noted)
+## 2. Trusted server runtime and ownership
 
-| Ingress control | Destination | Python behavior (Go MUST match) | Go wire emit |
-|---|---|---|---|
-| Chat `reasoning_effort: none` | llama_cpp native (`_passthrough`) | consume (`pop`); merge `chat_template_kwargs.enable_thinking=false`, explicit keys win; non-dict left alone | mutate decoded `map[string]RawMessage` `chat_template_kwargs` member only (section 6) |
-| Chat `reasoning_effort in {minimal,low,medium,high,xhigh}` | llama_cpp native | consume; `setdefault thinking_budget_tokens=BUDGET`; explicit budget wins | same, one member only |
-| Chat `reasoning_effort` unknown/`max`/non-string/absent | llama_cpp native | `pop` consumed, adds nothing | consume, emit nothing |
-| Chat `reasoning_effort` (any present incl `none`) | llama_cpp translated (route dialect openai-chat, other provider) | `plan_reasoning` llama branch: strip ingress, `plan.body` = `none` body or budget body or dropped loss | encode `plan.body` members once via existing translated seam; diagnosed losses via `EnforcePolicy` |
-| Responses `reasoning.effort` (same value set) | llama_cpp native+translated | same two rows as Chat (planner treats both origins; `strip` removes `reasoning` object vs `reasoning_effort`) | same; origin field preserved for loss diagnostics |
-| Any `reasoning_effort`/`reasoning.effort` | Strata native or translated | NO llama map (`llama_cpp==False`); Strata native wire IS `reasoning_effort` itself (`none|low|medium|high` per `strata.compat`); translated planning follows non-llama target branches | carry/validate literal; never substitute llama budgets by enum membership |
-| Anthropic thinking/Gemini thinking/native Gemini or Anthropic routes | any | unchanged by this vertical (existing losses/refusals stay) | no new mapping invented |
-| Response-side reasoning/thought/signature/private state | any | never an input control | unchanged fail-closed; scalar usage only |
+Add a closed LocalRuntime kind: Unobserved | LlamaCpp | Strata. Membership is
+separate: Snapshot.HasLlamaProvider already identifies generated providers.
+Do not mutate Provider.Dialect, credentials, endpoint, or trust row metadata,
+metadata.router, override enum values, names, or prefixes as engine evidence.
 
-Origins: Chat `reasoning_effort`, Responses `reasoning.effort`, Gemini-compat header
-`x-model-router-reasoning-effort` (compat path only). Loss `field` uses the closed
-source origin. Exact mappings emit NO loss; `approximated|dropped` only where Python
-reports them. `minimal` stays `minimal`; `max`/unknown never clamped.
+The discovery boundary derives runtime from raw server props on each successful
+probe, before single/legacy/router/swap per-model property gating. Router/swap
+still ignore global modality/template/limit evidence and perform no fan-out;
+they may use global build_info ONLY as server engine identity, matching source.
+A successful probe with unavailable optional props gets LlamaCpp by the source
+fallback. A cache-only server is Unobserved: no live probe has established it.
 
-### 4.2 Concrete first unit (one reviewable slice)
+Carry runtime on each LlamaServerSnapshot (including successful empty servers),
+not solely LlamaEntry.Obs. Publish it atomically with routes/status/wall times;
+copy it across worker retention and snapshot construction. A failed refresh
+retains the old runtime; first failure does not invent it. Validate the closed
+kind at publication. Expose a same-pin snapshot selector for request preparation.
+No network/FS/read-path locks, global mutable engine map, or hidden request state.
 
-Prefer ONE unit covering native-Chat + translated (Chat and Responses ingress)
-through a single shared deep typed mapper if reviewable: extend the closed target
-union (present `NoneOff | Budget(int64)` + absent) planned by ONE function taking
-`(ReasoningIntent, ReasoningCapabilities, isLlama, engine)` with branch order
-mirroring `plan_reasoning` llama section; native applier + translated body emitter
-both consume it; encoders/`_passthrough`-equivalent own member names. Justify a
-smaller first unit ONLY if the combined review is not tractable: then native-Chat
-consume+merge/setdefault first (it replays the proven `_passthrough` mutation),
-translated second, with the shared type already in place. Either way:
+Cache remains route-only v2. Restore explicitly resets runtime to Unobserved,
+ignoring programmatic supplied live runtime just as it drops live Obs. Export
+may copy runtime in memory but file encoding must omit it. No new engine field,
+cache identity input, or disk inference. This is an intentional conservative
+Go cache delta: Python restores engine from cached metadata; Go does not persist
+that metadata. A restored unknown server keeps the existing native passthrough
+and translated reasoning refusal until a successful probe. It publishes no
+mapper claims. Membership remains true; unknown never becomes non-local.
 
-- Cut callers over in the same wave: wire the new plan into native-Chat llama
-  forwarding AND the translated Chat/Responses llama paths that pass
-  `isLlama=true` today; delete the replaced `no reviewed bridge mapping` llama
-  branch AND the `responses_to_chat.go` preflight hard refusal for generated llama
-  (it exists only because there is no mapper). No permanent dual planner loops,
-  no scaffold claims, no orphan loss branch.
-- Keep Strata on its own path: Strata recognition by pinned `engine` fact only;
-  Strata emits/validates `reasoning_effort` literals (`none` toggle-off per
-  `values:{off:none}`), never llama budgets. Do not ship Strata configured claims
-  without the matching Strata wire behavior in the same unit.
-- New configured facts ONLY in the same unit as the working mapper:
-  llama `effort.supported=true`+`values=LLAMA_EFFORT_VALUES`+native `reasoning_effort`
-  (`configured`, `router.llama_thinking_map`); Strata effort+toggle facts exactly
-  per section 2 (`inferred`, `strata.compat`). The already-observed native
-  `reasoning_effort` shape is NOT a Go enum claim. Membership stays
-  `HasLlamaProvider`; engine-unknown never erases membership.
-- Source/kind/provenance + conflict ordering preserved: base contract ->
-  sparse operator overrides (`override.*`, `operator assertion`) -> `Normalize`
-  (explicit `false` suppresses dependents; budget `min>max`/default-out-of-range
-  and effort default-not-in-values become `validation.*` conflicts, never request
-  400s); known-empty enum (`Set:true, List:[]`) admits nothing and is NOT unknown;
-  limits port exact chain only (no fallback/override application; cache stays
-  route-only v2, no facts schema change).
+## 3. One mapper, distinct native and translated policies
 
-## 5. Bounds, errors, bypass fidelity
+A pure typed literal mapper owns the budget table exactly once. Its result is
+Absent | DisableThinking | Budget(positive int64). It knows no JSON paths,
+capabilities, HTTP, errors, loss headers, or raw body maps. Unknown names return
+Absent with a classification the translated planner can diagnose.
 
-- Budgets `int64`, `>=1` (thinking-enabled); overflow/non-integral/bool-as-int =
-  400. Caps `min<=max`, default in range/values else startup `CheckRelations`.
-- Malformed = 400 value-free pre-I/O both modes (`invalid_generation_parameter` /
-  `invalid_request`): non-object `reasoning`/`thinking`, unknown nested keys,
-  null/non-string nested members, `effort+thinking` conflict, budget+level conflict,
-  empty-string effort. Malformed NATIVE body members fail the same closed shape
-  check at the mapper boundary; translated source validation stays in decoders.
-  Losses = 400 `translation_loss` strict pre-I/O, lossy carry + `X-Model-Router-Loss`.
-  Unknown caps neutral; explicit `false`/known-enum mismatch diagnoses loss.
-- Byte-fidelity boundary: untouched bodies byte-identical; mutated bodies change
-  ONLY the proven members (`reasoning_effort` consumed; `chat_template_kwargs` /
-  `thinking_budget_tokens` merged) as `json.RawMessage`/object members preserving
-  exact sub-values and big integers (no float64 round-trip), model-alias rewrite
-  unchanged. Auth/session/provider-identity/retry behavior stable. Never route
-  native through translated decoders; never enforce a new capability refusal on
-  native.
-- `context_fallback` + non-empty `limit_overrides` + `bearer_session_compat=true`
-  stay startup-rejected. No response IR/media/Muse/resources/YAML/tool changes.
+The native applier and translated planner share that literal mapper; they must
+NOT share translated validation/policy enforcement. Native extracts only the
+raw effort member for a confirmed generated LlamaCpp server. If absent, it
+returns the original bytes. If present, it consumes it even when null, empty,
+non-string, max or unknown. String recognized controls use the default/merge
+rules in section 1. Native Strata, Unobserved and ordinary providers are left
+untouched. Do not run native through Generation decoders or capability refusal.
 
-## 6. Tests (each must fail if the rule breaks)
+Translated Responses keeps its closed source decoder, malformed-before-loss
+validation and source origin reasoning.effort. Generalize the existing single
+named-effort planner into one typed plan supporting ordinary named effort and
+local native controls, rather than adding pair-owned gates. Preserve branch
+order from reasoning.py: reasoning.supported=false first (none removes exactly),
+then none's toggle gate; ordinary/Strata none also checks effort/enum, while
+LlamaCpp none maps directly after the toggle gate. Named effort checks effort
+support and known enum before selecting the runtime mapping. Known-empty is not
+unknown. Unknown facts stay neutral; literal names are never renamed/clamped.
 
-- Hermetic matrix: Chat/Responses ingress x native-llama/translated-llama/native-
-  Strata/translated-Strata/ordinary-non-llama x `none/minimal/low/medium/high/
-  xhigh/max/unknown/non-string/absent/null`: exact wire members (section 4.1),
-  explicit-native-wins (`chat_template_kwargs` merge keeps custom keys;
-  `setdefault` keeps explicit budget; non-dict kwargs untouched),
-  consume-not-forward (`reasoning_effort` absent upstream), strict-400 vs
-  lossy-carry, origin on every loss, literal preservation, no clamp.
-- Mutation guards: delete the `setdefault` (explicit budget must win), delete the
-  merge-win (explicit kwarg must survive), forward the consumed member, route native
-  through translated decoders, trust `metadata.router`, infer Strata from enum,
-  erase membership on unknown engine, skip duplicate/`Connection` session checks —
-  all must fail. Native byte-identity (untouched incl bigint) + mutated-member
-  preservation goldens.
-- Standalone Python stdlib goldens where feasible: run HEAD `common.
-  _apply_llama_thinking` + `router_metadata.local_engine/llama` cases
-  (absent/null/non-object kwargs, unknown/`max`/non-string, strata-vs-llama engine
-  strings) and assert Go parity byte-for-byte on the two members.
-- Config/router/discovery/protocol/server/native/gated suites: overrides+`Normalize`
-  conflicts, empty-vs-unknown enum, stale/retained/restored Obs ownership (nil =
-  unknown, clone-on-boundary, same-pin publication, no listing/generation reads),
-  `EffectiveDialect` override, session affinity single-identity, retry-hint
-  preservation; `-race` publish + list-path-no-extra-GET preserved.
-- Hardening (keep) vs parity (this vertical) vs deferred: value-free errors +
-  bigint fidelity + validate-losers are hardening; wire matrix + configured claims +
-  preflight deletion are parity; Gemini level-vs-budget exactness, budget
-  min/max/default publication, fallback/override application, F6 admission are
-  deferred with the existing rejections intact.
+For LlamaCpp, a recognized budget level is exact; a name not in the table is a
+dropped loss. For Strata, reuse ordinary named-effort behavior and emit the
+unchanged literal. Unobserved generated providers retain the current hard
+refusal before I/O in both modes; do not silently treat them as ordinary Chat.
+Strict rejects diagnosed losses before I/O; lossy drops/reports. Exact mappings
+emit no loss. All diagnostics use static source paths and exclude values.
 
-## 7. Conflicts / unresolved (do not invent)
+The typed target plan carries ordinary effort, off, budget, or absence. Chat
+encoder alone renders reasoning_effort, chat_template_kwargs and
+thinking_budget_tokens. Responses encoder only admits its named-effort/absence
+variants; impossible target combinations fail as internal misuse. Migrate all
+callers and delete superseded planner/target APIs in the same wave. No generic
+path setter, map of RawMessage patches, or serialized Chat intermediate.
 
-- Strata upstream proof is a single pinned source string (PolyStrata 0.1.45
-  `effort_kwargs`); no broader Strata budget/toggle semantics claimed.
-- Translated llama `plan.body` reaches LiteLLM via `extra_body` merge in Python;
-  Go must mirror the reviewed seam exactly, not invent adapter tables.
-- ReverseResponses preflight deletion is REQUIRED in theMapper unit; leaving both
-  the refusal and the mapper is a failure, not a migration.
+Delete the unconditional reverse generated-provider refusal when the working
+known-runtime mapper replaces it; retain a narrow Unobserved refusal. Remove
+the old blanket llama-loss branch. Preserve native header/session/auth, count,
+response codecs, retry and commit behavior. Plans and bodies are request-local
+and stable across retries.
 
-## 8. Report
+## 4. Concrete wire matrix
 
-- Artifact: this file only. Base `a44f641`. First unit: shared typed llama/Strata
-  mapper + native-Chat cutover + translated Chat/Responses cutover + configured
-  claims + preflight/orphan-branch deletions, all same-wave with section-6 proofs.
-- Limits: Gemini level-vs-budget exactness needs a trusted capability fact (approx
-  stays); effort/toggle/budget stay unknown until mapper lands; bearer flag stays
-  rejected until full F1-F8.
+| Path | Input | Result |
+|---|---|---|
+| Native Chat, confirmed LlamaCpp | none, absent/null kwargs | consume effort; kwargs={enable_thinking:false} |
+| Same | none, object kwargs | consume; preserve every explicit key/value; add false only if key absent |
+| Same | none, non-object/non-null kwargs | consume; leave kwargs unchanged |
+| Same | mapped level | consume; default thinking_budget_tokens only if member absent |
+| Same | max/unknown/non-string/null/empty | consume; no added control, no loss/error |
+| Native Chat, Strata/Unobserved/ordinary | any | existing raw passthrough, no mapper mutation |
+| Responses -> LlamaCpp Chat | valid mapped level | capability gates, exact budget member, no effort member |
+| Same | none | capability gates, exact kwargs false, no effort member |
+| Same | max/unknown/outside known enum | dropped loss, strict refusal or lossy no control |
+| Responses -> Strata Chat | admitted literal | capability gates, exact reasoning_effort, no llama budget |
+| Responses -> Unobserved local | any supplied effort | retained pre-I/O hard refusal both modes |
+| Native Responses | any | existing raw passthrough |
+| Other controls/destinations/private output | any | existing loss/refusal behavior |
+
+Translated source still does not admit arbitrary native body extensions.
+There is no unresolved extra_body override seam in this unit: its source decoder
+has no admitted thinking_budget_tokens/chat_template_kwargs payload to merge.
+Do not broaden that boundary to imitate arbitrary LiteLLM argument merging.
+
+## 5. Truthful configured facts
+
+Build a private base from observed evidence, then apply the runtime mapper facts
+only for live-known or stale-retained runtimes. Apply canonical operator
+overrides and Normalize afterward, through the same pinned selector used by
+listing and request planning. Raw metadata.router stays overwritten.
+
+For LlamaCpp: reasoning.effort.supported=true, values=[none,minimal,low,medium,
+high,xhigh], native_parameter={protocol:openai-chat,path:reasoning_effort};
+source paths router.llama_thinking_map.supported/.values/.native_parameter,
+kind configured. Source verification is exactly
+"router request mapping, not an upstream report".
+
+For Strata: the same effort fields with values=[none,low,medium,high],
+source strata.compat.supported/.values/.native_parameter, kind inferred;
+toggle.supported=true and native_parameter={protocol:openai-chat,
+path:reasoning_effort,values:{off:none}}, both source strata.compat.none.
+Source verification is exactly "PolyStrata 0.1.45 serve/frontend.py effort_kwargs;
+identified by /props.build_info" (one line on the wire).
+
+These facts do not set reasoning.supported=true or assert that the model thinks.
+They do not invent budget support/bounds/defaults, effort default, or llama
+native toggle facts. Existing observed reports retain their original time;
+mapper sources carry verification, not fabricated retrieval times. A false
+observed effort report may be superseded by the configured mapper fact as in
+Python; operator false/empty remains authoritative via overrides+Normalize.
+Conflict evidence and special limits remain unchanged. Static shadows and losing
+rows get no local mapper base. Restored unknown rows get no mapper facts.
+
+## 6. Verification and acceptance
+
+- Execute stable-source native goldens via AST extraction/stdlib only: null kwargs
+  equals absent, explicit true/null wins, non-object stays, null budget wins
+  setdefault, max/unknown/non-string consumed. No working Python imports.
+- Native tests prove ordinary/Strata/Unobserved untouched bytes, LlamaCpp consumed
+  effort and exact bigints/raw subvalues on mutation; absent effort unchanged;
+  both strict/lossy native avoid new validation/gates. Alias rewrite stays correct.
+- Translated same-source cases prove known engine mappings, none branch ordering,
+  false/empty/unknown gates, strict zero-I/O and lossy drop/header, source origins,
+  summary/other-dest/private-output refusal, ordinary forward/reverse regressions.
+- Probe router/swap Strata build_info vs ignored model flags; empty server dynamic
+  routes use the retained server runtime; malformed build defaults LlamaCpp only
+  after live success. Stale retains, cache restores Unobserved, failed publication
+  rolls back both runtime and staged layers. Same-pin concurrent requests/listing.
+- Listing proves configured/inferred source strings, no unsupported extra claims,
+  override conflicts/false suppression, restored/shadow/alias ownership, no I/O.
+- Mutations must catch null handling, explicit-field precedence, effort consumption,
+  swapped runtime, global model-property leakage, removed capability gate,
+  unknown-cache inference, and an orphan reverse refusal. Run full Go/race,
+  existing external suite plus independent new fixtures, runner/vet/gofmt.
+- No full M4/parity/production claim. The route-only cache delta is explicit;
+  no new Strata semantics beyond the pinned upstream identification evidence.
+  Bearer flag remains rejected until the complete F1-F8 compatibility path lands.

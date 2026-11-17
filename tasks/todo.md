@@ -220,9 +220,12 @@ Architecture correction (priority before further feature expansion):
   integrated tree. Summaries, generated llama reasoning, and native paths retain
   existing behavior.
 
-- [ ] Freeze the working llama/Strata reasoning mapper and truthful configured
-  capability contract (design delegated); native exceptions need explicit wire
-  rules and the reverse llama refusal stays until the mapper is implemented.
+- [x] Freeze the working llama/Strata reasoning mapper and configured-capability
+  contract: native null/setdefault/consume goldens, server-wide engine identity,
+  mode-independent identity vs per-model props, and unknown cache-restored runtime.
+- [ ] Implement the shared literal mapper, native generated-provider exception,
+  reverse local effort cutover, and matching configured capability facts; keep
+  unknown-runtime refusal and bearer compatibility blocked.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
