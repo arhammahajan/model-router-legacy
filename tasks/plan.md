@@ -290,8 +290,10 @@ destinations is integrated through the same planner; full race, vet, and runner
 checks and 432/432 external cases pass. Independent review found no reachable
 issues and its regression tests pass under race. The llama/Strata working-mapper
 and configured-capability contract is frozen in `docs/go-llama-reasoning-mapper-contract.md`.
-The next runtime unit combines its typed literal mapper, narrow native exception,
-reverse local effort mapping and truthful configured facts. Cache-restored runtime
+Its typed literal mapper, narrow native exception, reverse local effort mapping
+and truthful configured facts are integrated. Root fixed engine-token whitespace
+and migrated five superseded fixtures against stable-source goldens. Full race,
+vet and runner checks pass; final external conformance and review are pending. Cache-restored runtime
 stays unknown until a live probe; other mappings and bearer admission remain deferred.
 Full M4 parity remains incomplete.
 The accepted baseline passes 432 external cases plus 78 runner units; the

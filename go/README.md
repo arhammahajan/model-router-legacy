@@ -66,9 +66,10 @@ Never point this at a config holding real credentials for a quick test: use
 Ingress dispatch on the resolved route:
 
 - same dialect → **native passthrough** (byte-identical unless the public
-  model alias differs from the upstream ID, in which case only the top-level
-  `model` field is rewritten via bounded `RawMessage`; large integers never
-  pass through float64). Gemini decodes `EscapedPath` exactly once (matching
+  model alias differs from the upstream ID or a confirmed generated llama.cpp
+  Chat request carries `reasoning_effort`. The narrow mapper exception below
+  consumes that control; mutations preserve `RawMessage` subvalues and exact
+  large integers. Gemini decodes `EscapedPath` exactly once (matching
   Python `urlsplit().path` + single `unquote`); raw `/` and `%2F` resolve to
   the same `/` model, literal `%2F` sequences route to the percent alias, and
   traversal/query encodings cannot escape the route. The public name maps to
@@ -247,8 +248,24 @@ global model properties; no per-model `/props` fan-out is performed.
 Output defaults retain zero or the `unlimited`/`until_context` markers, and
 positive `fit-ctx` arguments retain constraint evidence. Failed refreshes retain
 the last observations and their original time; restored route-only cache entries
-remain unobserved until a successful probe. Reported native reasoning shape
-does not advertise Go effort conversion, configured effort enums, or toggles.
+remain unobserved until a successful probe. Server engine identity is distinct
+from per-model observations: a live probe identifies Strata from the first
+build-info token, otherwise defaults to llama.cpp. Router/swap mode may use that
+identity while continuing to ignore global model-property evidence.
+
+Confirmed llama.cpp native Chat requests consume `reasoning_effort`. Recognized
+levels default a thinking budget; `none` defaults `enable_thinking=false` inside
+`chat_template_kwargs`. Explicit native values win, including null budgets;
+null kwargs act as absent, and other non-object kwargs stay untouched. Unknown,
+max, null and non-string efforts are consumed without new validation or loss
+headers. Strata and ordinary native providers retain raw passthrough.
+Responses named effort to known local runtimes uses the same literal mapper
+and existing capability policy before I/O: llama.cpp emits budgets/off, Strata
+emits the literal effort. Working-mapper facts now advertise their configured
+or inferred enum/native shape with distinct provenance, without asserting that
+the model reasons or inventing budget support/defaults. Cache-only runtimes
+stay unknown: native requests pass through, translated effort stays refused,
+and mapper facts are absent until a live probe.
 Explicit `context_fallback` and non-empty `limit_overrides` remain startup errors.
 
 Startup and CLI readiness refresh catalog then llama. The fixed pool probes at
@@ -544,16 +561,15 @@ frames; missing/`alt=json` → incremental JSON array).
 
 Chat ingress to a Responses destination carries `reasoning_effort` as
 `reasoning.effort`; Responses ingress to an ordinary Chat destination carries
-the reverse through the same typed request IR and named-effort planner. Exact mappings preserve the
-literal and add no loss header. Planning uses the resolved route's private
+the reverse through the same typed request IR and effort planner. Exact mappings
+preserve the literal and add no loss header. Planning uses the resolved route's private
 canonical capability contract from the same pinned snapshot: unknown facts
 are neutral, while explicit unsupported facts or known enum mismatches become
 translation losses (strict rejects before I/O; lossy drops and reports).
 When `reasoning.supported=false`, requesting `none` removes the control exactly.
-Responses summaries and generated llama providers retain their pre-I/O reasoning
-refusal in both modes. Other reasoning controls and destinations retain their
-existing policies; native passthrough and private response-reasoning refusals
-are unchanged.
+Responses summaries and unknown-runtime generated providers retain their pre-I/O
+reasoning refusal in both modes. Other reasoning controls, destinations and
+private response-reasoning refusals retain their existing policies.
 
 History: a Gemini `FunctionResponse.response` object maps to a Responses
 `function_call_output` whose `output` keeps the entire object serialized
@@ -739,7 +755,7 @@ override inbound opt-ins and auth wins last.
 2. Translated responses carry the **public model name** as the downstream
    `model`/`modelVersion`; Python leaks the upstream model ID.
 3. Native same-protocol bodies are forwarded **byte-identical** when no alias
-   rewrite is needed; Python re-serializes JSON.
+   rewrite or confirmed llama.cpp effort mutation is needed; Python re-serializes JSON.
 4. Native upstream errors keep their **status and bytes** (Python: sanitized
    envelopes in some paths, e.g. Gemini/count errors are redacted there vs
    Go's opaque native preservation; count_tokens errors stay sanitized in

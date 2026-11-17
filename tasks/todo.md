@@ -223,9 +223,13 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze the working llama/Strata reasoning mapper and configured-capability
   contract: native null/setdefault/consume goldens, server-wide engine identity,
   mode-independent identity vs per-model props, and unknown cache-restored runtime.
-- [ ] Implement the shared literal mapper, native generated-provider exception,
-  reverse local effort cutover, and matching configured capability facts; keep
-  unknown-runtime refusal and bearer compatibility blocked.
+- [x] Integrate the shared literal mapper, native generated-provider exception,
+  reverse local effort cutover, and matching configured facts. Root fixed Python
+  engine-token whitespace and made both paths consume the shared literal mapper.
+  Five superseded capability fixtures migrated from stable-source goldens with
+  negative evidence retained; 20 independent mapper contracts integrated. Full
+  race (11 packages), vet, and 78 runner units pass; final external and review pending.
+  Unknown-runtime refusal and bearer compatibility remain blocked.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
