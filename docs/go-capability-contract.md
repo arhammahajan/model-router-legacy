@@ -1,6 +1,6 @@
 # Go capability-contract (M4 design freeze, source-grounded)
 
-Status: design only; no runtime implementation claimed.
+Status: root-reviewed first read-path slice; no runtime implementation claimed.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` and
 `git show HEAD:router_metadata/__init__.py` only. No live `router.toml` /
 env / credential / cache / log reads. Root-owned
@@ -119,7 +119,8 @@ All refs are `git show HEAD:<path>` output, read-only.
   `Route` object, `config.py:1064-1070`). Sourceproof consequence:
   overrides are keyed by canonical public route name, NOT per-alias and
   NOT by upstream model ID. An override for an unknown/canonical-miss
-  name parses but never applies (no error today; see open decision D3).
+  name parses but does not apply until that canonical name exists; no warning
+  or startup error is emitted. This permits later discovery of that name.
 - `normalize()`: explicit `false` at a `*.supported` parent suppresses
   dependent positives (effort values/defaults/mappings become null or
   false). Sparse-override relation repair prefers the explicit
@@ -179,7 +180,9 @@ entry = {"id": ..., "metadata": {**route.metadata, ...,
 
 ## 3. Frozen contract: smallest useful vertical read unit
 
-Admit FIRST (this slice enables, in order):
+First acceptance unit combines typed facts, override admission, snapshot-owned
+copies, and a working `/v1/models` renderer. Internal commits may be separate,
+but no type-only or unused config runtime is the delivered outcome:
 
 1. **U1 typed fact + provenance value type.** Go mirror of
    `{value, source, kind}` per leaf with kinds
@@ -190,8 +193,9 @@ Admit FIRST (this slice enables, in order):
    `{"value": null, "source": <origin-or-null>, "kind": "unknown"}`;
    explicit negative renders `false` with its evidence source/kind and
    (after normalize) suppressed dependents; never conflate null with
-   false. `conflicts` evidence retained in memory, omitted from cache
-   and listings (mirrors Python `_cache_contract` projection).
+   false. `conflicts` evidence remains visible in rendered listings:
+   `render()` deep-copies without stripping it. Cache projection is separate;
+   Go's route-only cache stores no contracts or conflict evidence.
 2. **U2 sparse override validation.** Port `FIELDS` table,
    `_flatten`, `validate_overrides`, `apply_overrides`, `_check_relations`,
    `normalize` exactly: unknown field/dotted key/empty object/bad value
@@ -205,11 +209,25 @@ Admit FIRST (this slice enables, in order):
    from registry-owned mono/wall times (`status.go:SourceEvent` pattern).
    No ambient stores, no per-bridge policy copies, no duplicated mutable
    facts, no extra worker-network read path.
-4. **U4 canonical renderer + listing.** Port `empty/go/llama/render`
-   per sections 1.1/1.2/1.5 and extend `/v1/models` entries with
-   `metadata.router = <rendered contract>` + `freshness`, keeping raw
-   display metadata verbatim beside it. Raw `metadata.router` from any
-   upstream row MUST be overwritten, never merged.
+4. **U4 canonical renderer + listing.** First port `empty/render` and extend
+   every listed route with `metadata.router = <rendered contract>`;
+   freshness belongs at `metadata.router.freshness.discovery`, not a new
+   top-level field. Use effective route dialect for configured transport facts,
+   with source freshness from the pinned registry snapshot. Preserve other raw
+   display metadata and exact numeric values. Raw `metadata.router` from any
+   source MUST be overwritten, never merged. Keep the existing list envelope,
+   ordering, auth, disabled filtering, `owned_by="model-router"`, and canonical
+   rows only. Full Python display-name/created/owner enrichment is later work.
+
+First-slice capability bases for static, catalog, llama, and restored routes
+are `empty(effectiveDialect)` plus validated operator overrides. This explicitly
+preserves unknown upstream support; it is not a claim that source enrichment
+is implemented. Catalog availability and llama reachability already have trusted
+registry freshness; neither becomes capability evidence. Later separately
+reviewed acquisition units port `go` and `llama` constructors from section 1.2,
+using source-owned observations, never opaque metadata. Keep non-null
+`catalog.metadata_source`, configured `context_fallback`, and non-empty llama
+`limit_overrides` startup-rejected until their acquisition units land.
 
 Startup-rejected dependencies (admit later, NOT silently): full bearer
 flag (`true` still rejected), typed request-effort mapping into
@@ -249,7 +267,7 @@ route name (`route.name`), shared by all its aliases (1.4 sourceproof).
   - Unknown vs unsupported: never-reported leaf advertises
     `value:null/kind:unknown`; reviewed-false advertises `false`;
     strict policy refuses unknown-required controls, lossy reports.
-  - Source x dest effort/loss matrix (ports `reasoning.plan_reasoning`
+  - Later effort unit: source x dest effort/loss matrix (ports `reasoning.plan_reasoning`
     outcomes): 4 ingress x 4 dest x llama for each published effort
     value incl `none/minimal/xhigh/maxabsent`; asserts exact /
     approximated / dropped per Python `reasoning.py`, incl
@@ -271,29 +289,32 @@ Muse/Gemini resource endpoints, YAML capability files, capability
 search, tools/production release posture, bearer session mechanics
 (F2-F8 of the compat doc), any upstream credential handling.
 
-## 7. Open decisions (bounded, reversible; root reviews)
+## 7. Root decisions and delivery order
 
-- D1 Unknown-effort request policy: default strict-refuse when the
-  route publishes no effort values (safe: no silent clamp). Reversible
-  per-route via explicit override publishing values.
-- D2 Override for unknown name: default warn-and-ignore (current
-  Python behavior preserves startup). Alternative: startup error;
-  root to choose before U2 implementation.
+- D1 Effort admission stays out of this read-path slice. The later enabled
+  Gemini compatibility carrier must reject an unpublished value with 400 per
+  `prepare_gemini_effort`, independently of strict/lossy policy. General typed
+  reasoning planning needs its own source/destination contract; do not invent
+  a universal unknown-effort policy here.
+- D2 Validate every override even when its name is absent or shadowed; retain
+  unknown-name overrides without a warning, matching source. Look up by the
+  resolved canonical public name so an alias key does not change policy.
 - D3 Static-route `_capabilities`: default none (renders
   `empty(dialect)`). Reversible: allow future reviewed static facts
   only via the same validated override path, never inline metadata.
 - D4 Cache: keep Go route-only v2 (no capability facts on disk);
-  capabilities rebuild from sources + file review each boot. Revisit
+  first-slice contracts rebuild from routing facts + config each boot. Revisit
   only with the Python `_cache_contract` projection + sanitizer port.
 
 ## 8. Report
 
 - Artifact: `docs/go-capability-contract.md` only (this file); base
   `1d03824`; no code/test/config edits, no children, no PR/push.
-- First concrete runtime unit: U1+U2 (typed fact/provenance value +
-  sparse override validation, pure functions, no I/O) — unlocks U3/U4
-  without touching generation or session paths.
+- First concrete runtime unit: U1-U4 together as a working canonical listing
+  with validated sparse overrides, unknown upstream facts, immutable ownership,
+  and snapshot-derived freshness. No generation/session behavior changes.
 - Dependencies: compat-doc F6 effort path needs U1-U4 + typed
   `Generation` effort field + `plan_reasoning` port; bearer full
   admission stays blocked until then.
-- Open: D1-D4 above.
+- Followups: reviewed catalog and llama acquisition, then typed request-effort
+  mappings and full bearer compatibility admission; no unused compat scaffold.
