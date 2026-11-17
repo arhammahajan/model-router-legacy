@@ -37,7 +37,8 @@
         }
       ],
       "reasoning_effort": "low",
-      "future_flag": true
+      "future_flag": true,
+      "future_count": 9007199254740993
     }
   },
   "expect": {
@@ -52,7 +53,8 @@
       "headers": {
         "authorization": "Bearer local-secret"
       },
-      "json_equal_request": true
+      "json_equal_request": true,
+      "exact_requests": 1
     },
     "client_body": {
       "paths": {
