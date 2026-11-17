@@ -2,6 +2,11 @@
 
 Status: implemented; independent boundary review accepted. The contract was
 frozen at `047b97c`; runtime integration starts at `861d2d0`.
+The sections below describe that discovery slice. The later limit-policy
+implementation admits explicit `context_fallback` and `limit_overrides`.
+An omitted fallback leaves unobserved context unknown, and empty override
+tables have no effect. See the current [Go configuration guide](../go/README.md).
+
 Persistence (`[discovery_cache]`), capability/limit enrichment, full model shapes,
 diagnostics detail, per-route `dialect`, `bearer_session_compat` stay deferred with
 startup rejection preserved.

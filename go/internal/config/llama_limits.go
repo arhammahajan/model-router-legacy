@@ -127,7 +127,9 @@ func parseLlamaLimits(tab map[string]any) (*int64, map[string]map[string]*int64,
 				nv := n
 				fields[key] = &nv
 			}
-			overrides[modelID] = fields
+			if len(fields) != 0 {
+				overrides[modelID] = fields
+			}
 		}
 		if len(overrides) == 0 {
 			overrides = nil

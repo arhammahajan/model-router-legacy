@@ -59,12 +59,14 @@ func TestLimitsIdentityRotationAndDefault(t *testing.T) {
 	cfg := mustLoadCfg(t, base)
 	store := NewCacheStore(cfg, router.NewRegistry(cfg))
 	baseline := store.identity
-	// Absent vs empty overrides share the baseline digest.
-	emptyPath := limCacheCfg(t, t.TempDir(), "[llama_cpp.limit_overrides]\n")
-	emptyCfg := mustLoadCfg(t, emptyPath)
-	emptyCfg.DiscoveryCache = cfg.DiscoveryCache
-	if got := cacheIdentity(emptyCfg); got != baseline {
-		t.Fatal("empty overrides must preserve the baseline identity")
+	// Empty outer and inner tables omit the same facts as absent policy.
+	for _, declaration := range []string{"[llama_cpp.limit_overrides]\n", "[llama_cpp.limit_overrides.m]\n"} {
+		emptyPath := limCacheCfg(t, t.TempDir(), declaration)
+		emptyCfg := mustLoadCfg(t, emptyPath)
+		emptyCfg.DiscoveryCache = cfg.DiscoveryCache
+		if got := cacheIdentity(emptyCfg); got != baseline {
+			t.Fatalf("empty overrides must preserve the baseline identity: %s", declaration)
+		}
 	}
 	// Explicit fallback rotates.
 	dir2 := t.TempDir()

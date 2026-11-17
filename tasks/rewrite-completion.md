@@ -23,8 +23,9 @@ in `todo.md`; the current work is tracked here and in
 - [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
   supplied-value validation and key overrides. Independent config/CLI review
   found no reachable issues; regressions pass under race detection.
-- [ ] Complete review of explicit llama fallback and per-model limit overrides.
-  The runtime and an HTTP listing case verify precedence and provenance.
+- [x] Publish explicit llama fallback and per-model limit overrides. The HTTP
+  listing case verifies precedence and provenance, and independent review
+  verified snapshot and cache behavior.
 - [x] Verify exact token counting and diagnostics admission. Existing transport
   and HTTP tests cover explicit disable, undeclared providers, invalid upstream
   counts, and diagnostics authorization and redaction.
