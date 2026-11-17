@@ -313,7 +313,7 @@ func TestCanceledStartupNeverPublishes(t *testing.T) {
 	before := reg.Current()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	st := store.StartupRestore(ctx, nil)
+	st := store.Restore(ctx, nil)
 	if st.Load != CacheSkipped {
 		t.Fatalf("canceled must skip: %+v", st)
 	}

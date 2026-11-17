@@ -108,7 +108,7 @@ func run(args []string) int {
 		// 0/1 exit/payload shapes.
 		if store != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			store.StartupRestore(ctx, llamaWorker)
+			store.Restore(ctx, llamaWorker)
 			cancel()
 		}
 		if catWorker != nil {
@@ -141,7 +141,7 @@ func run(args []string) int {
 	// deadline; on cancel/timeout the load is skipped with an empty seed.
 	if store != nil {
 		store.Start()
-		store.StartupRestore(sigCtx, llamaWorker)
+		store.Restore(sigCtx, llamaWorker)
 	}
 	if catWorker != nil {
 		// Startup inventory: exactly one attempt, even when
