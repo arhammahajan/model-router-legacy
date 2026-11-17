@@ -32,9 +32,13 @@ in `todo.md`; the current work is tracked here and in
 
 - [x] Review a shared reversible tool-plan design with closed semantic types.
 - [ ] Implement namespace identity restoration across definitions, history,
-  choices, returned calls and streams. Implementation and independent fixtures
-  are in progress for Responses ingress to all three foreign backends.
+  choices, returned calls and streams. The Responses ingress runtime covers all
+  three foreign backends. The independent review finding on namespaced allowed
+  tools is fixed. The independent HTTP fixture set is pending integration.
 - [ ] Implement custom/freeform tool codecs with explicit grammar losses.
+  Chat to Responses now carries native custom definitions, grammars, calls and
+  results. Complete and streamed HTTP cases pass, including truncation before
+  a call is complete. Independent review and other bridge mappings are pending.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
