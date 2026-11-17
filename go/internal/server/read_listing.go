@@ -262,19 +262,22 @@ func (s *Server) writeIndex(w http.ResponseWriter) {
 
 func geminiResourceFor(row listingRow) map[string]any {
 	m := map[string]any{
-		"name":         "models/" + row.name,
-		"baseModelId":  row.name,
-		"displayName":  row.display,
-		"description":  fmt.Sprintf("Routed to provider '%s' (%s) by model-router.", row.providerName, row.eff),
+		"name":                       "models/" + row.name,
+		"baseModelId":                row.name,
+		"displayName":                row.display,
+		"description":                fmt.Sprintf("Routed to provider '%s' (%s) by model-router.", row.providerName, row.eff),
 		"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"},
 	}
 	if v, ok := row.contract.Get("limits.max_input_tokens"); ok {
-		if n, ok := v.Int(); ok {
+		if n, ok := v.Int(); ok && n != 0 {
 			m["inputTokenLimit"] = n
 		}
-	} else if v, ok := row.contract.Get("limits.context_window"); ok {
-		if n, ok := v.Int(); ok {
-			m["inputTokenLimit"] = n
+	}
+	if _, hasInput := m["inputTokenLimit"]; !hasInput {
+		if v, ok := row.contract.Get("limits.context_window"); ok {
+			if n, ok := v.Int(); ok {
+				m["inputTokenLimit"] = n
+			}
 		}
 	}
 	if v, ok := row.contract.Get("limits.max_output_tokens"); ok {
@@ -506,4 +509,3 @@ func (s *Server) serveGeminiGetDispatch(w http.ResponseWriter, r *http.Request) 
 	}
 	return true, s.serveGeminiGet(w, r, kind, name)
 }
-
