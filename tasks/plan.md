@@ -265,13 +265,16 @@ rendering null; no review findings remain. Final 360/360 external cases,
 Reviewed catalog acquisition and provenance contract is frozen: exact-ID and
 dialect gates, config-owned offline asset validation, immutable source evidence,
 review TTL independent of availability refresh, and route-only cache identity.
-Implementation and independent HTTP contracts are delegated; runtime integration
-is pending.
+Implementation is delegated and 16 independent HTTP contracts are integrated:
+14 opt-in cases are red at config admission, one availability-source case is
+red on new provenance fields, and one opt-out control passes. Runner units
+remain 78/78 green; runtime integration is pending.
 Catalog/llama capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
-The accepted baseline passes 360 external cases plus 78 runner units; the
-runner remains the source of truth for totals.
+The accepted baseline passes 360 external cases plus 78 runner units; the 16
+catalog acquisition cases form a separate pending partition. The runner remains
+the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

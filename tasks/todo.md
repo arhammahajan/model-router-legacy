@@ -185,8 +185,11 @@ Architecture correction (priority before further feature expansion):
   explicit source opt-in, exact-ID/dialect gates, immutable bundled evidence,
   independent review TTL, original availability timestamps, route-only cache.
 - [ ] Implement reviewed catalog acquisition and independent HTTP contracts;
-  implementation and fixture workers are delegated. No acquisition runtime
-  is integrated yet; llama acquisition and effort admission remain separate.
+  implementation is delegated; 16 independent fixtures are integrated.
+  Root verified 14 fast config-admission reds and the passing opt-out HTTP
+  control; the availability-source control is red on its new source fields.
+  Runner units pass 78/78. No acquisition runtime is integrated yet; llama
+  acquisition and effort admission remain separate.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
