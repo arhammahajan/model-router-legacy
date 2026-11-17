@@ -170,10 +170,14 @@ Architecture correction (priority before further feature expansion):
   source endpoint/token-case/key/hash/precedence corrections are reviewed.
   Root selected capability-first sequencing: raw metadata cannot authorize
   effort; no unused compatibility runtime behind a rejected flag.
-- [ ] Freeze trusted capability facts, sparse overrides, and canonical model
-  contract read paths, with a separate typed effort mapping unit. Design is
-  delegated; bearer compatibility remains startup-rejected until its full
-  enabled path is supported and reviewed.
+- [x] Freeze trusted capability facts, sparse overrides, and canonical model
+  contract read paths. First acceptance unit delivers a working listing,
+  unknown upstream facts, validated overrides, and snapshot freshness together;
+  conflict evidence remains visible and raw metadata.router is never trusted.
+- [ ] Implement canonical capability listing and independent HTTP contracts;
+  implementation and fixtures are delegated. Source capability acquisition
+  and typed effort mapping are separate followups; bearer compatibility stays
+  startup-rejected until its full enabled path is supported and reviewed.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
