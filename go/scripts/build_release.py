@@ -46,6 +46,13 @@ def main() -> None:
         parser.error("version must be a short filename-safe label")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    targets = sorted(set(args.target or TARGETS))
+    expected_files = {"manifest.json", "SHA256SUMS"} | {
+        f"model-router-go-{args.version}-{target.replace('/', '-')}.tar.gz"
+        for target in targets
+    }
+    if any(path.name not in expected_files for path in out.iterdir()):
+        parser.error("output contains another release or target set; use an empty directory")
     env = dict(os.environ, CGO_ENABLED="0", GOENV="off", GOFLAGS="",
                GOTOOLCHAIN="local", GOWORK="off", GOPROXY="off", GOSUMDB="off")
     # Never make a foreign-architecture go executable try to run on this host.
@@ -70,7 +77,7 @@ def main() -> None:
     }
     with tempfile.TemporaryDirectory(prefix=".release-", dir=out) as directory:
         staging = Path(directory)
-        for target in sorted(set(args.target or TARGETS)):
+        for target in targets:
             goos, goarch = target.split("/")
             build_env = dict(env, GOOS=goos, GOARCH=goarch, GOAMD64="v1")
             binary = staging / "model-router-go"

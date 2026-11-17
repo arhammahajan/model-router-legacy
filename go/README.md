@@ -924,13 +924,15 @@ python3 conformance/test_run.py                          # 78 runner tests
 Development archives are built separately from deployment:
 
 ```bash
-python3 scripts/build_release.py --go go --version 0.1.0-dev --out ../dist/go
-python3 scripts/check_release.py ../dist/go/model-router-go-0.1.0-dev-linux-amd64.tar.gz --version 0.1.0-dev
+python3 scripts/build_release.py --go go --version 0.1.0-dev --out ../dist/go/0.1.0-dev
+python3 scripts/check_release.py ../dist/go/0.1.0-dev/model-router-go-0.1.0-dev-linux-amd64.tar.gz --version 0.1.0-dev
 ```
 
 The builder uses cached dependencies only and emits deterministic tarballs,
 `SHA256SUMS`, and a source/toolchain manifest for Linux/macOS amd64/arm64.
-Select `--target OS/ARCH` to build one target. Run the smoke checker with the
+Select `--target OS/ARCH` to build one target. Use a separate output directory
+for each version and target set; mixed outputs are rejected rather than silently
+leaving stale archives. Run the smoke checker with the
 archive matching your host; it extracts and executes the packaged binary with
 an isolated HOME/XDG and dummy config. The Linux amd64 archive passed this check
 locally, and repeated builds produced identical archive bytes. Other targets
