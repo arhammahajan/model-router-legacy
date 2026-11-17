@@ -1,5 +1,5 @@
 {
-  "_comment": "Deferred llama acquisition: reachable server with support-claiming /props still renders unknown in the first slice. /props is evidence for a later unit, not this listing.",
+  "_comment": "Llama acquisition now reports usable upstream observations. This migrates the earlier empty-base assertions while preserving unknown Go effort conversion: no configured enum, default, toggle, or budget mapping.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.expup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"explicit-secret\"\n\n[[models]]\nname = \"m-exp\"\nprovider = \"expup\"\nmodel = \"explicit-up\"\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
   "expect": {
     "client_body": {
@@ -14,13 +14,32 @@
         "data.1.metadata.label": "la",
         "data.1.metadata.n": 9007199254740993,
         "data.1.metadata.router.freshness.discovery.stale": false,
-        "data.1.metadata.router.modalities.input.image.value": null,
-        "data.1.metadata.router.reasoning.effort.supported.value": null,
+        "data.1.metadata.router.modalities.input.image.value": true,
+        "data.1.metadata.router.reasoning.effort.supported.value": true,
         "data.1.metadata.router.schema_version": 1,
-        "data.1.metadata.router.streaming.value": null,
-        "data.1.metadata.router.tools.supported.kind": "unknown",
-        "data.1.metadata.router.tools.supported.value": null,
-        "data.1.owned_by": "model-router"
+        "data.1.metadata.router.streaming.value": true,
+        "data.1.metadata.router.tools.supported.kind": "reported",
+        "data.1.metadata.router.tools.supported.value": true,
+        "data.1.owned_by": "model-router",
+        "data.1.metadata.router.modalities.input.image.kind": "reported",
+        "data.1.metadata.router.modalities.input.image.source": "llama.props.modalities.vision",
+        "data.1.metadata.router.reasoning.effort.supported.kind": "reported",
+        "data.1.metadata.router.reasoning.effort.supported.source": "llama.props.chat_template_caps.supports_reasoning_effort",
+        "data.1.metadata.router.streaming.kind": "inferred",
+        "data.1.metadata.router.streaming.source": "llama.props.default_generation_settings.params.stream",
+        "data.1.metadata.router.tools.supported.source": "llama.props.chat_template_caps.supports_tools/supports_tool_calls",
+        "data.1.metadata.router.reasoning.effort.values.value": null,
+        "data.1.metadata.router.reasoning.effort.values.kind": "unknown",
+        "data.1.metadata.router.reasoning.effort.default.value": null,
+        "data.1.metadata.router.reasoning.effort.default.kind": "unknown",
+        "data.1.metadata.router.reasoning.toggle.supported.value": null,
+        "data.1.metadata.router.reasoning.toggle.supported.kind": "unknown",
+        "data.1.metadata.router.reasoning.budget.supported.value": null,
+        "data.1.metadata.router.reasoning.budget.supported.kind": "unknown",
+        "data.1.metadata.router.reasoning.effort.native_parameter.value": {
+          "protocol": "openai-chat",
+          "path": "reasoning_effort"
+        }
       }
     },
     "status": 200,
