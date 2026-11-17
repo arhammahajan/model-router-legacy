@@ -70,6 +70,21 @@ func (p PlannedEffort) Budget() (int64, bool) {
 	return p.budget, true
 }
 
+// EffortTarget is the closed planning destination. Chat covers ordinary
+// and local Chat routes; Responses covers ordinary and local Responses
+// routes; Anthropic is the explicit bearer-compat unsupported-loss policy
+// (validated carrier diagnosed dropped, never an adapter approximation).
+type EffortTarget int
+
+const (
+	// TargetChat plans for a Chat destination.
+	TargetChat EffortTarget = iota
+	// TargetResponses plans for a Responses destination.
+	TargetResponses
+	// TargetAnthropic is the terminal compat dropped-loss policy.
+	TargetAnthropic
+)
+
 // RouteScope selects the planning policy for one request. Ordinary covers
 // every non-local route. Local carries the pinned server runtime: LlamaCpp
 // maps recognized levels to native controls, Strata reuses ordinary named
@@ -79,41 +94,48 @@ func (p PlannedEffort) Budget() (int64, bool) {
 // selects the Responses destination policy: Named levels stay literal even
 // on LlamaCpp, Off stays a Named "none", and explicit budgets always drop
 // (the Responses encoder admits only Named/Absent, so a Budget target
-// would be internal misuse).
+// would be internal misuse). Anthropic selects the terminal compat policy:
+// every present intent drops as a diagnosed loss with the static compat
+// header origin, strict refuses pre-I/O, lossy continues without a control.
 type RouteScope struct {
-	Local     bool
-	Runtime   capability.LocalRuntime
-	Responses bool
+	Local   bool
+	Runtime capability.LocalRuntime
+	Target  EffortTarget
 }
 
 // OrdinaryRoute plans a Chat-destination request with no local runtime.
-func OrdinaryRoute() RouteScope { return RouteScope{} }
+func OrdinaryRoute() RouteScope { return RouteScope{Target: TargetChat} }
 
 // LocalRoute plans a Chat-destination request for a generated provider
 // with the pinned runtime.
 func LocalRoute(rt capability.LocalRuntime) RouteScope {
-	return RouteScope{Local: true, Runtime: rt}
+	return RouteScope{Local: true, Runtime: rt, Target: TargetChat}
 }
 
 // OrdinaryResponsesRoute plans a Responses-destination request with no
 // local runtime.
-func OrdinaryResponsesRoute() RouteScope { return RouteScope{Responses: true} }
+func OrdinaryResponsesRoute() RouteScope { return RouteScope{Target: TargetResponses} }
 
 // LocalResponsesRoute plans a Responses-destination request for a
 // generated provider with the pinned runtime.
 func LocalResponsesRoute(rt capability.LocalRuntime) RouteScope {
-	return RouteScope{Local: true, Runtime: rt, Responses: true}
+	return RouteScope{Local: true, Runtime: rt, Target: TargetResponses}
 }
+
+// CompatAnthropicRoute plans a bearer-compat carrier for the Anthropic
+// destination: the terminal diagnosed dropped-loss policy. No local runtime
+// mapping applies and no adapter budget is invented.
+func CompatAnthropicRoute() RouteScope { return RouteScope{Target: TargetAnthropic} }
 
 func droppedEffortLoss(field, reason string) Loss {
 	return Loss{Field: field, Reason: reason, Action: "dropped"}
 }
 
-// PlanEffort plans one validated intent for either OpenAI destination from
-// the canonical trusted capability facts. It is the single generalized
-// planner for ordinary named effort, Off, explicit budgets and local
-// native controls; there are no pair-owned gates. Branch ordering mirrors
-// Python reasoning.plan_reasoning: reasoning.supported=false first (Off
+// PlanEffort plans one validated intent for the OpenAI destinations and the
+// bearer-compat Anthropic terminal policy from the canonical trusted
+// capability facts. It is the single generalized planner for ordinary named
+// effort, Off, explicit budgets and local native controls; there are no
+// pair-owned gates. Branch ordering mirrors Python reasoning.plan_reasoning: reasoning.supported=false first (Off
 // strips exactly), then the Unobserved local-runtime gate (present intent
 // drops; absent bypasses), then Off's toggle gate (LlamaCpp maps directly
 // for Chat, otherwise ordinary/Strata effort/enum checks), then explicit
@@ -130,6 +152,13 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return AbsentEffort(), nil
 	}
 	origin := intent.Origin()
+
+	// Bearer-compat Anthropic terminal policy: the validated carrier is
+	// diagnosed dropped with the static compat header origin. No adapter
+	// approximation and no model-name heuristic is inferred.
+	if scope.Target == TargetAnthropic {
+		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "no reviewed Anthropic wire mapping; adapter approximation not ported")}
+	}
 
 	if caps.Supported != nil && !*caps.Supported {
 		if intent.IsNone() {
@@ -154,7 +183,7 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		// LlamaCpp Chat maps Off directly to the native toggle. Every
 		// other combination (ordinary/Strata Chat, any Responses
 		// including LlamaCpp) checks effort/enum and emits Named "none".
-		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && !scope.Responses {
+		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && scope.Target == TargetChat {
 			return OffEffortTarget(), nil
 		}
 		if caps.EffortSupported != nil && !*caps.EffortSupported {
@@ -179,7 +208,7 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		// Explicit budgets render only on confirmed LlamaCpp Chat.
 		// Ordinary Chat, Strata Chat and every Responses destination
 		// drop with a diagnosed loss (never silent, never 500 misuse).
-		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && !scope.Responses {
+		if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp && scope.Target == TargetChat {
 			return BudgetEffortTarget(budget), nil
 		}
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "native thinking budget requires a native route")}
@@ -194,7 +223,7 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 	}
 	// Responses destinations always keep the literal (even on LlamaCpp):
 	// the Responses encoder admits only Named/Absent.
-	if scope.Responses {
+	if scope.Target == TargetResponses {
 		return NamedEffortTarget(level), nil
 	}
 	if scope.Local && scope.Runtime == capability.RuntimeLlamaCpp {

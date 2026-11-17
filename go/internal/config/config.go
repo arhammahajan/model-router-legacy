@@ -84,7 +84,7 @@ type Server struct {
 	HeaderReadTimeout   float64
 	BodyReadTimeout     float64
 	WriteTimeout        float64
-	BearerSessionCompat bool // always false: enabled bearer_session_compat is rejected
+	BearerSessionCompat bool // opt-in bearer-session compatibility (requires zero effective API keys)
 }
 
 // Retry holds the [retry] table.
@@ -791,12 +791,10 @@ func fillServer(srv *Server, t map[string]any) error {
 		if !ok {
 			return fmt.Errorf("server.bearer_session_compat must be boolean")
 		}
-		if b {
-			return fmt.Errorf("server.bearer_session_compat=true is not implemented in this build " +
-				"(harness session helpers are a later milestone); remove it or set false. " +
-				"Unauthenticated access is already available via auth_mode = \"none\"")
+		if b && len(srv.APIKeys) > 0 {
+			return fmt.Errorf("server.bearer_session_compat requires unauthenticated client access")
 		}
-		srv.BearerSessionCompat = false
+		srv.BearerSessionCompat = b
 	}
 	return nil
 }

@@ -569,26 +569,49 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	dest := model.EffectiveDialect(provider)
 	translated := dest != config.DialectOpenAIChat
-	sess, effBody, serr := prepareSession(provider, r.Header, body, translated)
+	// Opt-in compat pre-step (Chat generation POST only, after the body
+	// and model checks above): strip a marked token, inject the native
+	// candidate and merge leading plain systems. Unmarked inputs pass
+	// through untouched.
+	compatHdr := r.Header
+	if s.cfg.Server.BearerSessionCompat {
+		newBody, newHdr, cerr := router.PrepareChatCompat(r.Header, body)
+		if cerr != nil {
+			status = cerr.Status
+			s.writeChatError(w, *cerr)
+			return
+		}
+		body = newBody
+		compatHdr = newHdr
+	}
+	sess, effBody, serr := prepareSession(provider, compatHdr, body, translated, router.NoCompatFallback())
 	if serr != nil {
 		status = serr.Status
 		s.writeChatError(w, *serr)
 		return
 	}
 	if dest == config.DialectOpenAIChat {
-		status = s.serveNative(w, r.WithContext(ctx), provider, model, effBody, sess, snap)
+		r2 := r.WithContext(ctx)
+		r2.Header = compatHdr
+		status = s.serveNative(w, r2, provider, model, effBody, sess, snap)
 		return
 	}
 	if dest == config.DialectAnthropic {
-		status = s.serveTranslated(w, r.WithContext(ctx), provider, model, effBody, sess)
+		r2 := r.WithContext(ctx)
+		r2.Header = compatHdr
+		status = s.serveTranslated(w, r2, provider, model, effBody, sess)
 		return
 	}
 	if dest == config.DialectOpenAIResponses {
-		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, effBody, sess, snap)
+		r2 := r.WithContext(ctx)
+		r2.Header = compatHdr
+		status = s.serveChatToResponses(w, r2, provider, model, effBody, sess, snap)
 		return
 	}
 	if dest == config.DialectGemini {
-		status = s.serveChatToGemini(w, r.WithContext(ctx), provider, model, effBody, sess)
+		r2 := r.WithContext(ctx)
+		r2.Header = compatHdr
+		status = s.serveChatToGemini(w, r2, provider, model, effBody, sess)
 		return
 	}
 	status = 400

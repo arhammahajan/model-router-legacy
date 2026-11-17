@@ -120,17 +120,22 @@ func consumePromptCacheKey(body []byte) []byte {
 
 // PrepareSession selects the request's conversation identity and prepares
 // the effective ingress body. translated reports whether the route bridges
-// dialects (native routes preserve the body byte-for-byte).
+// dialects (native routes preserve the body byte-for-byte). fb is the final
+// typed Gemini compat fallback: it wins only when no earlier candidate won
+// and is validated only then. An explicit empty source list disables native
+// header selection but never body or fallback selection; chat injection
+// arrives as a native header candidate, never as fallback.
 //
 // Order: explicit configured destination header first, configured native
-// sources in order, optional body prompt_cache_key last. Every reviewed
-// native header is validated even when it loses or native selection is
-// disabled ([]): duplicates (including case variants) and invalid values
-// fail closed with value-free 400s. Connection-nominated headers are
-// skipped. Missing identity is omitted or rejected per session_missing.
-// Without session_header the body and headers pass through untouched: no
-// arbitrary identity is forwarded and none is inferred.
-func PrepareSession(p *config.Provider, hdr http.Header, body []byte, translated bool) (Session, []byte, *protocol.RouterError) {
+// sources in order, optional body prompt_cache_key last, compat fallback
+// last. Every reviewed native header is validated even when it loses or
+// native selection is disabled ([]): duplicates (including case variants)
+// and invalid values fail closed with value-free 400s.
+// Connection-nominated headers are skipped. Missing identity is omitted or
+// rejected per session_missing. Without session_header the body and headers
+// pass through untouched: no arbitrary identity is forwarded and none is
+// inferred.
+func PrepareSession(p *config.Provider, hdr http.Header, body []byte, translated bool, fb CompatFallback) (Session, []byte, *protocol.RouterError) {
 	if p == nil || p.SessionHeader == "" {
 		return Session{}, body, nil
 	}
@@ -200,6 +205,13 @@ func PrepareSession(p *config.Provider, hdr http.Header, body []byte, translated
 				found = true
 			}
 		}
+	}
+	if !found && fb.Has {
+		if !validSessionValue(fb.ID) {
+			return Session{}, nil, invalid
+		}
+		winner = fb.ID
+		found = true
 	}
 	if !found {
 		if p.SessionMissing == "reject" {

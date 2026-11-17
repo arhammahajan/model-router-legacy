@@ -9,6 +9,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -39,7 +40,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
-	sess, effBody, serr := prepareSession(p.provider, r.Header, p.body, mode != "native")
+	sess, effBody, serr := prepareSession(p.provider, r.Header, p.body, mode != "native", router.NoCompatFallback())
 	if serr != nil {
 		status = serr.Status
 		s.writeIngressError(w, config.DialectAnthropic, *serr)

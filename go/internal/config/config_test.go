@@ -363,16 +363,52 @@ func TestAPIKeysDeduped(t *testing.T) {
 	}
 }
 
-func TestBearerSessionCompatRejected(t *testing.T) {
+func TestBearerSessionCompatAdmission(t *testing.T) {
 	t.Setenv("TEST_UP_KEY_M2", "dummy")
+	// true with zero effective keys is admitted (auth_mode none, no env keys).
 	body := strings.Replace(minimal, "allow_dynamic_routes = false",
 		"allow_dynamic_routes = false\nbearer_session_compat = true", 1)
-	_, err := Load(writeCfg(t, body))
-	if err == nil {
-		t.Fatalf("enabled bearer_session_compat must be rejected, not silently accepted")
+	cfg, err := Load(writeCfg(t, body))
+	if err != nil {
+		t.Fatalf("keyless bearer_session_compat=true must be admitted: %v", err)
 	}
-	if !strings.Contains(err.Error(), "milestone") {
-		t.Fatalf("rejection must carry migration guidance: %v", err)
+	if !cfg.Server.BearerSessionCompat {
+		t.Fatalf("flag must be stored true")
+	}
+	// true with any effective key fails value-free. auth_mode none ignores
+	// the environment, so exercise the env path without auth_mode none.
+	t.Setenv("MODEL_ROUTER_API_KEY", "env-key")
+	envBody := strings.Replace(body, "auth_mode = \"none\"\n", "", 1)
+	if _, err := Load(writeCfg(t, envBody)); err == nil {
+		t.Fatalf("compat true with an env key must fail")
+	} else if strings.Contains(err.Error(), "env-key") {
+		t.Fatalf("startup failure must be value-free: %v", err)
+	}
+}
+
+func TestBearerSessionCompatRejectsConfiguredKeys(t *testing.T) {
+	t.Setenv("TEST_UP_KEY_M2", "dummy")
+	keyed := strings.Replace(minimal, "auth_mode = \"none\"",
+		"auth_mode = \"none\"\napi_keys = [\"k1\"]", 1)
+	keyed = strings.Replace(keyed, "allow_dynamic_routes = false",
+		"allow_dynamic_routes = false\nbearer_session_compat = true", 1)
+	if _, err := Load(writeCfg(t, keyed)); err == nil {
+		t.Fatalf("compat true with configured keys must fail")
+	} else if strings.Contains(err.Error(), "k1") {
+		t.Fatalf("startup failure must be value-free: %v", err)
+	}
+	// Non-boolean stays a type error.
+	bad := strings.Replace(minimal, "allow_dynamic_routes = false",
+		"allow_dynamic_routes = false\nbearer_session_compat = \"yes\"", 1)
+	if _, err := Load(writeCfg(t, bad)); err == nil {
+		t.Fatalf("non-boolean compat must fail")
+	}
+	// false with keys keeps the 477 baseline.
+	t.Setenv("MODEL_ROUTER_API_KEY", "env-key")
+	off := strings.Replace(minimal, "auth_mode = \"none\"",
+		"auth_mode = \"required\"", 1)
+	if _, err := Load(writeCfg(t, off)); err != nil {
+		t.Fatalf("compat-off baseline with keys must load: %v", err)
 	}
 }
 

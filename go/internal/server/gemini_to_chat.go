@@ -37,13 +37,22 @@ import (
 // data:{error:google.rpc.Status} frame (no [DONE], no invented STOP or
 // usage), and the array terminates without the closing ']' so the client
 // detects truncation instead of reading a manufactured success.
-func (s *Server) serveGeminiToChat(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session, snap *router.Snapshot) int {
+func (s *Server) serveGeminiToChat(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session, snap *router.Snapshot, compatEffort protocol.ReasoningIntent) int {
 	lim := protocol.DefaultLimits()
 	stream := call.method == "streamGenerateContent"
 	gen, losses, rerr := protocol.DecodeGeminiRequest(body, call.name, stream, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
+	}
+	if compatEffort.IsPresent() && gen.Reasoning.IsPresent() {
+		rerr := protocol.RouterError{Status: 400, Code: protocol.CodeInvalidGeneration, Msg: "Router effort cannot be combined with Gemini thinking controls"}
+		s.writeIngressError(w, config.DialectGemini, rerr)
+		return rerr.Status
+	}
+	intent := gen.Reasoning
+	if compatEffort.IsPresent() {
+		intent = compatEffort
 	}
 	// One pinned snapshot supplies route, provider and canonical
 	// capability facts: plan the closed Gemini intent through the shared
@@ -56,7 +65,7 @@ func (s *Server) serveGeminiToChat(w http.ResponseWriter, r *http.Request, p *co
 	if snap.HasLlamaProvider(p.Name) {
 		scope = protocol.LocalRoute(snap.LlamaRuntime(p.Name))
 	}
-	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, scope)
+	planned, planLosses := protocol.PlanEffort(intent, caps, scope)
 	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {

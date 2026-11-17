@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
+	"github.com/model-router/model-router-go/internal/router"
 	"github.com/model-router/model-router-go/internal/transport"
 )
 
@@ -215,9 +217,27 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		fail(derr.Status, *derr)
 		return
 	}
+	// Opt-in compat pre-step (Gemini generation POST only): collect
+	// carrier tokens, consume sessionId and validate/mutate the effort
+	// carrier against the SAME pinned snapshot used for planning below.
+	// Headers stay intact; the fallback threads into session selection.
+	var fb router.CompatFallback
+	compatEffort := protocol.AbsentReasoning()
+	if s.cfg.Server.BearerSessionCompat {
+		contract := snap.RequestCapability(model, provider)
+		published := capability.ReasoningFor(contract).EffortValues
+		newBody, newFb, newEffort, cerr := router.PrepareGeminiCompat(r.Header, r.URL.Query()["key"], body, published, dest)
+		if cerr != nil {
+			fail(cerr.Status, *cerr)
+			return
+		}
+		body = newBody
+		fb = newFb
+		compatEffort = newEffort
+	}
 	// One shared affinity prep for the native and all three Gemini bridges:
 	// select the identity and consume prompt_cache_key on translated routes.
-	sess, effBody, serr := prepareSession(provider, r.Header, body, mode != "native")
+	sess, effBody, serr := prepareSession(provider, r.Header, body, mode != "native", fb)
 	if serr != nil {
 		fail(serr.Status, *serr)
 		return
@@ -229,21 +249,21 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		// neither. The auth, query allowlist, deadline, generation slot
 		// and body handling above are shared with the native path.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt, sess, snap)
+		status = s.serveGeminiToChat(w, r, provider, model, body, call, alt, sess, snap, compatEffort)
 		return
 	}
 	if mode == "gemini_to_responses" {
 		// Same shared preamble as the Chat bridge: URL-owned model/method,
 		// auth, query allowlist, deadline, generation slot and body.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt, sess, snap)
+		status = s.serveGeminiToResponses(w, r, provider, model, body, call, alt, sess, snap, compatEffort)
 		return
 	}
 	if mode == "gemini_to_anthropic" {
 		// Same shared preamble: URL-owned model/method, auth, query
 		// allowlist, deadline, generation slot and body.
 		r = r.WithContext(ctx)
-		status = s.serveGeminiToAnthropic(w, r, provider, model, body, call, alt, sess)
+		status = s.serveGeminiToAnthropic(w, r, provider, model, body, call, alt, sess, compatEffort)
 		return
 	}
 	if mode != "native" {

@@ -33,7 +33,7 @@ func hdr(pairs ...string) http.Header {
 
 func mustOK(t *testing.T, p *config.Provider, h http.Header, body string, translated bool) (Session, []byte) {
 	t.Helper()
-	sess, eff, rerr := PrepareSession(p, h, []byte(body), translated)
+	sess, eff, rerr := PrepareSession(p, h, []byte(body), translated, NoCompatFallback())
 	if rerr != nil {
 		t.Fatalf("unexpected error %+v", rerr)
 	}
@@ -42,7 +42,7 @@ func mustOK(t *testing.T, p *config.Provider, h http.Header, body string, transl
 
 func mustFail(t *testing.T, p *config.Provider, h http.Header, body string, translated bool, code string) {
 	t.Helper()
-	_, _, rerr := PrepareSession(p, h, []byte(body), translated)
+	_, _, rerr := PrepareSession(p, h, []byte(body), translated, NoCompatFallback())
 	if rerr == nil {
 		t.Fatalf("want %s, got success", code)
 	}
@@ -203,10 +203,10 @@ func TestSessionNoPolicyPassthrough(t *testing.T) {
 
 func TestSessionErrorsCarryNoValues(t *testing.T) {
 	p := testProvider()
-	_, _, rerr := PrepareSession(p, hdr("Session-Id", "sekretABC"), []byte(`{"model":"m"}`), false)
+	_, _, rerr := PrepareSession(p, hdr("Session-Id", "sekretABC"), []byte(`{"model":"m"}`), false, NoCompatFallback())
 	_ = rerr
 	// Duplicate path message check happens via code; assert messages are static.
-	_, _, dup := PrepareSession(p, hdr("Session-Id", "sekretABC", "SESSION-ID", "sekretABC"), []byte(`{"model":"m"}`), false)
+	_, _, dup := PrepareSession(p, hdr("Session-Id", "sekretABC", "SESSION-ID", "sekretABC"), []byte(`{"model":"m"}`), false, NoCompatFallback())
 	if strings.Contains(dup.Msg, "sekretABC") {
 		t.Fatalf("error must not echo identity value: %q", dup.Msg)
 	}

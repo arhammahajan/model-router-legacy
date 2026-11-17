@@ -5,7 +5,8 @@ package protocol
 // was supplied. Named carries a literal effort string; Gemini levels use
 // the reviewed minimal/low/medium/high vocabulary. Off disables thinking (Gemini
 // budget 0, or Chat/Responses "none"). Budget carries an explicit positive
-// thinking budget (Gemini thinkingBudget > 0 only). Private fields prevent
+// thinking budget (Gemini thinkingBudget > 0 only). Compat carries a
+// bearer-compat header effort for non-Gemini destinations. Private fields prevent
 // forging invalid controls outside the validated constructors.
 type EffortOrigin int
 
@@ -18,6 +19,8 @@ const (
 	GeminiBudgetOrigin
 	// GeminiLevelOrigin is the Gemini thinkingLevel source path.
 	GeminiLevelOrigin
+	// CompatEffortOrigin is the bearer-compat "x-model-router-reasoning-effort" source path.
+	CompatEffortOrigin
 )
 
 // Path returns the static source path for diagnostics and loss fields.
@@ -31,6 +34,8 @@ func (o EffortOrigin) Path() string {
 		return "generationConfig.thinkingConfig.thinkingBudget"
 	case GeminiLevelOrigin:
 		return "generationConfig.thinkingConfig.thinkingLevel"
+	case CompatEffortOrigin:
+		return "x-model-router-reasoning-effort"
 	default:
 		return ""
 	}
@@ -113,6 +118,22 @@ func NewGeminiLevel(level string) (ReasoningIntent, bool) {
 	default:
 		return ReasoningIntent{}, false
 	}
+}
+
+// NewCompatEffort validates one bearer-compat header effort string and
+// returns the closed control. Empty strings are rejected. "none" maps to
+// the Off variant with the compat origin; every other literal maps to
+// Named with the compat origin (published literals such as xhigh/max are
+// preserved here, never routed through the Gemini level constructor).
+// Level() still reports "none" for the Off variant.
+func NewCompatEffort(level string) (ReasoningIntent, bool) {
+	if level == "" {
+		return ReasoningIntent{}, false
+	}
+	if level == "none" {
+		return ReasoningIntent{kind: KindOff, level: "none", origin: CompatEffortOrigin}, true
+	}
+	return ReasoningIntent{kind: KindNamed, level: level, origin: CompatEffortOrigin}, true
 }
 
 // IsPresent reports whether an effort was supplied.

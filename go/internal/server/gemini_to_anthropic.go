@@ -31,6 +31,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -40,13 +41,25 @@ import (
 // serveGeminiToAnthropic bridges a Gemini ingress path
 // (/v1beta/models/{name}:generateContent or :streamGenerateContent, plus the
 // /v1, version-less and tunedModels forms) to an anthropic upstream.
-func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session) int {
+func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, call geminiCall, alt string, sess router.Session, compatEffort protocol.ReasoningIntent) int {
 	lim := protocol.DefaultLimits()
 	stream := call.method == "streamGenerateContent"
 	gen, losses, rerr := protocol.DecodeGeminiForAnthropic(body, call.name, stream, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
+	}
+	if compatEffort.IsPresent() && gen.Reasoning.IsPresent() {
+		rerr := protocol.RouterError{Status: 400, Code: protocol.CodeInvalidGeneration, Msg: "Router effort cannot be combined with Gemini thinking controls"}
+		s.writeIngressError(w, config.DialectGemini, rerr)
+		return rerr.Status
+	}
+	// Deliberate terminal policy: the validated compat carrier is
+	// diagnosed dropped through the single shared planner with the
+	// explicit closed Anthropic destination. No adapter approximation.
+	if compatEffort.IsPresent() {
+		_, planLosses := protocol.PlanEffort(compatEffort, capability.ReasoningCapabilities{}, protocol.CompatAnthropicRoute())
+		losses = append(losses, planLosses...)
 	}
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {

@@ -157,7 +157,8 @@ provider = "up"
 	} else if !strings.Contains(err.Error(), "catalog.metadata_source") {
 		t.Fatalf("wrong-type rejection must name the key path: %v", err)
 	}
-	// bearer true still rejected.
+	// bearer true with zero effective keys is admitted (supersedes the
+	// provisional blanket rejection); true with keys still fails.
 	p2 := writeCapCfg(t, `
 [server]
 auth_mode = "none"
@@ -168,7 +169,11 @@ max_attempts = 1
 dialect = "openai-chat"
 base_url = "http://127.0.0.1:9"
 `)
-	if _, err := Load(p2); err == nil {
-		t.Fatalf("bearer true must stay rejected")
+	cfg2, err := Load(p2)
+	if err != nil {
+		t.Fatalf("keyless bearer true must be admitted: %v", err)
+	}
+	if !cfg2.Server.BearerSessionCompat {
+		t.Fatalf("flag must be stored true")
 	}
 }

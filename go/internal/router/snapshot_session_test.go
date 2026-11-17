@@ -18,7 +18,7 @@ func TestSnapshotPreservesDisabledNativeSessionSources(t *testing.T) {
 	if fault != Found {
 		t.Fatal("route not resolved")
 	}
-	_, _, rerr := PrepareSession(resolved, hdr("Thread-Id", "disabled-source"), []byte(`{}`), false)
+	_, _, rerr := PrepareSession(resolved, hdr("Thread-Id", "disabled-source"), []byte(`{}`), false, NoCompatFallback())
 	if rerr == nil || rerr.Code != "missing_session_id" {
 		t.Fatalf("snapshot must preserve disabled native extraction, got %v", rerr)
 	}
