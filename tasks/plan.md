@@ -222,7 +222,8 @@ wiring, and 21 independent cases are integrated. Root boundary corrections and
 full nine-package race tests pass. Independent catalog review is accepted with
 its one dynamic-ID whitespace finding corrected. Llama discovery and preservation
 of concurrent source layers are the next source-grounded design gate; persistence
-remains separate.
+remains separate. The initial llama contract is held for root source corrections;
+there is no llama implementation claim yet.
 The current accepted suite is
 275 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
