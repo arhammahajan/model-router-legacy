@@ -93,8 +93,8 @@ func TestCheckReadinessUnmappedOnlyUnready(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"id": "ghost"}]`))
 	}))
 	defer srv.Close()
-	if code := run([]string{"--config", writeCatalogCLICfg(t, srv.URL, ""), "--check-readiness"}); code != 1 {
-		t.Fatalf("unmapped-only must exit 1, got %d", code)
+	if code := run([]string{"--config", writeCatalogCLICfg(t, srv.URL, ""), "--check-readiness"}); code != 3 {
+		t.Fatalf("unmapped-only must exit 3, got %d", code)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("readiness must perform exactly one attempt: %d", hits.Load())

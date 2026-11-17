@@ -7,18 +7,16 @@
 package discovery
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/redact"
 )
 
 // --- secret corpus + sanitizer (mirrors Python ErrorSanitizer) ---
@@ -97,57 +95,7 @@ type cacheSanitizer struct {
 }
 
 func newCacheSanitizer(cfg *config.Config) *cacheSanitizer {
-	raw := cacheSecrets(cfg)
-	expanded := make([]string, 0, len(raw)*5)
-	for _, s := range raw {
-		if s == "" {
-			continue
-		}
-		expanded = append(expanded, s)
-		expanded = append(expanded, url.PathEscape(s))
-		expanded = append(expanded, url.QueryEscape(s))
-		// Python quote(s, safe="") uses %20, while QueryEscape uses +.
-		expanded = append(expanded, strings.ReplaceAll(url.QueryEscape(s), "+", "%20"))
-		if inner, ok := jsonInner(s); ok {
-			expanded = append(expanded, inner)
-		}
-		if inner, ok := jsonInnerASCII(s); ok && inner != s {
-			expanded = append(expanded, inner)
-		}
-	}
-	sort.Slice(expanded, func(i, j int) bool { return len(expanded[i]) > len(expanded[j]) })
-	return &cacheSanitizer{secrets: expanded}
-}
-
-func jsonInner(s string) (string, bool) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	err := enc.Encode(s)
-	raw := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
-	if err != nil || len(raw) < 2 {
-		return "", false
-	}
-	return string(raw[1 : len(raw)-1]), true
-}
-
-func jsonInnerASCII(s string) (string, bool) {
-	inner, ok := jsonInner(s)
-	if !ok {
-		return "", false
-	}
-	var b strings.Builder
-	for _, r := range inner {
-		if r > 0xffff {
-			hi, lo := utf16.EncodeRune(r)
-			fmt.Fprintf(&b, "\\u%04x\\u%04x", hi, lo)
-		} else if r > 127 {
-			fmt.Fprintf(&b, "\\u%04x", r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String(), true
+	return &cacheSanitizer{secrets: redact.ExpandCorpus(cacheSecrets(cfg))}
 }
 
 // These admission patterns mirror the generic credential classes in

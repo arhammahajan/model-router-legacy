@@ -103,8 +103,8 @@ func TestLlamaCheckReadinessFailureUnready(t *testing.T) {
 	srv := llamaFake(t, &hits, `{"data": [{"id": "m1"}]}`, &healthy)
 	defer srv.Close()
 	cfg := fmt.Sprintf("[llama_cpp]\nservers = [\"%s\"]\nrefresh_seconds = 0\n", srv.URL)
-	if code := run([]string{"--config", writeLlamaCLICfg(t, cfg), "--check-readiness"}); code != 1 {
-		t.Fatalf("failed llama must exit 1, got %d", code)
+	if code := run([]string{"--config", writeLlamaCLICfg(t, cfg), "--check-readiness"}); code != 3 {
+		t.Fatalf("failed llama must exit 3, got %d", code)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("failed readiness still performs one bounded attempt: %d", hits.Load())

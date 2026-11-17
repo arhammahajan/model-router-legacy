@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -99,14 +100,19 @@ func TestNoLateRestoreAfterCancel(t *testing.T) {
 	srv := server.New(cfg)
 	reg := srv.Registry()
 	store := discovery.NewCacheStore(cfg, reg)
-	before := reg.Current()
+	beforeRoutes := reg.Current().Models()
+	beforeInv := reg.ExportDiscovery()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	st := store.Restore(ctx, nil)
 	if st.Load != discovery.CacheSkipped {
 		t.Fatalf("canceled must skip: %+v", st)
 	}
-	if reg.Current() != before {
+	afterRoutes := reg.Current().Models()
+	if len(afterRoutes) != len(beforeRoutes) {
 		t.Fatal("canceled restore must never publish late")
+	}
+	if !reflect.DeepEqual(reg.ExportDiscovery(), beforeInv) {
+		t.Fatal("canceled restore must leave staged inventory unchanged")
 	}
 }

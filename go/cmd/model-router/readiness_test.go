@@ -35,11 +35,11 @@ func TestCheckReadinessEnabledRule(t *testing.T) {
 		t.Fatalf("enabled named route must exit 0, got %d", code)
 	}
 	allDisabled := writeReadinessCfg(t, "[[models]]\nname = \"a\"\nprovider = \"up\"\nmodel = \"x\"\nenabled = false\n")
-	if code := run([]string{"--config", allDisabled, "--check-readiness"}); code != 1 {
-		t.Fatalf("all-disabled must exit 1, got %d", code)
+	if code := run([]string{"--config", allDisabled, "--check-readiness"}); code != 3 {
+		t.Fatalf("all-disabled must exit 3, got %d", code)
 	}
 	dynamicOnly := writeReadinessCfg(t, "")
-	if code := run([]string{"--config", dynamicOnly, "--check-readiness"}); code != 1 {
-		t.Fatalf("dynamic-only must exit 1, got %d", code)
+	if code := run([]string{"--config", dynamicOnly, "--check-readiness"}); code != 3 {
+		t.Fatalf("dynamic-only must exit 3, got %d", code)
 	}
 }

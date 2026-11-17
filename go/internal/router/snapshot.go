@@ -7,6 +7,7 @@
 package router
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/model-router/model-router-go/internal/catalog"
@@ -219,23 +220,54 @@ func (s *Snapshot) Ready() bool {
 	return s.UsableRoutes() > 0
 }
 
-// catWall returns the catalog wall success time or nil.
-func (s *Snapshot) catWall() any {
-	if !s.catOK {
-		return nil
-	}
-	f := float64(s.catAt)
-	return f
+// ProviderCount reports the registry size: static plus active llama
+// providers. Matches diagnostics `providers`.
+func (s *Snapshot) ProviderCount() int {
+	return len(s.providers)
 }
 
-// llamaWall returns one server's wall success time or nil.
-func (s *Snapshot) llamaWall(name string) any {
-	at, ok := s.llamaAt[name]
-	if !ok {
-		return nil
+// ProviderDialects returns provider name to dialect.
+func (s *Snapshot) ProviderDialects() map[string]string {
+	out := make(map[string]string, len(s.providers))
+	for name, p := range s.providers {
+		out[name] = p.Dialect
 	}
-	f := float64(at)
-	return f
+	return out
+}
+
+// ProviderNames returns sorted provider names.
+func (s *Snapshot) ProviderNames() []string {
+	out := make([]string, 0, len(s.providers))
+	for name := range s.providers {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsUnreachable reports whether the provider's last probe failed while
+// retaining stale routes.
+func (s *Snapshot) IsUnreachable(name string) bool {
+	_, bad := s.unreachable[name]
+	return bad
+}
+
+// HasLlamaProvider reports whether the provider is active from the llama
+// layer (reachable or stale).
+func (s *Snapshot) HasLlamaProvider(name string) bool {
+	_, ok := s.llamaProviders[name]
+	return ok
+}
+
+// ProviderEnabledRoutes counts effective named keys per provider,
+// aliases included.
+func (s *Snapshot) ProviderEnabledRoutes() map[string]int {
+	return s.providerEnabledRoutes()
+}
+
+// CacheEvent returns a copy of the staged cache event.
+func (s *Snapshot) CacheEvent() CacheEvent {
+	return copyCacheEvent(s.cache)
 }
 
 // Models returns deep copies of the enabled explicit routes in config

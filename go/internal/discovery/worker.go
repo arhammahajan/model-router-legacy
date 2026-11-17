@@ -156,6 +156,7 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 				NextAttempt:  next,
 				Failures:     failures,
 				Err:          w.sanitize(err.Error()),
+				Cached:       prior.Cached,
 			},
 		}
 	} else {
@@ -183,6 +184,7 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 				NextAttempt:  next,
 				Failures:     failures,
 				Err:          w.sanitize(perr.Error()),
+				Cached:       prior.Cached,
 			},
 		}
 		_ = w.reg.CommitCatalog(fallback)

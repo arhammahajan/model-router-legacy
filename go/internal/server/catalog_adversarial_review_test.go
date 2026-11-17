@@ -75,7 +75,7 @@ func TestReviewServerConstructorPerformsNoCatalogIO(t *testing.T) {
 	if len(out.Data) != 0 {
 		t.Fatalf("pre-refresh listing must be static-only: %s", modelsRec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "not ready") {
+	if !strings.Contains(rec.Body.String(), `"status":"not_ready"`) {
 		t.Fatalf("readiness payload must stay Go-shaped: %s", rec.Body.String())
 	}
 }

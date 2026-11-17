@@ -20,6 +20,7 @@ import (
 
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/discovery"
+	"github.com/model-router/model-router-go/internal/redact"
 	"github.com/model-router/model-router-go/internal/server"
 )
 
@@ -41,6 +42,8 @@ func run(args []string) int {
 	portOverride := fs.Int("port", 0, "override server.port")
 	validate := fs.Bool("validate-config", false, "validate configuration and exit")
 	checkReady := fs.Bool("check-readiness", false, "validate configuration and route availability and exit")
+	checkAlias := fs.Bool("check", false, "alias of --check-readiness")
+	offline := fs.Bool("offline", false, "forbid network work (only with --validate-config or --check-readiness)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: model-router [--config PATH] [--validate-config] [--check-readiness] [--version]\n\n")
@@ -53,22 +56,40 @@ func run(args []string) int {
 		fmt.Println("model-router-go", version)
 		return 0
 	}
+	check := *checkReady || *checkAlias
+	if *offline && !check && !*validate {
+		fmt.Fprintf(os.Stderr, "model-router: --offline requires --validate-config or --check-readiness/--check\n")
+		fs.Usage()
+		return 2
+	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
-		return 1
+		return 2
 	}
 	if *hostOverride != "" {
 		cfg.Server.Host = *hostOverride
 	}
 	if *portOverride != 0 {
+		if *portOverride < 1 || *portOverride > 65535 {
+			fmt.Fprintf(os.Stderr, "model-router: --port must be between 1 and 65535\n")
+			return 2
+		}
 		cfg.Server.Port = *portOverride
 	}
 	if *validate {
-		// Offline: no workers, no attempts.
-		fmt.Printf("config %s: OK (%d providers, %d models)\n", *cfgPath,
-			len(cfg.Providers), len(cfg.Models))
+		// No App/probes/network/cache I/O: config validation only.
+		fmt.Println(`{"status":"valid","network_checked":false}`)
 		return 0
+	}
+	if check && *offline {
+		// No FS, network or discovery: readiness is indeterminate.
+		fmt.Println(`{"status":"indeterminate","network_checked":false,"reason":"offline_readiness_requires_discovery"}`)
+		return 4
+	}
+	if *offline {
+		fmt.Fprintf(os.Stderr, "model-router: --offline requires --validate-config or --check-readiness/--check\n")
+		return 2
 	}
 	srv := server.New(cfg)
 	// Workers perform no I/O until the composition root below runs the
@@ -103,31 +124,24 @@ func run(args []string) int {
 			store.Close(ctx)
 		}()
 	}
-	if *checkReady {
-		// Restore before the bounded fleet attempts, then the existing
-		// 0/1 exit/payload shapes.
+	if check {
+		// Restore before the bounded fleet attempts, then exactly one
+		// bounded catalog attempt and one bounded llama attempt.
 		if store != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			store.Restore(ctx, llamaWorker)
 			cancel()
 		}
-		if catWorker != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
-			catWorker.RefreshOnce(ctx)
-			cancel()
-		}
-		if llamaWorker != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), discovery.LlamaFleetBound(cfg.Llama))
-			llamaWorker.RefreshOnce(ctx)
-			cancel()
-		}
-		usable := srv.Registry().Current().UsableCount()
-		if usable == 0 {
-			fmt.Fprintf(os.Stderr, "model-router: not ready: no models configured\n")
+		if err := runOnlineCheck(cfg, catWorker, llamaWorker); err != nil {
+			fmt.Fprintf(os.Stderr, "model-router: %v\n", sanitizeErr(cfg, err))
 			return 1
 		}
-		fmt.Printf("ready (%d models)\n", usable)
-		return 0
+		report := srv.ReadinessReport()
+		fmt.Println(string(srv.ReadinessReportJSON()))
+		if ready, _ := report["ready"].(bool); ready {
+			return 0
+		}
+		return 3
 	}
 	// Signal cancellation is installed BEFORE any startup I/O so a
 	// shutdown signal cancels the first probes too. Both the channel
@@ -176,6 +190,34 @@ func run(args []string) int {
 		llamaWorker.Start(sigCtx)
 	}
 	return serve(ln, srv, catWorker, llamaWorker, store, drainTimeout, ch)
+}
+
+// runOnlineCheck performs exactly one bounded attempt per configured
+// source, catalog-then-llama (the deliberate startup order). Any runtime
+// failure surfaces as an error for a sanitized exit-1 report.
+func runOnlineCheck(cfg *config.Config, catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("readiness check failed: %v", r)
+		}
+	}()
+	if catWorker != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
+		catWorker.RefreshOnce(ctx)
+		cancel()
+	}
+	if llamaWorker != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), discovery.LlamaFleetBound(cfg.Llama))
+		llamaWorker.RefreshOnce(ctx)
+		cancel()
+	}
+	return nil
+}
+
+// sanitizeErr redacts a runtime check failure with the app-owned secret
+// corpus before it reaches stderr.
+func sanitizeErr(cfg *config.Config, err error) string {
+	return redact.Redact(err.Error(), redact.ExpandCorpus(config.ConfigSecrets(cfg)))
 }
 
 // catalogBound is the whole-attempt bound for startup/readiness probes:

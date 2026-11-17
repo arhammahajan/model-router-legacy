@@ -57,6 +57,7 @@ func NewWithRegistry(cfg *config.Config, reg *router.Registry) *Server {
 	s.mux.HandleFunc("/health", s.handleLive)
 	s.mux.HandleFunc("/healthz", s.handleLive)
 	s.mux.HandleFunc("/readyz", s.handleReady)
+	s.mux.HandleFunc("/diagnostics", s.handleDiagnostics)
 	s.mux.HandleFunc("/", s.handleNotFound)
 	s.registerNativeRoutes()
 	return s
@@ -307,11 +308,132 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if !s.reg.Current().Ready() {
-		s.writeJSON(w, 503, []byte(`{"status":"not ready"}`))
+	snap := s.reg.Current()
+	status, _ := snap.Readiness()["status"].(string)
+	code := 200
+	if status != "ready" {
+		code = 503
+	}
+	body, _ := json.Marshal(map[string]any{"status": status})
+	s.writeJSON(w, code, body)
+}
+
+// handleDiagnostics serves the authenticated diagnostics report. Auth
+// order mirrors Python: no configured router keys closes the endpoint
+// with 403 diagnostics_disabled before any 401; otherwise headers-only
+// router auth applies and ?key is never accepted here.
+func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if len(s.cfg.Server.APIKeys) == 0 {
+		s.writeChatError(w, protocol.RouterError{Status: 403, Code: "diagnostics_disabled",
+			Msg: "Diagnostics require configured router authentication"})
 		return
 	}
-	s.writeJSON(w, 200, []byte(`{"status":"ok"}`))
+	if !s.authed(r) {
+		s.writeChatError(w, protocol.RouterError{Status: 401, Code: protocol.CodeUnauthorized, Msg: "Invalid API key"})
+		return
+	}
+	s.writeJSON(w, 200, s.DiagnosticsPayload())
+}
+
+// DiagnosticsPayload pins one immutable snapshot plus one clock sample
+// and derives every age and staleness from that instant. No locks,
+// network, filesystem or refreshes happen on this path.
+func (s *Server) DiagnosticsPayload() []byte {
+	snap := s.reg.Current()
+	now := s.reg.Clock().Sample().Mono
+	sanitize := s.reg.Sanitize
+	catEnabled := s.cfg.Catalog != nil
+	llamaEnabled := s.cfg.Llama != nil
+	var catInterval float64
+	var catURL string
+	if catEnabled {
+		catInterval = s.cfg.Catalog.RefreshSeconds
+		catURL = s.cfg.Catalog.URL
+	}
+	var llamaInterval float64
+	if llamaEnabled {
+		llamaInterval = s.cfg.Llama.RefreshSeconds
+	}
+	per := snap.ProviderEnabledRoutes()
+	dialects := snap.ProviderDialects()
+	details := make([]any, 0, len(dialects))
+	for _, name := range snap.ProviderNames() {
+		reach := "unprobed"
+		switch {
+		case snap.IsUnreachable(name):
+			reach = "unavailable"
+		case snap.HasLlamaProvider(name):
+			reach = "available"
+		}
+		details = append(details, map[string]any{
+			"name":           name,
+			"dialect":        dialects[name],
+			"reachability":   reach,
+			"enabled_routes": per[name],
+		})
+	}
+	ev := snap.CacheEvent()
+	cache := map[string]any{
+		"enabled":     ev.Enabled,
+		"load":        ev.Load,
+		"write_error": writeErrOrNil(ev.WriteErr),
+	}
+	if ev.Expired != nil {
+		cache["expired_sources"] = *ev.Expired
+	}
+	body := map[string]any{
+		"status":           "ok",
+		"providers":        snap.ProviderCount(),
+		"models":           len(snap.Models()),
+		"readiness":        snap.Readiness(),
+		"provider_details": details,
+		"catalog":          snap.CatalogStatus(catEnabled, catURL, sanitize, catInterval, now),
+		"llama_cpp":        snap.LlamaStatus(llamaEnabled, s.reg.LlamaOrder(), llamaInterval, now, sanitize),
+		"discovery_cache":  cache,
+	}
+	sanitized, _ := s.reg.SanitizeReport(body).(map[string]any)
+	out, _ := json.Marshal(sanitized)
+	return out
+}
+
+func writeErrOrNil(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
+// ReadinessReportJSON renders the CLI check payload: readiness merged
+// with the configured-source discovery summary.
+func (s *Server) ReadinessReportJSON() []byte {
+	out, _ := json.Marshal(s.ReadinessReport())
+	return out
+}
+
+// ReadinessReport merges readiness with the configured-source discovery
+// summary for CLI --check-readiness output.
+func (s *Server) ReadinessReport() map[string]any {
+	snap := s.reg.Current()
+	now := s.reg.Clock().Sample().Mono
+	out := snap.Readiness()
+	out["discovery"] = snap.DiscoverySummary(
+		s.cfg.Catalog != nil, s.cfg.Llama != nil,
+		catalogInterval(s.cfg), llamaInterval(s.cfg), now)
+	return out
+}
+
+func catalogInterval(cfg *config.Config) float64 {
+	if cfg.Catalog != nil {
+		return cfg.Catalog.RefreshSeconds
+	}
+	return 0
+}
+
+func llamaInterval(cfg *config.Config) float64 {
+	if cfg.Llama != nil {
+		return cfg.Llama.RefreshSeconds
+	}
+	return 0
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {

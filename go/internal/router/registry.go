@@ -181,6 +181,12 @@ func (r *Registry) Sanitize(s string) string {
 	return redact.Redact(s, r.corpus)
 }
 
+// SanitizeReport recursively sanitizes report keys and values with the
+// registry-owned corpus, mirroring Python _sanitize_details.
+func (r *Registry) SanitizeReport(v any) any {
+	return redact.SanitizeDetails(v, r.corpus)
+}
+
 // CacheStatus returns a copy of the registry-owned cache event: the thin
 // selector over canonical status, never a mutable mirror.
 func (r *Registry) CacheStatus() CacheEvent {

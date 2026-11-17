@@ -288,8 +288,8 @@ func TestDiscoveryCacheContractStaleRetention(t *testing.T) {
 		lbefore, _ = u["succeeded_at"].(float64)
 	}
 	lhealthy.Store(false)
-	if code := run([]string{"--config", lcfg, "--check-readiness"}); code != 1 {
-		t.Fatalf("stale llama must exit 1, got %d", code)
+	if code := run([]string{"--config", lcfg, "--check-readiness"}); code != 3 {
+		t.Fatalf("stale llama must exit 3, got %d", code)
 	}
 	lm2 := dccReadCache(t, lcache)
 	for _, v := range lm2["llama"].(map[string]any) {
@@ -315,8 +315,8 @@ func TestDiscoveryCacheContractEmptyRefreshReplaces(t *testing.T) {
 		t.Fatalf("seed must exit 0, got %d", code)
 	}
 	payload.Store(`[]`)
-	if code := run([]string{"--config", cfg, "--check-readiness"}); code != 1 {
-		t.Fatalf("empty catalog must exit 1 (no models), got %d", code)
+	if code := run([]string{"--config", cfg, "--check-readiness"}); code != 3 {
+		t.Fatalf("empty catalog must exit 3 (no models), got %d", code)
 	}
 	m := dccReadCache(t, cachePath)
 	cat, _ := m["catalog"].(map[string]any)
@@ -394,7 +394,7 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 			cfg, cp, healthy := newSeed(t)
 			mutate(t, cp, func(m map[string]any) { fn(t, m) })
 			healthy.Store(false) // live cold path fails
-			if code := run([]string{"--config", cfg, "--check-readiness"}); code != 1 {
+			if code := run([]string{"--config", cfg, "--check-readiness"}); code != 3 {
 				t.Fatalf("%s cache must be ignored (live cold -> 1), got %d", name, code)
 			}
 			dccAssertMode0600(t, cp)
@@ -428,8 +428,8 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 		healthy.Store(false)
-		if code := run([]string{"--config", cfgB, "--check-readiness"}); code != 1 {
-			t.Fatalf("rotated credential must invalidate cache (->1), got %d", code)
+		if code := run([]string{"--config", cfgB, "--check-readiness"}); code != 3 {
+			t.Fatalf("rotated credential must invalidate cache (->3), got %d", code)
 		}
 	})
 	t.Run("symlink", func(t *testing.T) {
@@ -443,8 +443,8 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 			t.Skip("symlink not supported")
 		}
 		healthy.Store(false)
-		if code := run([]string{"--config", cfg, "--check-readiness"}); code != 1 {
-			t.Fatalf("symlink cache must be ignored (->1), got %d", code)
+		if code := run([]string{"--config", cfg, "--check-readiness"}); code != 3 {
+			t.Fatalf("symlink cache must be ignored (->3), got %d", code)
 		}
 	})
 	t.Run("unsafePerms", func(t *testing.T) {
@@ -454,8 +454,8 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 		healthy.Store(false)
-		if code := run([]string{"--config", cfg, "--check-readiness"}); code != 1 {
-			t.Fatalf("world-readable cache must be ignored (->1), got %d", code)
+		if code := run([]string{"--config", cfg, "--check-readiness"}); code != 3 {
+			t.Fatalf("world-readable cache must be ignored (->3), got %d", code)
 		}
 	})
 }
@@ -493,8 +493,8 @@ func TestDiscoveryCacheContractNoPartialRestore(t *testing.T) {
 	catHealthy.Store(false)
 	ok1.Store(false)
 	ok2.Store(false)
-	if code := run([]string{"--config", cfg, "--check-readiness"}); code != 1 {
-		t.Fatalf("corrupt second llama must fail whole restore (->1), got %d", code)
+	if code := run([]string{"--config", cfg, "--check-readiness"}); code != 3 {
+		t.Fatalf("corrupt second llama must fail whole restore (->3), got %d", code)
 	}
 }
 
