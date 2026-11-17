@@ -287,7 +287,7 @@ func TestResponsesStreamModelTargetsMetadataOnly(t *testing.T) {
 	if !strings.HasSuffix(chatOut, "data: [DONE]\n\n") {
 		t.Fatalf("Chat wire missing terminator: %s", chatOut)
 	}
-	if strings.Contains(chatOut, "resp_7") {
+	if strings.Contains(chatOut, `"id":"resp_7"`) {
 		t.Fatalf("Chat wire must mint its wrapper ID, never echo upstream: %s", chatOut)
 	}
 
@@ -297,7 +297,7 @@ func TestResponsesStreamModelTargetsMetadataOnly(t *testing.T) {
 	if !strings.Contains(anthOut, `"model":"public"`) || strings.Contains(anthOut, "gpt-4o") {
 		t.Fatalf("Anthropic wire must stamp only the public alias: %s", anthOut)
 	}
-	if strings.Contains(anthOut, "resp_7") {
+	if strings.Contains(anthOut, `"id":"resp_7"`) {
 		t.Fatalf("Anthropic wire must mint its wrapper ID, never echo upstream: %s", anthOut)
 	}
 
@@ -307,7 +307,9 @@ func TestResponsesStreamModelTargetsMetadataOnly(t *testing.T) {
 	if !strings.Contains(respOut, `"model":"public"`) || strings.Contains(respOut, "gpt-4o") {
 		t.Fatalf("Responses wire must stamp only the public alias: %s", respOut)
 	}
-	if strings.Contains(respOut, "resp_7") {
+	// Generated resp_<hex> IDs can legitimately start with resp_7.
+	// Refuse the exact upstream identity, not that random prefix.
+	if strings.Contains(respOut, `"id":"resp_7"`) {
 		t.Fatalf("Responses wire must mint its wrapper IDs, never echo upstream: %s", respOut)
 	}
 
