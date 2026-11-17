@@ -202,9 +202,11 @@ Architecture correction (priority before further feature expansion):
   suppression retains reported provenance. Final 399/399 external cases,
   78 runner units, full eleven-package race suite, vet, and formatting pass.
   Configured effort maps, fallback/limit overrides, and bearer admission remain deferred.
-- [ ] Freeze typed request reasoning controls and exact loss-planning contract;
-  design is delegated. Native passthrough and private output-state refusals stay
-  unchanged; no new request-effort translation is enabled yet.
+- [x] Freeze typed request reasoning controls and exact loss-planning contract
+  (`docs/go-request-reasoning-contract.md`): closed controls, typed target plans,
+  same-snapshot capabilities; native passthrough and private output-state refusals stay unchanged.
+- [ ] Implement the first request-reasoning vertical: Chat -> Responses named
+  effort, canonical capability checks, exact wire emission, and replaced-loss deletion.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

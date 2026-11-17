@@ -281,8 +281,10 @@ formatting pass. Upstream inferred native controls
 do not advertise Go's still-unimplemented effort conversion.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
-Typed request reasoning controls and loss planning are the next delegated
-design unit; effort mapping and compatibility flag admission remain unimplemented.
+The request-reasoning contract is frozen in `docs/go-request-reasoning-contract.md`.
+The next runtime unit is Chat-to-Responses named effort through closed request
+controls, canonical capability checks, and actual target wire encoding. Native
+llama mutation, other target mappings, and compatibility admission follow separately.
 Full M4 parity remains incomplete.
 The accepted baseline passes 399 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
