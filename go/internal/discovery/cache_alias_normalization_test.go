@@ -64,7 +64,7 @@ func TestCachePrefixSeparatesRawIDAndAliasNamespaces(t *testing.T) {
 func TestCacheRestoreRejectsForwardFullNameAliasCollision(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
 	reg := router.NewRegistry(cfg)
-	before := reg.Current()
+	before := captureInv(reg)
 	s := NewCacheStore(cfg, reg)
 	unit := map[string]any{"succeeded_at": float64(wallNow()), "models": []any{
 		map[string]any{"id": "m1", "aliases": []any{"pre-m2"}},
@@ -74,7 +74,5 @@ func TestCacheRestoreRejectsForwardFullNameAliasCollision(t *testing.T) {
 	if st := s.Restore(context.Background(), nil); st.Load != CacheInvalid {
 		t.Fatalf("alias/canonical collision must reject the file: %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("invalid alias file partially restored")
-	}
+	before.assertUnchanged(t, reg)
 }

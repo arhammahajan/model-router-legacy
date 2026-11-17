@@ -222,12 +222,13 @@ func (s *CacheStore) encode(inv router.DiscoveryInventory) ([]byte, bool) {
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil || len(raw) > CacheMaxBytes {
-		s.setStatus(CacheStatus{Load: s.Status().Load})
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return nil, false
 	}
 	// Every written file must load: self-validate before replacing.
 	if _, _, err := validateEncoded(raw, s.maxAge, wallNow(), s.sanitize, s.cfg); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return nil, false
 	}
@@ -256,11 +257,13 @@ func (s *CacheStore) atomicReplace(payload []byte) {
 	expanded := s.path
 	dir := filepath.Dir(expanded)
 	if err := s.mkdirAll(dir, 0o700); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
 	tmp, err := s.createTemp(dir, "."+filepath.Base(expanded)+".")
 	if err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
@@ -273,23 +276,33 @@ func (s *CacheStore) atomicReplace(payload []byte) {
 		}
 	}()
 	if _, err := tmp.Write(payload); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
 	if err := tmp.Sync(); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
 	if err := tmp.Close(); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
 	if err := s.renameFn(tmpName, expanded); err != nil {
+		s.reg.NoteCacheWriteErr(writeErrMsg())
 		log.Printf("discovery cache: write failed")
 		return
 	}
 	failed = false
 	_ = s.fsyncDirFn(dir)
+	s.reg.NoteCacheWriteErr(nil)
+}
+
+func writeErrMsg() *string {
+	s := "cache write failed"
+	return &s
 }
 
 // Close rejects new notifications and performs at most one pending flush

@@ -283,7 +283,7 @@ func TestRestoreAtomicBadSecondLayer(t *testing.T) {
 	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	before := reg.Current()
+	before := captureInv(reg)
 	store := NewCacheStore(cfg, reg)
 	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
@@ -293,9 +293,7 @@ func TestRestoreAtomicBadSecondLayer(t *testing.T) {
 	if st.Load != CacheInvalid {
 		t.Fatalf("bad second layer must be invalid: %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("bad restore must leave pointer unchanged")
-	}
+	before.assertUnchanged(t, reg)
 	if _, _, fault := reg.Current().Resolve("m1"); fault != router.Found {
 		t.Fatal("cached layer changed")
 	}
@@ -310,15 +308,16 @@ func TestCanceledStartupNeverPublishes(t *testing.T) {
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "m1", "aliases": []any{}}}},
 		map[string]any{}))
-	before := reg.Current()
+	before := captureInv(reg)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	st := store.Restore(ctx, nil)
 	if st.Load != CacheSkipped {
 		t.Fatalf("canceled must skip: %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("canceled helper must never publish")
+	before.assertUnchanged(t, reg)
+	if store.Status().Load != CacheSkipped {
+		t.Fatalf("canceled restore must keep skipped status: %+v", store.Status())
 	}
 }
 

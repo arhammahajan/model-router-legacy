@@ -272,7 +272,7 @@ func TestFinalReviewRestoreCanceledNeverPublishesLate(t *testing.T) {
 	reg := router.NewRegistry(cfg)
 	now := float64(wallNow())
 	store := NewCacheStore(cfg, reg)
-	before := reg.Current()
+	before := captureInv(reg)
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "m1", "aliases": []any{}}}}, map[string]any{}))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -280,9 +280,7 @@ func TestFinalReviewRestoreCanceledNeverPublishesLate(t *testing.T) {
 	if st := store.Restore(ctx, nil); st.Load != CacheSkipped {
 		t.Fatalf("canceled must skip, got %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("canceled restore must never publish")
-	}
+	before.assertUnchanged(t, reg)
 
 	// Block the helper mid-read, cancel, then release: the late FS result
 	// must still publish nothing.
@@ -306,7 +304,7 @@ func TestFinalReviewRestoreCanceledNeverPublishesLate(t *testing.T) {
 	}
 	reg2 := router.NewRegistry(cfg)
 	store2 := NewCacheStore(cfg, reg2)
-	before2 := reg2.Current()
+	before2 := captureInv(reg2)
 	cctx, ccancel := context.WithCancel(context.Background())
 	done := make(chan CacheStatus, 1)
 	go func() { done <- store2.Restore(cctx, nil) }()
@@ -327,8 +325,9 @@ func TestFinalReviewRestoreCanceledNeverPublishesLate(t *testing.T) {
 		t.Fatal("helper did not finish after release")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if reg2.Current() != before2 {
-		t.Fatal("late helper result published after cancel")
+	before2.assertUnchanged(t, reg2)
+	if store2.Status().Load != CacheSkipped {
+		t.Fatalf("late helper must not overwrite skipped status: %+v", store2.Status())
 	}
 }
 
@@ -338,7 +337,7 @@ func TestFinalReviewRestoreHandoffBoundsStalledRead(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
-	before := reg.Current()
+	before := captureInv(reg)
 	orig := cacheOpenRead
 	release := make(chan struct{})
 	helperDone := make(chan struct{})
@@ -372,8 +371,9 @@ func TestFinalReviewRestoreHandoffBoundsStalledRead(t *testing.T) {
 		t.Fatal("helper did not finish after release")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if reg.Current() != before {
-		t.Fatal("late helper result published after handoff timeout")
+	before.assertUnchanged(t, reg)
+	if store.Status().Load != CacheSkipped {
+		t.Fatalf("late helper must not overwrite skipped status: %+v", store.Status())
 	}
 }
 
@@ -385,15 +385,13 @@ func TestFinalReviewSeedRetainedOnlyOnAcceptedRestore(t *testing.T) {
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
 	lw := NewLlamaWorker(cfg.Llama, reg)
-	before := reg.Current()
+	before := captureInv(reg)
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity, nil,
 		map[string]any{"99": map[string]any{"succeeded_at": now, "models": []any{}}}))
 	if st := store.Restore(context.Background(), lw); st.Load != CacheInvalid {
 		t.Fatalf("unknown index must be invalid, got %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("invalid restore must leave the pointer unchanged")
-	}
+	before.assertUnchanged(t, reg)
 	if len(lw.active) != 0 || len(lw.retained) != 0 {
 		t.Fatalf("rejected restore must not seed retention: %+v %+v", lw.active, lw.retained)
 	}
@@ -461,14 +459,12 @@ func TestFinalReviewAliasUTF8CredentialCrossGuards(t *testing.T) {
 	// Trusted restore sees the full public-name collision and rejects.
 	reg := router.NewRegistry(cfg)
 	fwdStore := NewCacheStore(cfg, reg)
-	before := reg.Current()
+	before := captureInv(reg)
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(fwdStore.identity, nil, map[string]any{"0": fwd}))
 	if st := fwdStore.Restore(context.Background(), nil); st.Load != CacheInvalid {
 		t.Fatalf("forward full-name collision must be invalid via trusted restore, got %+v", st)
 	}
-	if reg.Current() != before {
-		t.Fatal("rejected forward collision partially published")
-	}
+	before.assertUnchanged(t, reg)
 
 	// Local rename: raw "local" stored, staged prefix+"local-llama" resolves.
 	reg2 := router.NewRegistry(cfg)

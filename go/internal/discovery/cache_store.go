@@ -36,7 +36,6 @@ type CacheStore struct {
 	done      chan struct{}
 	closeCtx  context.Context // written before stopCh closes
 	mu        sync.Mutex
-	status    CacheStatus
 
 	// closeOnce makes Close idempotent: the background writer is
 	// stopped exactly once and post-close notifications stay rejected.
@@ -60,7 +59,6 @@ func NewCacheStore(cfg *config.Config, reg *router.Registry) *CacheStore {
 		dirty:  make(chan struct{}, 1),
 		stopCh: make(chan struct{}),
 		done:   make(chan struct{}),
-		status: CacheStatus{Load: CacheMissing},
 	}
 	s.mkdirAll = cacheMkdirAll
 	s.createTemp = cacheCreateTemp
@@ -75,17 +73,19 @@ func NewCacheStore(cfg *config.Config, reg *router.Registry) *CacheStore {
 	return s
 }
 
-// Status returns the last value-free load/write outcome.
+// Status returns the last value-free load/write outcome: a thin selector
+// over the registry-owned cache event, never a mutable mirror.
 func (s *CacheStore) Status() CacheStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.status
-}
-
-func (s *CacheStore) setStatus(st CacheStatus) {
-	s.mu.Lock()
-	s.status = st
-	s.mu.Unlock()
+	ev := s.reg.CacheStatus()
+	st := CacheStatus{Load: ev.Load}
+	if ev.Expired != nil {
+		st.ExpiredSources = *ev.Expired
+	}
+	if ev.WriteErr != nil {
+		w := *ev.WriteErr
+		st.WriteErr = &w
+	}
+	return st
 }
 
 // Start begins the background single writer. No-op when disabled.

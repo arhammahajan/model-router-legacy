@@ -57,10 +57,13 @@ type CachedInventory struct {
 	Llama   map[int]*CachedUnit
 }
 
-// CacheStatus is the value-free load outcome plus expired-source count.
+// CacheStatus is the value-free last load outcome plus expired-source
+// count plus the last async write error. Statuses are canonical in the
+// registry snapshot; CacheStore.Status is a thin selector over them.
 type CacheStatus struct {
 	Load           string
 	ExpiredSources int
+	WriteErr       *string
 }
 
 // --- injectable filesystem gates (deterministic unit/race tests) ---

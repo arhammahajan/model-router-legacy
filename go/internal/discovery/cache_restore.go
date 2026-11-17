@@ -8,13 +8,22 @@ import (
 
 // Restore runs the startup read+validate helper with a 2s handoff
 // deadline and selects on ctx. Cancellation abandons the result and the
-// load is skipped; a canceled or late helper never publishes.
+// load is skipped: a canceled restore may publish only a skipped
+// cache-status outcome, never routes. Missing/invalid/incompatible/
+// configuration_changed outcomes are status-only publications made before
+// any live attempt and never set livePublished, so the later
+// valid-startup-restore guard still works. A late FS helper never
+// publishes: the handoff channel is depth-1 and only this call reads it.
+//
+// Successful restores atomically publish routes, cached facts, wall times
+// and the cache event (including the expired-source count) in one
+// snapshot swap.
 func (s *CacheStore) Restore(ctx context.Context, llamaW *LlamaWorker) CacheStatus {
 	if s.cfg.DiscoveryCache == nil {
-		return CacheStatus{Load: CacheSkipped}
+		return s.Status()
 	}
 	if ctx != nil && ctx.Err() != nil {
-		s.setStatus(CacheStatus{Load: CacheSkipped})
+		s.skipped()
 		return s.Status()
 	}
 	type loaded struct {
@@ -25,7 +34,7 @@ func (s *CacheStore) Restore(ctx context.Context, llamaW *LlamaWorker) CacheStat
 	}
 	ch := make(chan loaded, 1)
 	go func() {
-		nowWall := wallNow()
+		nowWall := float64(wallNow())
 		inv, ident, st, err := loadWithIdentity(s.path, s.maxAge, nowWall)
 		select {
 		case ch <- loaded{inv, ident, st, err}:
@@ -38,49 +47,50 @@ func (s *CacheStore) Restore(ctx context.Context, llamaW *LlamaWorker) CacheStat
 	select {
 	case r = <-ch:
 	case <-timer.C:
-		s.setStatus(CacheStatus{Load: CacheSkipped})
+		s.skipped()
 		return s.Status()
 	case <-ctx.Done():
-		s.setStatus(CacheStatus{Load: CacheSkipped})
+		s.skipped()
 		return s.Status()
 	}
 	if r.err != nil {
-		s.setStatus(r.st)
-		return r.st
-	}
-	if r.st.Load == CacheIncompatible || r.st.Load == CacheMissing {
-		s.setStatus(r.st)
-		return r.st
-	}
-	if r.ident == "" || r.ident != s.identity {
-		bad := CacheStatus{Load: CacheConfigurationChanged, ExpiredSources: r.st.ExpiredSources}
-		s.setStatus(bad)
-		return bad
-	}
-	nowWall := wallNow()
-	restored, rst, extra := s.buildRestore(r.inv, nowWall)
-	if rst.Load == CacheInvalid {
-		rst.ExpiredSources += r.st.ExpiredSources
-		s.setStatus(rst)
-		return rst
-	}
-	if ctx != nil && ctx.Err() != nil {
-		s.setStatus(CacheStatus{Load: CacheSkipped})
+		s.reg.NoteCacheStatus(CacheInvalid, nil)
 		return s.Status()
 	}
-	if err := s.reg.RestoreCached(restored); err != nil {
-		invalid := CacheStatus{Load: CacheInvalid, ExpiredSources: r.st.ExpiredSources + extra}
-		s.setStatus(invalid)
-		return invalid
+	if r.st.Load == CacheIncompatible || r.st.Load == CacheMissing {
+		s.reg.NoteCacheStatus(r.st.Load, nil)
+		return s.Status()
+	}
+	if r.ident == "" || r.ident != s.identity {
+		s.reg.NoteCacheStatus(CacheConfigurationChanged, nil)
+		return s.Status()
+	}
+	nowWall := float64(wallNow())
+	restored, rst, extra := s.buildRestore(r.inv, nowWall)
+	if rst.Load == CacheInvalid {
+		s.reg.NoteCacheStatus(CacheInvalid, nil)
+		return s.Status()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		s.skipped()
+		return s.Status()
+	}
+	total := r.st.ExpiredSources + extra
+	load := CacheLoaded
+	if restored.Catalog == nil && len(restored.Llama) == 0 {
+		load = CacheEmpty
+	}
+	if err := s.reg.RestoreCachedWithStatus(restored, load, &total); err != nil {
+		s.reg.NoteCacheStatus(CacheInvalid, nil)
+		return s.Status()
 	}
 	if llamaW != nil {
 		llamaW.seedRetained(restored)
 	}
-	out := CacheStatus{Load: CacheLoaded, ExpiredSources: r.st.ExpiredSources + extra}
-	if restored.Catalog == nil && len(restored.Llama) == 0 {
-		out.Load = CacheEmpty
-	}
-	s.setStatus(out)
-	log.Printf("discovery cache: %s", out.Load)
-	return out
+	log.Printf("discovery cache: %s", load)
+	return s.Status()
+}
+
+func (s *CacheStore) skipped() {
+	s.reg.NoteCacheStatus(CacheSkipped, nil)
 }
