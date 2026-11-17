@@ -235,9 +235,13 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze Gemini-ingress reasoning controls: -1/UNSPECIFIED decode directly
   to absence, explicit budgets use budget gates, and unknown cached runtime
   retains Gemini strict-loss/lossy-drop policy. XHIGH source-grammar fix declared.
-- [ ] Implement the Gemini source controls through the shared typed planner
-  for Chat/Responses and known local Chat targets. Preserve native Gemini and
-  Anthropic valid-control policy; bearer compatibility stays blocked.
+- [x] Integrate Gemini source levels/Off/explicit budgets through the shared
+  planner for Chat/Responses and known local Chat targets. Twenty-five independent
+  contracts integrated. Root closed the level-constructor vocabulary and absent
+  origin; regressions proved RED-to-GREEN. All 477 external cases, 78 runner
+  units, full 11-package race suite, and vet pass; budget-bound mutation killed.
+  Independent review pending. Native Gemini, Anthropic valid-control policy,
+  and bearer startup rejection remain unchanged.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

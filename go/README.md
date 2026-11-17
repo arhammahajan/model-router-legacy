@@ -571,6 +571,17 @@ Responses summaries and unknown-runtime generated providers retain their pre-I/O
 reasoning refusal in both modes. Other reasoning controls, destinations and
 private response-reasoning refusals retain their existing policies.
 
+Gemini generation ingress now carries its reviewed thinking levels, disable
+request, and explicit budget through the same typed planner for Chat/Responses
+destinations. Budget `-1` and `THINKING_LEVEL_UNSPECIFIED` mean no explicit
+control; budget `0` disables. Explicit positive budgets map exactly only to
+confirmed llama.cpp Chat targets and otherwise become diagnosed losses.
+Named levels retain effort gates and the existing llama literal budget map;
+derived budgets do not inherit explicit-budget bounds. `includeThoughts`
+keeps its independent loss policy. Malformed controls fail before policy in
+both modes, including `XHIGH`, which is outside the translated source grammar.
+Native Gemini remains raw passthrough.
+
 History: a Gemini `FunctionResponse.response` object maps to a Responses
 `function_call_output` whose `output` keeps the entire object serialized
 as a compact JSON string (never unwrapping an `output` member, never
@@ -860,7 +871,7 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 452 passing external cases and remains the source of the
+The runner reports 477 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,

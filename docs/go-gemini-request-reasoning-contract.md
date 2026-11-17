@@ -1,6 +1,8 @@
 # Go Gemini-request reasoning contract (design freeze, request vertical only)
 
-Status: frozen design, no implementation. Root accepted: shared ordinary
+Status: runtime unit integrated; 477 external cases, 78 runner tests, full
+eleven-package race suite and vet pass. Independent review pending. Prior
+accepted baseline: shared ordinary
 Chat/Responses named effort + local-runtime Llama/Strata mapper (452
 external cases, 78 runner units, full 11-package race suite, independent
 reviews). This unit adds ONLY Gemini generation ingress ->
