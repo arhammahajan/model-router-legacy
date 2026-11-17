@@ -14,21 +14,21 @@ func TestLlamaReviewFailedPublishPreservesCachedLayer(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "keep", Upstream: "keep"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
-	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+	}}, 1000)
+	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 	before := reg.Current()
 
 	// Failed llama publish (unknown provider) changes neither pointer nor
 	// cached layer: a later catalog publish must still see llama routes.
 	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"nope": llamaLayer(LlamaReachable, LlamaEntry{Name: "x", Upstream: "x"}),
-	}}); err == nil {
+	}}, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
 	}
 	if reg.Current() != before {
 		t.Fatal("failed publish must not swap the pointer")
 	}
-	publish(t, reg, []CatalogEntry{{Name: "cat-2", Provider: "up", Upstream: "cat-2"}}, nil)
+	publish(t, reg, []CatalogEntry{{Name: "cat-2", Provider: "up", Upstream: "cat-2"}}, nil, 1000)
 	snap := reg.Current()
 	if _, _, fault := snap.Resolve("keep"); fault != Found {
 		t.Fatal("cached llama layer lost after failed publish + catalog publish")
@@ -41,7 +41,7 @@ func TestLlamaReviewFailedPublishPreservesCachedLayer(t *testing.T) {
 	before = reg.Current()
 	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaNeverSucceeded, LlamaEntry{Name: "x", Upstream: "x"}),
-	}}); err == nil {
+	}}, 1000); err == nil {
 		t.Fatal("never-succeeded with entries must fail")
 	}
 	if reg.Current() != before {
@@ -60,9 +60,9 @@ func TestLlamaReviewFailedCatalogPreservesLlama(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	before := reg.Current()
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "bad", Provider: "nope", Upstream: "x"}}, nil); err == nil {
+	if err := reg.PublishCatalog([]CatalogEntry{{Name: "bad", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
 		t.Fatal("unknown catalog provider must fail")
 	}
 	if reg.Current() != before {
@@ -83,7 +83,7 @@ func TestLlamaReviewStaleListableButUnready(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaUnreachableStale, LlamaEntry{Name: "s1", Upstream: "s1"}),
 		"llama-b": llamaLayer(LlamaReachable),
-	}})
+	}}, 1000)
 	snap := reg.Current()
 	if _, _, fault := snap.Resolve("s1"); fault != Found {
 		t.Fatal("stale route must resolve")

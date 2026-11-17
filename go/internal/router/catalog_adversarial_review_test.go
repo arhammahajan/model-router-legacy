@@ -59,7 +59,7 @@ func TestReviewUnmappedBeatsDynamicForProviderShapedID(t *testing.T) {
 	cfg := catalogCfg()
 	cfg.Server.AllowDynamicRoutes = true
 	reg := NewRegistry(cfg)
-	publish(t, reg, nil, []string{"up/ghost"})
+	publish(t, reg, nil, []string{"up/ghost"}, 1000)
 	if _, _, fault := reg.Current().Resolve("up/ghost"); fault != UnmappedCatalog {
 		t.Fatalf("provider-shaped unmapped ID must fault UnmappedCatalog even with dynamic on, got %v", fault)
 	}

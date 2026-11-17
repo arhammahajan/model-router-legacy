@@ -261,7 +261,7 @@ func TestCatalogRequestPinsOldRouteAcrossPublish(t *testing.T) {
 		t.Fatal("upstream never saw the first generation")
 	}
 	// Publish a snapshot that drops cat-a while its generation is open.
-	if err := srv.Registry().PublishCatalog(nil, nil); err != nil {
+	if err := srv.Registry().PublishCatalog(nil, nil, 1000); err != nil {
 		t.Fatal(err)
 	}
 	close(release)

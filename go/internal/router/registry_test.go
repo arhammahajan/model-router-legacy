@@ -29,16 +29,16 @@ func mustRuleT(match, provider string) config.CatalogRule {
 	return config.CatalogRule{Match: match, Provider: provider, Pattern: re}
 }
 
-func publish(t *testing.T, reg *Registry, entries []CatalogEntry, unmapped []string) {
+func publish(t *testing.T, reg *Registry, entries []CatalogEntry, unmapped []string, at float64) {
 	t.Helper()
-	if err := reg.PublishCatalog(entries, unmapped); err != nil {
+	if err := reg.PublishCatalog(entries, unmapped, at); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 }
 
 func TestExplicitBeatsCatalog(t *testing.T) {
 	reg := NewRegistry(catalogCfg())
-	publish(t, reg, []CatalogEntry{{Name: "a", Provider: "up", Upstream: "catalog-x"}}, nil)
+	publish(t, reg, []CatalogEntry{{Name: "a", Provider: "up", Upstream: "catalog-x"}}, nil, 1000)
 	m, _, fault := reg.Current().Resolve("a")
 	if fault != Found || m.Upstream != "x" {
 		t.Fatalf("explicit must win: %+v %v", m, fault)
@@ -50,7 +50,7 @@ func TestDisabledReservesAgainstCatalog(t *testing.T) {
 	// "b" is disabled explicit; its alias too.
 	publish(t, reg,
 		[]CatalogEntry{{Name: "b", Provider: "up", Upstream: "z"}, {Name: "b-alias", Provider: "up", Upstream: "z"}},
-		nil)
+		nil, 1000)
 	for _, name := range []string{"b", "b-alias"} {
 		if _, _, fault := reg.Current().Resolve(name); fault != DisabledReserved {
 			t.Fatalf("%q must stay reserved, got %v", name, fault)
@@ -60,7 +60,7 @@ func TestDisabledReservesAgainstCatalog(t *testing.T) {
 
 func TestCatalogUnmappedFault(t *testing.T) {
 	reg := NewRegistry(catalogCfg())
-	publish(t, reg, nil, []string{"ghost-model"})
+	publish(t, reg, nil, []string{"ghost-model"}, 1000)
 	if _, _, fault := reg.Current().Resolve("ghost-model"); fault != UnmappedCatalog {
 		t.Fatalf("unmapped must fault, got %v", fault)
 	}
@@ -75,7 +75,7 @@ func TestCatalogHitAndDynamicFallback(t *testing.T) {
 	cfg := catalogCfg()
 	cfg.Server.AllowDynamicRoutes = true
 	reg := NewRegistry(cfg)
-	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 	m, p, fault := reg.Current().Resolve("cat-1")
 	if fault != Found || p.Dialect != config.DialectAnthropic || m.Upstream != "cat-1" {
 		t.Fatalf("catalog hit broken: %+v %+v %v", m, p, fault)
@@ -100,7 +100,7 @@ func TestCatalogModelsOrder(t *testing.T) {
 	publish(t, reg, []CatalogEntry{
 		{Name: "cat-b", Provider: "up", Upstream: "cat-b"},
 		{Name: "cat-a", Provider: "up", Upstream: "cat-a"},
-	}, nil)
+	}, nil, 1000)
 	got := reg.Current().Models()
 	if len(got) != 3 || got[0].Name != "a" || got[1].Name != "cat-b" || got[2].Name != "cat-a" {
 		t.Fatalf("order must be explicit then catalog fetch: %+v", got)
@@ -113,7 +113,7 @@ func TestCatalogDuplicatesLastWinsFirstPosition(t *testing.T) {
 		{Name: "dup", Provider: "up", Upstream: "first"},
 		{Name: "other", Provider: "up", Upstream: "other"},
 		{Name: "dup", Provider: "up", Upstream: "second"},
-	}, nil)
+	}, nil, 1000)
 	got := reg.Current().Models()
 	if len(got) != 3 || got[1].Name != "dup" || got[1].Upstream != "second" || got[2].Name != "other" {
 		t.Fatalf("duplicate handling wrong: %+v", got)
@@ -133,7 +133,7 @@ func TestCatalogUsableAndReady(t *testing.T) {
 	if reg.Current().Ready() || reg.Current().UsableCount() != 0 {
 		t.Fatal("empty static seed must be unready")
 	}
-	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 	if !reg.Current().Ready() || reg.Current().UsableCount() != 1 {
 		t.Fatalf("catalog must count toward readiness: %d", reg.Current().UsableCount())
 	}
@@ -142,7 +142,7 @@ func TestCatalogUsableAndReady(t *testing.T) {
 func TestPublishRejectsUnknownProvider(t *testing.T) {
 	reg := NewRegistry(catalogCfg())
 	before := reg.Current()
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "x", Provider: "nope", Upstream: "x"}}, nil); err == nil {
+	if err := reg.PublishCatalog([]CatalogEntry{{Name: "x", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
 	}
 	if reg.Current() != before {
@@ -154,7 +154,7 @@ func TestPublishCopiesIsolate(t *testing.T) {
 	reg := NewRegistry(catalogCfg())
 	entries := []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1", Metadata: []byte(`{"k":"v"}`)}}
 	unmapped := []string{"ghost"}
-	publish(t, reg, entries, unmapped)
+	publish(t, reg, entries, unmapped, 1000)
 	entries[0].Name = "mutated"
 	entries[0].Metadata[0] = 'X'
 	unmapped[0] = "mutated"
@@ -188,7 +188,7 @@ func TestCurrentNeverNilAndConcurrentPublish(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 			snap := reg.Current()
 			if snap == nil {
 				t.Error("Current nil under publication")

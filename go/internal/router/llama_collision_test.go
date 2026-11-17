@@ -19,7 +19,7 @@ func TestLlamaSuppressedRowsCannotPublishAliases(t *testing.T) {
 			publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 				"llama-a": llamaLayer(LlamaReachable, first...),
 				"llama-b": llamaLayer(LlamaReachable, second...),
-			}})
+			}}, 1000)
 			if _, _, fault := reg.Current().Resolve("leaked"); fault != NotFound {
 				t.Fatalf("suppressed row published an alias: %v", fault)
 			}

@@ -24,9 +24,9 @@ func llamaCfg() *config.Config {
 	return cfg
 }
 
-func publishLlama(t *testing.T, reg *Registry, layer LlamaLayer) {
+func publishLlama(t *testing.T, reg *Registry, layer LlamaLayer, at float64) {
 	t.Helper()
-	if err := reg.PublishLlama(layer); err != nil {
+	if err := reg.PublishLlama(layer, at); err != nil {
 		t.Fatalf("publish llama: %v", err)
 	}
 }
@@ -45,11 +45,11 @@ func TestLlamaPrecedenceExplicitOverLlamaOverCatalog(t *testing.T) {
 			LlamaEntry{Name: "shared", Upstream: "s"},
 		),
 		"llama-b": llamaLayer(LlamaReachable),
-	}})
+	}}, 1000)
 	publish(t, reg, []CatalogEntry{
 		{Name: "shared", Provider: "up", Upstream: "catalog-x"},
 		{Name: "cat-only", Provider: "up", Upstream: "cat-only"},
-	}, nil)
+	}, nil, 1000)
 	// Explicit "a" (upstream x) beats llama "a".
 	m, p, fault := reg.Current().Resolve("a")
 	if fault != Found || m.Upstream != "x" || p.Name != "up" {
@@ -71,7 +71,7 @@ func TestLlamaDynamicNeedsActiveProvider(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaNeverSucceeded),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	if _, _, fault := reg.Current().Resolve("llama-a/anything"); fault != NotFound {
 		t.Fatalf("inactive provider must not route dynamically: %v", fault)
 	}
@@ -79,7 +79,7 @@ func TestLlamaDynamicNeedsActiveProvider(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	m, _, fault := reg.Current().Resolve("llama-a/anything")
 	if fault != Found || m.Upstream != "anything" {
 		t.Fatalf("empty success must activate dynamic: %+v %v", m, fault)
@@ -97,7 +97,7 @@ func TestLlamaUnreachableStaleRetainsButUnready(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	if got := reg.Current().UsableCount(); got != 1 {
 		t.Fatalf("usable=%d want 1", got)
 	}
@@ -108,7 +108,7 @@ func TestLlamaUnreachableStaleRetainsButUnready(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaUnreachableStale, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	snap := reg.Current()
 	if got := snap.UsableCount(); got != 0 {
 		t.Fatalf("stale must not count: %d", got)
@@ -134,7 +134,7 @@ func TestLlamaAliasCanonicalOrdering(t *testing.T) {
 			LlamaEntry{Name: "canon-a", Upstream: "ca", Aliases: []string{"x"}}),
 		"llama-b": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "x", Upstream: "cb"}),
-	}})
+	}}, 1000)
 	m, _, fault := reg.Current().Resolve("x")
 	if fault != Found || m.Name != "canon-a" || m.Upstream != "ca" {
 		t.Fatalf("alias must win by order: %+v %v", m, fault)
@@ -145,7 +145,7 @@ func TestLlamaAliasCanonicalOrdering(t *testing.T) {
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "a", Upstream: "ca", Aliases: []string{"sneaky"}}),
 		"llama-b": llamaLayer(LlamaReachable),
-	}})
+	}}, 1000)
 	if _, _, fault := reg.Current().Resolve("sneaky"); fault != NotFound {
 		t.Fatalf("alias of filtered canonical must not publish: %v", fault)
 	}
@@ -166,7 +166,7 @@ func TestLlamaDisabledExplicitReserves(t *testing.T) {
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "b", Upstream: "x", Aliases: []string{"b-alias"}}),
 		"llama-b": llamaLayer(LlamaReachable),
-	}})
+	}}, 1000)
 	for _, name := range []string{"b", "b-alias"} {
 		if _, _, fault := reg.Current().Resolve(name); fault != DisabledReserved {
 			t.Fatalf("%q must stay reserved, got %v", name, fault)
@@ -184,8 +184,8 @@ func TestLlamaModelsOrder(t *testing.T) {
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-b": llamaLayer(LlamaReachable, LlamaEntry{Name: "lb", Upstream: "lb"}),
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "la", Upstream: "la"}),
-	}})
-	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+	}}, 1000)
+	publish(t, reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 	got := reg.Current().Models()
 	var names []string
 	for _, m := range got {
@@ -209,7 +209,7 @@ func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	before := reg.Current()
 	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"nope": llamaLayer(LlamaReachable, LlamaEntry{Name: "x", Upstream: "x"}),
-	}}); err == nil {
+	}}, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
 	}
 	if reg.Current() != before {
@@ -217,7 +217,7 @@ func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	}
 	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": {State: LlamaState(9)},
-	}}); err == nil {
+	}}, 1000); err == nil {
 		t.Fatal("unknown state must fail")
 	}
 	if reg.Current() != before {
@@ -225,7 +225,7 @@ func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	}
 	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaNeverSucceeded, LlamaEntry{Name: "x", Upstream: "x"}),
-	}}); err == nil {
+	}}, 1000); err == nil {
 		t.Fatal("never-succeeded with entries must fail")
 	}
 	if reg.Current() != before {
@@ -240,14 +240,14 @@ func TestLlamaPinAndCopyIsolation(t *testing.T) {
 			LlamaEntry{Name: "m", Upstream: "m", Aliases: []string{"al"}, Metadata: []byte(`{"k":"v"}`)}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}
-	publishLlama(t, reg, layer)
+	publishLlama(t, reg, layer, 1000)
 	pinned := reg.Current()
 	// Mutating the published inputs leaks nothing.
 	layer.Servers["llama-a"].Entries[0].Name = "mutated"
 	publishLlama(t, reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "m2", Upstream: "m2"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
-	}})
+	}}, 1000)
 	if _, _, fault := pinned.Resolve("m2"); fault == Found {
 		t.Fatal("pinned snapshot moved under later publish")
 	}
@@ -271,11 +271,11 @@ func TestCatalogAndLlamaNoLostUpdate(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil)
+			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 			_ = reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 				"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 				"llama-b": llamaLayer(LlamaNeverSucceeded),
-			}})
+			}}, 1000)
 			snap := reg.Current()
 			if snap == nil {
 				t.Error("Current nil under publication")
