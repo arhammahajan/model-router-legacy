@@ -110,6 +110,15 @@ not the `[retry]` generation policy.
 
 ## 3. Portable regex subset (Python `re` vs Go `regexp`/RE2)
 
+The reviewed admission boundary is `internal/catalog.Compile`, with the exact
+subset and executed cross-language witnesses in go-catalog-regex-portability.md.
+Use that helper rather than direct regexp.Compile. It rejects Unicode shorthand
+classes/boundaries, inline flags, non-portable escapes/group constructs, POSIX
+classes, and non-canonical brace forms (including leading-zero repeat bounds).
+Catalog ID extraction must reproduce Python str.strip exactly, including
+U+001C–U+001F; plain strings.TrimSpace is insufficient. These requirements
+supersede the preliminary compilation checklist below.
+
 Python compiles rules with `re.compile(match)` (PCRE-like); Go uses RE2, which
 rejects backreferences, lookahead/lookbehind, atomic groups. Additionally some
 constructs compile in both with different meaning. Rule, no quiet drift:
@@ -295,7 +304,6 @@ func (w *Worker) Stop()                           // cancels timer/probe, joins 
 Root review: accept A1/A2/A3 and D1–D3. Registry publication must retain static
 route/provider ownership; lifecycle Stop is idempotent and cancels/joins in-flight
 refresh work, including startup. Existing server construction must remain free of
-network I/O; composition code explicitly owns startup refresh. Defer final regex
-admission until the cross-language semantic audit is complete: Go compilation
-alone does not prove Python parity (Unicode shorthand classes, flags, POSIX
-classes, escapes and repetition syntax can differ). No silent regex drift.
+network I/O; composition code explicitly owns startup refresh. Regex
+admission is now encoded by the reviewed helper and regression tests: Go
+compilation alone does not prove Python parity. No silent regex drift.
