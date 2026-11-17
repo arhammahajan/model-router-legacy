@@ -270,8 +270,11 @@ Reviewed catalog capability acquisition, 16 independent HTTP contracts, and
 provenance/TTL/restore regressions are accepted. Root fixed latent null limits
 by skipping them with unknown provenance. Final 376/376 external cases,
 78 runner units, full eleven-package race suite, vet, and formatting pass.
-Truthful llama observation acquisition and effort prerequisites are
-the next delegated design unit.
+Truthful llama observation acquisition and effort prerequisites are reviewed:
+typed source observations, mode-gated props, exact numeric limits and special
+defaults, immutable publication, and restored-unknown behavior. Implementation
+and independent HTTP contracts are delegated. Upstream inferred native controls
+do not advertise Go's still-unimplemented effort conversion.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
 Llama capability acquisition and typed

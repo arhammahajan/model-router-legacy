@@ -191,9 +191,13 @@ Architecture correction (priority before further feature expansion):
   vet, and formatting pass. Review
   timestamps use Go epoch seconds rather than Python's bundled ISO string,
   preserving the instant/TTL. Llama acquisition and effort admission remain separate.
-- [ ] Freeze truthful llama capability observations and effort prerequisites;
-  design is delegated. Router-configured effort maps cannot be advertised
-  before Go implements them; upstream reports remain distinct evidence.
+- [x] Freeze truthful llama capability observations and effort prerequisites:
+  closed cross-package observations, mode-gated props, empty-vs-missing lists,
+  exact reported/inferred limits, special defaults, and source provenance.
+  Upstream native-control evidence is distinct from Go effort conversion.
+- [ ] Implement observed llama capability acquisition and independent HTTP
+  contracts; implementation and fixture workers are delegated. Configured
+  effort maps, fallback/limit overrides, and bearer admission remain deferred.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
