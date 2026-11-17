@@ -310,7 +310,12 @@ or inferred enum/native shape with distinct provenance, without asserting that
 the model reasons or inventing budget support/defaults. Cache-only runtimes
 stay unknown: native requests pass through, translated effort stays refused,
 and mapper facts are absent until a live probe.
-Explicit `context_fallback` and non-empty `limit_overrides` remain startup errors.
+Set `context_fallback` in `[llama_cpp]` to publish a context window when discovery
+has no value. If omitted, an unobserved context window stays unknown. Set
+`[llama_cpp.limit_overrides.<upstream-model-id>]` to override reported limits for
+an exact upstream ID before the router applies a prefix or alias. Listings record
+whether each value came from observation, fallback, or override. These settings
+affect published capability facts.
 
 Startup and CLI readiness refresh catalog then llama. The fixed pool probes at
 most eight llama servers concurrently under whole-probe deadlines; the fleet
@@ -886,8 +891,13 @@ matrix are routed for the claimed ordinary text/function-tools scope;
 count_tokens passthrough and raw-listener admission are implemented.
 Remaining: milestones 4–6 (operational parity, tool expansion, cutover).
 Python remains the production baseline. Bridges cover ordinary JSON-schema
-function tools; private reasoning output, media variants, and provider-opaque
-signatures remain outside the translated response scope. Supplied call IDs
+function tools. Chat custom tools use native freeform fields on Responses
+upstreams. Chat and Responses custom tools use a single string-valued function
+on other supported upstreams, and strict mode rejects that approximation
+before dispatch. Lossy mode reports the approximation and carries any grammar
+as instructions. Responses namespace names are restored on returned calls.
+Private reasoning output, media variants, and provider-opaque signatures
+remain outside the translated response scope. Supplied call IDs
 are preserved, and translated responses carry the public model name as the
 downstream model identifier. Only the reviewed paths are covered; no full
 feature-matrix or production validation is claimed. Reviewed request effort controls and keyless bearer

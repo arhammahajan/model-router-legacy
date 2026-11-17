@@ -35,15 +35,15 @@ in `todo.md`; the current work is tracked here and in
 - [x] Restore namespace identities across definitions, history, choices,
   returned calls and streams. Fifteen HTTP cases cover the three foreign
   backends, including Gemini SSE and array framing, and native passthrough.
-- [ ] Implement custom/freeform tool codecs with explicit grammar losses.
+- [x] Implement custom/freeform tool codecs with explicit grammar losses.
   Chat to Responses now carries native custom definitions, grammars, calls and
   results. Complete and streamed HTTP cases pass, including truncation before
   a call is complete. The reviewed path preserves mixed call order and rejects
   mismatched or unsolicited custom calls using the request's tool bindings.
   Responses ingress emulation covers Chat, Anthropic, and Gemini, including
   namespaced custom calls. It reports approximation and validates exact string
-  restoration. Chat ingress emulation to Anthropic and Gemini is integrated
-  and both HTTP fixtures pass. Independent review is in progress.
+  restoration. Chat ingress emulation to Anthropic and Gemini passes HTTP
+  tests. The review regression covers name collisions in both history orders.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
   HTTP cases cover native forwarding and pre-I/O bridge refusal for Anthropic
