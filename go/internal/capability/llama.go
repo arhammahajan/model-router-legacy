@@ -519,7 +519,7 @@ func ExtractLlamaObs(row map[string]any, props map[string]any, mode string) *Lla
 		obs.defaultsNPr = limitPtr(defaultsMap["n_predict"])
 		obs.defaultsMaxT = limitPtr(defaultsMap["max_tokens"])
 	}
-	if paramsMap != nil {
+	if nested && paramsMap != nil {
 		obs.paramsNPr = limitPtr(paramsMap["n_predict"])
 		obs.paramsMaxT = limitPtr(paramsMap["max_tokens"])
 	}
