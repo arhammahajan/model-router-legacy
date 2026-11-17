@@ -150,7 +150,7 @@ The strip audit (same 32-point table both sides) found one divergence:
 
 Requirement: the future Go mapping worker MUST NOT use `strings.TrimSpace`.
 It must strip exactly Python's set (Unicode White_Space plus U+001C–U+001F),
-e.g. `strings.Trim(id, "\t\n\x0b\x0c\r \x1c\x1d\x1e\x1f\x85\xa0\u1680"+
+e.g. `strings.Trim(id, "\t\n\x0b\x0c\r \x1c\x1d\x1e\x1f\u0085\u00a0\u1680"+
 "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"+
 "\u2028\u2029\u202f\u205f\u3000")`. With identical stripping, a trailing
 newline can never reach the matcher, which is what makes `$` portable
