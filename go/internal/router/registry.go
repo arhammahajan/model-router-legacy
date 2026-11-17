@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/model-router/model-router-go/internal/config"
+	"github.com/model-router/model-router-go/internal/redact"
 )
 
 // ResolveFault names the resolve outcome. Callers map faults to ingress
@@ -87,31 +88,43 @@ type LlamaLayer struct {
 }
 
 // Registry holds the current immutable Snapshot. The static seed owns the
-// trusted explicit-route and provider state; PublishCatalog/PublishLlama
-// are the only live mutation paths and each rebuilds from the staged
-// layers, so concurrent catalog and llama publications never lose the other
-// source. Failed publications change neither the cached layers nor the
-// pinned pointer. RestoreCached is the startup-only transactional restore
-// path: it validates both layers and swaps them atomically.
+// trusted explicit-route and provider state; CommitCatalog/CommitLlama are
+// the only live mutation paths and each rebuilds from the staged layers,
+// so concurrent catalog and llama publications never lose the other
+// source. Failed publications update status while keeping the cached
+// layers: routes, wall times and unmapped IDs are retained. RestoreCached
+// is the startup-only transactional restore path: it validates both
+// layers and swaps them atomically.
 type Registry struct {
 	static *Snapshot
 	mu     sync.Mutex // short publish mutex only
+	clock  Clock
+	// corpus is the expanded app-owned secret corpus for diagnostic
+	// redaction, built once from validated config.
+	corpus []string
 	// trustedLlama is the config-built generated-provider inventory,
 	// copied from trusted config, never from payloads.
 	trustedLlama map[string]*config.Provider
 	// llamaOrder is the configured server (provider) walk order.
 	llamaOrder []string
-	// catE/catU/llama are the cached independent layers.
+	// catE/catU/llama are the cached independent route layers.
 	catE  []CatalogEntry
 	catU  []string
 	llama LlamaLayer
 	// catAt/catOK and llamaAt are the source-owned wall success times.
 	// Catalog has one unit; llama is keyed by trusted provider name.
-	catAt   float64
+	catAt   Wall
 	catOK   bool
-	llamaAt map[string]float64
+	llamaAt map[string]Wall
+	// catEv/llamaAggEv/llamaEv are the staged source status layers.
+	catEv      SourceEvent
+	llamaAggEv SourceEvent
+	llamaEv    map[string]ServerEvent
+	// cacheEv is the staged discovery-cache event.
+	cacheEv CacheEvent
 	// livePublished marks any committed live discovery publication.
-	// Restore is startup-only and rejects after this flips.
+	// Restore is startup-only and rejects after this flips. Status-only
+	// cache outcomes (missing/invalid/skipped) never set it.
 	livePublished bool
 	ptr           atomic.Pointer[Snapshot]
 }
@@ -119,6 +132,15 @@ type Registry struct {
 // NewRegistry builds the static seed from validated config and publishes
 // it. It performs no I/O.
 func NewRegistry(cfg *config.Config) *Registry {
+	return NewRegistryWithClock(cfg, SystemClock{})
+}
+
+// NewRegistryWithClock builds the registry with an injected clock for
+// hermetic tests. Production uses SystemClock.
+func NewRegistryWithClock(cfg *config.Config, clock Clock) *Registry {
+	if clock == nil {
+		clock = SystemClock{}
+	}
 	trusted := map[string]*config.Provider{}
 	var order []string
 	if cfg.Llama != nil {
@@ -131,13 +153,54 @@ func NewRegistry(cfg *config.Config) *Registry {
 	s := New(cfg)
 	r := &Registry{
 		static:       s,
+		clock:        clock,
+		corpus:       redact.ExpandCorpus(config.ConfigSecrets(cfg)),
 		trustedLlama: trusted,
 		llamaOrder:   order,
 		llama:        LlamaLayer{Servers: map[string]LlamaServerSnapshot{}},
-		llamaAt:      map[string]float64{},
+		llamaAt:      map[string]Wall{},
+		llamaEv:      map[string]ServerEvent{},
+		cacheEv:      CacheEvent{Enabled: cfg.DiscoveryCache != nil, Load: initialCacheLoad(cfg)},
 	}
-	r.ptr.Store(s)
+	// Pin the seed with zero statuses so Current never returns nil.
+	r.ptr.Store(r.buildSeedLocked())
 	return r
+}
+
+// initialCacheLoad is the pre-restore cache load value.
+func initialCacheLoad(cfg *config.Config) string {
+	if cfg.DiscoveryCache == nil {
+		return "disabled"
+	}
+	return "missing"
+}
+
+// Sanitize redacts one diagnostic string with the registry-owned
+// app-secret corpus. Read paths use it for URLs and errors.
+func (r *Registry) Sanitize(s string) string {
+	return redact.Redact(s, r.corpus)
+}
+
+// CacheStatus returns a copy of the registry-owned cache event: the thin
+// selector over canonical status, never a mutable mirror.
+func (r *Registry) CacheStatus() CacheEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return copyCacheEvent(r.cacheEv)
+}
+
+// buildSeedLocked rebuilds the seed snapshot with the staged statuses.
+// Callers hold mu.
+func (r *Registry) buildSeedLocked() *Snapshot {
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder,
+		r.catE, r.catU, r.llama,
+		r.catEv, r.llamaAggEv, r.llamaEv, r.cacheEv,
+		r.catAt, r.catOK, r.llamaAt)
+	if err != nil {
+		// Seed layers are empty and always build; fall back to static.
+		return r.static
+	}
+	return snap
 }
 
 // Current pins the latest complete Snapshot for one request. It never
@@ -149,59 +212,57 @@ func (r *Registry) Current() *Snapshot {
 	return r.static
 }
 
-// PublishCatalog validates the mapped entries against the trusted static
-// providers and atomically publishes a new complete Snapshot rebuilt with
-// the cached llama layer. On validation failure nothing is published.
-// Entries in fetch order keep first position on duplicates (last value
-// wins); entries colliding with explicit names/aliases (including
-// disabled ones) or published llama routes are dropped: explicit routes
-// reserve those names and llama wins over catalog. successAt is the live
-// probe completion wall time and replaces the catalog unit time; failures
-// retain the previous time by publishing nothing.
-func (r *Registry) PublishCatalog(entries []CatalogEntry, unmapped []string, successAt float64) error {
+// CommitCatalog stages one catalog attempt and swaps one complete snapshot.
+// Success (non-nil) validates and stages entries/unmapped plus the wall
+// time; failure (nil) keeps routes, wall times and unmapped IDs while
+// updating status. Both publish atomically under the publish mutex.
+func (r *Registry) CommitCatalog(attempt CatalogAttempt) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	stagedE := copyCatalogEntries(entries)
-	stagedU := append([]string(nil), unmapped...)
-	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, r.llama)
+	stagedE := r.catE
+	stagedU := r.catU
+	catAt, catOK := r.catAt, r.catOK
+	if attempt.Success != nil {
+		stagedE = copyCatalogEntries(attempt.Success.Entries)
+		stagedU = append([]string(nil), attempt.Success.Unmapped...)
+		catAt, catOK = attempt.Success.Wall, true
+	}
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, r.llama,
+		attempt.Event, r.llamaAggEv, r.llamaEv, r.cacheEv, catAt, catOK, r.llamaAt)
 	if err != nil {
 		return err
 	}
-	r.catE, r.catU = stagedE, stagedU
-	r.catAt, r.catOK = successAt, true
+	if attempt.Success != nil {
+		r.catE, r.catU = stagedE, stagedU
+		r.catAt, r.catOK = catAt, catOK
+	}
+	r.catEv = copySourceEvent(attempt.Event)
 	r.livePublished = true
 	r.ptr.Store(snap)
 	return nil
 }
 
-// PublishLlama validates one llama layer against the trusted
-// generated-provider inventory and atomically publishes a new complete
-// Snapshot rebuilt with the cached catalog layer. Unknown providers or
-// states reject the whole layer; explicit collisions are skipped, not
-// fatal; aliases cannot claim a filtered canonical. Only after a
-// successful build are the cached layer and the pointer assigned: failed
-// publications change neither. successAt is the live fleet completion wall
-// time: only reachable servers advance to it; stale servers keep their
-// original times; never-succeeded or absent servers carry no time.
-func (r *Registry) PublishLlama(layer LlamaLayer, successAt float64) error {
+// CommitLlama stages one complete fleet attempt and swaps one complete
+// snapshot. The layer carries every configured server; reachable servers
+// advance to the fleet wall time while stale servers retain theirs. A
+// partial fleet (some servers up, some down) publishes routes, aggregate
+// status and per-server facts in one publication. Failures retain prior
+// per-server times; only the status changes.
+func (r *Registry) CommitLlama(attempt LlamaAttempt) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	staged := copyLlamaLayer(layer)
+	staged := copyLlamaLayer(attempt.Layer)
 	if err := checkLlamaLayer(staged, r.trustedLlama); err != nil {
 		return err
 	}
-	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, r.catE, r.catU, staged)
-	if err != nil {
-		return err
-	}
-	nextAt := make(map[string]float64, len(r.llamaAt)+len(staged.Servers))
+	nextAt := make(map[string]Wall, len(r.llamaAt)+len(staged.Servers))
 	for k, v := range r.llamaAt {
 		nextAt[k] = v
 	}
 	for name, s := range staged.Servers {
 		switch s.State {
 		case LlamaReachable:
-			nextAt[name] = successAt
+			nextAt[name] = attempt.AtWall
 		case LlamaUnreachableStale:
 			// Retain the original time; a stale unit without a prior
 			// time carries none (restores always supply one).
@@ -220,11 +281,26 @@ func (r *Registry) PublishLlama(layer LlamaLayer, successAt float64) error {
 			delete(nextAt, name)
 		}
 	}
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, r.catE, r.catU, staged,
+		r.catEv, attempt.Aggregate, attempt.Servers, r.cacheEv, r.catAt, r.catOK, nextAt)
+	if err != nil {
+		return err
+	}
 	r.llama = staged
 	r.llamaAt = nextAt
+	r.llamaAggEv = copySourceEvent(attempt.Aggregate)
+	r.llamaEv = copyServerEvents(attempt.Servers)
 	r.livePublished = true
 	r.ptr.Store(snap)
 	return nil
+}
+
+func copyWallTimes(in map[string]Wall) map[string]Wall {
+	out := make(map[string]Wall, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // checkLlamaLayer rejects unknown providers, unknown states and malformed
@@ -252,19 +328,33 @@ func checkLlamaLayer(layer LlamaLayer, trusted map[string]*config.Provider) erro
 }
 
 // buildSnapshot stages a complete immutable Snapshot from the static seed
-// plus both layers. It copies everything it keeps: callers cannot mutate
-// the result through the inputs afterwards.
+// plus both layers and the staged statuses. It copies everything it keeps:
+// callers cannot mutate the result through the inputs afterwards. Alias
+// totals, provider activation and wall-time copies are pinned here so one
+// request derives readiness and diagnostics from one snapshot alone.
 func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order []string,
-	catE []CatalogEntry, catU []string, layer LlamaLayer) (*Snapshot, error) {
+	catE []CatalogEntry, catU []string, layer LlamaLayer,
+	catEv SourceEvent, llamaAggEv SourceEvent, llamaEv map[string]ServerEvent, cacheEv CacheEvent,
+	catAt Wall, catOK bool, llamaAt map[string]Wall) (*Snapshot, error) {
 	s := &Snapshot{
-		index:        make(map[string]int, len(static.index)),
-		providers:    make(map[string]*config.Provider, len(static.providers)+len(trusted)),
-		models:       make([]config.Model, 0, len(static.models)),
-		allowDynamic: static.allowDynamic,
-		llamaIndex:   map[string]int{},
-		unreachable:  map[string]struct{}{},
-		catalogIndex: map[string]int{},
-		unmapped:     map[string]struct{}{},
+		index:           make(map[string]int, len(static.index)),
+		providers:       make(map[string]*config.Provider, len(static.providers)+len(trusted)),
+		models:          make([]config.Model, 0, len(static.models)),
+		allowDynamic:    static.allowDynamic,
+		llamaIndex:      map[string]int{},
+		unreachable:     map[string]struct{}{},
+		catalogIndex:    map[string]int{},
+		unmapped:        map[string]struct{}{},
+		cat:             copySourceEvent(catEv),
+		llamaAgg:        copySourceEvent(llamaAggEv),
+		llamaServers:    copyServerEvents(llamaEv),
+		llamaProviders:  map[string]struct{}{},
+		cache:           copyCacheEvent(cacheEv),
+		explicitAliases: map[string]int{},
+		llamaAliases:    map[string]int{},
+		catAt:           catAt,
+		catOK:           catOK,
+		llamaAt:         copyWallTimes(llamaAt),
 	}
 	for k, v := range static.index {
 		s.index[k] = v
@@ -279,6 +369,9 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		s.index[cp.Name] = pos
 		for _, a := range cp.Aliases {
 			s.index[a] = pos
+		}
+		if !cp.Disabled {
+			s.explicitAliases[cp.Provider] += len(cp.Aliases)
 		}
 	}
 	// Activate llama providers in configured order: reachable and stale
@@ -296,6 +389,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		}
 		s.providers[name] = copyProvider(p)
 		active[name] = true
+		s.llamaProviders[name] = struct{}{}
 		if snap.State == LlamaUnreachableStale {
 			s.unreachable[name] = struct{}{}
 		}
@@ -344,6 +438,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 				}
 				seen[alias] = struct{}{}
 				s.llamaIndex[alias] = pos
+				s.llamaAliases[name]++
 			}
 		}
 	}
@@ -427,14 +522,14 @@ func copyLlamaLayer(layer LlamaLayer) LlamaLayer {
 // original wall success time. A nil Catalog means never succeeded.
 type CatalogInventory struct {
 	Entries     []CatalogEntry
-	SucceededAt float64
+	SucceededAt Wall
 }
 
 // LlamaInventory is one validated per-server llama unit: staged entries
 // plus the original wall success time.
 type LlamaInventory struct {
 	Entries     []LlamaEntry
-	SucceededAt float64
+	SucceededAt Wall
 }
 
 // DiscoveryInventory is the coherent staged source pair for restore and
@@ -482,11 +577,32 @@ func (r *Registry) ExportDiscovery() DiscoveryInventory {
 }
 
 // RestoreCached validates both layers, runs one build and only then
-// assigns the staged layers, per-layer success times and snapshot pointer
-// together under the publish mutex. It is startup-only: it rejects if any
-// live discovery publication already committed. Any validation or build
-// failure leaves the pointer and both staged layers unchanged.
+// assigns the staged layers, cached facts, per-layer success times and
+// snapshot pointer together under the publish mutex. It is startup-only:
+// it rejects if any live discovery publication already committed. Any
+// validation or build failure leaves the pointer and both staged layers
+// unchanged. The cache load derives loaded (any valid unexpired unit,
+// even with zero rows) versus empty (no units); expired info is absent.
+// Cache-enabled restores go through RestoreCachedWithStatus so the expired
+// count publishes atomically with the routes.
 func (r *Registry) RestoreCached(inv DiscoveryInventory) error {
+	load := "empty"
+	if inv.Catalog != nil || len(inv.Llama) > 0 {
+		load = "loaded"
+	}
+	return r.restoreLocked(inv, load, nil)
+}
+
+// RestoreCachedWithStatus is the CacheStore restore path: one atomic
+// publication of routes, cached facts, wall times and the cache event
+// including the expired-source count. Missing/invalid outcomes must use
+// NoteCacheStatus instead: they are status-only and never set
+// livePublished.
+func (r *Registry) RestoreCachedWithStatus(inv DiscoveryInventory, load string, expired *int) error {
+	return r.restoreLocked(inv, load, expired)
+}
+
+func (r *Registry) restoreLocked(inv DiscoveryInventory, load string, expired *int) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.livePublished {
@@ -494,10 +610,10 @@ func (r *Registry) RestoreCached(inv DiscoveryInventory) error {
 	}
 	var stagedE []CatalogEntry
 	var stagedU []string
-	var catAt float64
+	var catAt Wall
 	var catOK bool
 	if inv.Catalog != nil {
-		if !finiteWall(inv.Catalog.SucceededAt) {
+		if !finiteWall(float64(inv.Catalog.SucceededAt)) {
 			return errCatalogEntry("discovery restore: invalid catalog time")
 		}
 		stagedE = copyCatalogEntries(inv.Catalog.Entries)
@@ -509,13 +625,13 @@ func (r *Registry) RestoreCached(inv DiscoveryInventory) error {
 		}
 	}
 	staged := LlamaLayer{Servers: map[string]LlamaServerSnapshot{}}
-	nextAt := map[string]float64{}
+	nextAt := map[string]Wall{}
 	if inv.Llama != nil {
 		for name, unit := range inv.Llama {
 			if r.trustedLlama[name] == nil {
 				return errLlamaEntry("discovery restore: unknown provider")
 			}
-			if !finiteWall(unit.SucceededAt) {
+			if !finiteWall(float64(unit.SucceededAt)) {
 				return errLlamaEntry("discovery restore: invalid llama time")
 			}
 			cp := make([]LlamaEntry, 0, len(unit.Entries))
@@ -546,7 +662,34 @@ func (r *Registry) RestoreCached(inv DiscoveryInventory) error {
 	if err := checkLlamaLayer(staged, r.trustedLlama); err != nil {
 		return err
 	}
-	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, staged)
+	// One clock read maps every wall age onto mono: catalog mono success
+	// is nowMono-(wall-at); the llama aggregate stays unknown even with
+	// cached per-server times.
+	now := r.clock.Sample()
+	const cachedErr = "cached discovery; live availability unverified"
+	var catEv SourceEvent
+	if catOK {
+		ms := now.Mono - Mono(float64(now.Wall)-float64(catAt))
+		catEv = SourceEvent{LastSuccess: &ms, Failures: 0, Err: cachedErr, Cached: true}
+	}
+	llamaEv := map[string]ServerEvent{}
+	for name, at := range nextAt {
+		ms := now.Mono - Mono(float64(now.Wall)-float64(at))
+		n := len(staged.Servers[name].Entries)
+		var u string
+		if p := r.trustedLlama[name]; p != nil {
+			u = p.BaseURL
+		}
+		llamaEv[name] = ServerEvent{URL: u, Models: n,
+			SourceEvent: SourceEvent{LastSuccess: &ms, Failures: 0, Err: cachedErr, Cached: true}}
+	}
+	var llamaAggEv SourceEvent
+	if len(nextAt) > 0 {
+		llamaAggEv = SourceEvent{Err: cachedErr}
+	}
+	cacheEv := CacheEvent{Load: load, Expired: expired, Enabled: r.cacheEv.Enabled}
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, stagedE, stagedU, staged,
+		catEv, llamaAggEv, llamaEv, cacheEv, catAt, catOK, nextAt)
 	if err != nil {
 		return err
 	}
@@ -554,8 +697,61 @@ func (r *Registry) RestoreCached(inv DiscoveryInventory) error {
 	r.catAt, r.catOK = catAt, catOK
 	r.llama = staged
 	r.llamaAt = nextAt
+	r.catEv = catEv
+	r.llamaAggEv = llamaAggEv
+	r.llamaEv = llamaEv
+	r.cacheEv = cacheEv
 	r.ptr.Store(snap)
 	return nil
+}
+
+// NoteCacheStatus publishes a status-only cache outcome (missing, invalid,
+// incompatible, configuration_changed, disabled, skipped): routes, source
+// layers and wall times are untouched and livePublished never flips, so a
+// later valid-startup-restore guard still works. A canceled restore may
+// publish only this skipped status; it never restores routes.
+func (r *Registry) NoteCacheStatus(load string, expired *int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cacheEv = CacheEvent{Load: load, Expired: expired, Enabled: r.cacheEv.Enabled,
+		WriteErr: r.cacheEv.WriteErr}
+	r.ptr.Store(r.buildSeedLocked())
+}
+
+// NoteCacheWriteErr records an async cache write outcome, preserving
+// source layers, wall times and the expired-sources presence. A nil error
+// clears the write error.
+func (r *Registry) NoteCacheWriteErr(err *string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cacheEv = CacheEvent{Load: r.cacheEv.Load, Expired: r.cacheEv.Expired,
+		Enabled: r.cacheEv.Enabled, WriteErr: err}
+	r.ptr.Store(r.buildSeedLocked())
+}
+
+// CatalogEvent returns a copy of the staged catalog source event.
+func (r *Registry) CatalogEvent() SourceEvent {
+	return copySourceEvent(r.Current().cat)
+}
+
+// LlamaAggregate returns a copy of the staged llama aggregate event.
+func (r *Registry) LlamaAggregate() SourceEvent {
+	return copySourceEvent(r.Current().llamaAgg)
+}
+
+// ServerEvents returns a copy of the staged per-server facts.
+func (r *Registry) ServerEvents() map[string]ServerEvent {
+	return copyServerEvents(r.Current().llamaServers)
+}
+
+// LlamaOrder returns the configured server walk order.
+func (r *Registry) LlamaOrder() []string {
+	return append([]string(nil), r.llamaOrder...)
+}
+
+// Clock returns the registry-owned injectable clock.
+func (r *Registry) Clock() Clock {
+	return r.clock
 }
 
 func finiteWall(v float64) bool {
@@ -566,10 +762,11 @@ func finiteWall(v float64) bool {
 // catalog entries in fetch order. Providers and explicit routes are
 // deep-copied from the seed; callers cannot mutate the result through the
 // inputs. Unknown entry providers are a validation error. Llama layers are
-// empty here; use PublishLlama on a Registry for the merged build.
+// empty here; use CommitLlama on a Registry for the merged build.
 func NewWithCatalog(static *Snapshot, entries []CatalogEntry, unmapped []string) (*Snapshot, error) {
 	return buildSnapshot(static, nil, nil, copyCatalogEntries(entries),
-		append([]string(nil), unmapped...), LlamaLayer{Servers: map[string]LlamaServerSnapshot{}})
+		append([]string(nil), unmapped...), LlamaLayer{Servers: map[string]LlamaServerSnapshot{}},
+		SourceEvent{}, SourceEvent{}, map[string]ServerEvent{}, CacheEvent{}, 0, false, map[string]Wall{})
 }
 
 // catalogEntryError is a static validation failure: it never carries the

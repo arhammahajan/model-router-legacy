@@ -31,7 +31,7 @@ func (s *CacheStore) buildRestore(inv CachedInventory, nowWall float64) (router.
 			if !ok {
 				return router.DiscoveryInventory{}, CacheStatus{Load: CacheInvalid}, expired
 			}
-			out.Catalog = &router.CatalogInventory{Entries: entries, SucceededAt: inv.Catalog.At}
+			out.Catalog = &router.CatalogInventory{Entries: entries, SucceededAt: router.Wall(inv.Catalog.At)}
 		}
 	}
 	if s.cfg.Llama != nil {
@@ -48,7 +48,7 @@ func (s *CacheStore) buildRestore(inv CachedInventory, nowWall float64) (router.
 			if !ok {
 				return router.DiscoveryInventory{}, CacheStatus{Load: CacheInvalid}, expired
 			}
-			out.Llama[srv.Name] = router.LlamaInventory{Entries: entries, SucceededAt: unit.At}
+			out.Llama[srv.Name] = router.LlamaInventory{Entries: entries, SucceededAt: router.Wall(unit.At)}
 		}
 	} else if len(inv.Llama) > 0 {
 		return router.DiscoveryInventory{}, CacheStatus{Load: CacheInvalid}, expired

@@ -14,7 +14,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"math/rand"
 	"net/http"
 	"strings"
 	"sync"
@@ -54,7 +53,10 @@ type llamaServer struct {
 // LlamaWorker refreshes one Registry from one [llama_cpp] table. Static
 // providers and the trusted generated inventory are read-only and never
 // mutated; per-request network discovery never happens (read paths serve
-// the cached snapshot).
+// the cached snapshot). Status lives in the registry snapshot;
+// Failures/LastError are thin selectors over it, never duplicate mutable
+// counters. Per-server retained routes stay worker-owned for stale
+// retention.
 type LlamaWorker struct {
 	probeTimeout  float64
 	refresh       float64
@@ -63,15 +65,16 @@ type LlamaWorker struct {
 	servers       []llamaServer
 	reg           *router.Registry
 	client        *http.Client
+	clock         router.Clock
+	jitter        func(ceil float64) float64
+	sanitize      func(string) string
 
 	attemptMu sync.Mutex // TryLock: overlapping refreshes return immediately
 	stateMu   sync.Mutex
-	failures  int
-	lastErr   string // static sentinel text only, value-free
-	models    int    // last published total, for static log lines
 	active    map[string]bool
 	retained  map[string][]router.LlamaEntry
 	cache     *CacheStore
+	wake      chan struct{} // depth 1; attempt completion wakes the scheduler
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -89,10 +92,14 @@ func NewLlamaWorker(cfg *config.LlamaConfig, reg *router.Registry) *LlamaWorker 
 		exposeAliases: cfg.ExposeAliases,
 		reg:           reg,
 		client:        fetchClient(0), // no client bound: each server owns a whole-probe context timeout
+		clock:         reg.Clock(),
+		jitter:        defaultJitter,
+		sanitize:      reg.Sanitize,
 		active:        map[string]bool{},
 		retained:      map[string][]router.LlamaEntry{},
 		stopCh:        make(chan struct{}),
 		loopDone:      make(chan struct{}),
+		wake:          make(chan struct{}, 1),
 	}
 	for _, s := range cfg.Servers {
 		// Trusted global+server headers seed both probe and generated
@@ -145,27 +152,25 @@ func LlamaFleetBound(cfg *config.LlamaConfig) time.Duration {
 	return time.Duration(sec*float64(time.Second)) + time.Second
 }
 
-// Failures reports consecutive failures (for tests and future status).
+// Failures reports consecutive fleet failures from the pinned snapshot.
 func (w *LlamaWorker) Failures() int {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	return w.failures
+	return w.reg.LlamaAggregate().Failures
 }
 
 // LastError returns the static failure reason, or "" when healthy.
 func (w *LlamaWorker) LastError() string {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	return w.lastErr
+	return w.reg.LlamaAggregate().Err
 }
 
 // RefreshOnce performs a single fleet attempt. Overlapping calls return
 // immediately, even forced ones (matching Python). Each server probes
 // under its own whole-probe timeout; a canceled sweep publishes nothing
-// and changes no state. On success it publishes one new complete layer:
-// a valid empty model list activates its provider, a later failure
-// retains that server's last good routes as stale, and an initial failure
-// leaves the provider inactive. A failed publication changes nothing.
+// and changes no state. One complete fleet commits in a single
+// publication: reachable servers advance with fresh success facts, later
+// failures retain their last good routes as stale with retained facts,
+// and initial failures leave the provider inactive. Completion wakes the
+// scheduler; the aggregate keeps the prior last_success on partial
+// failure even though fresh servers advance their own times.
 func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 	if !w.attemptMu.TryLock() {
 		return
@@ -196,8 +201,10 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 
 	type outcome struct {
 		entries []router.LlamaEntry
+		mode    string
 		err     error
 	}
+	start := w.clock.Sample()
 	n := len(w.servers)
 	outcomes := make([]outcome, n)
 	if n > 0 {
@@ -214,13 +221,14 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 			go func() {
 				defer wg.Done()
 				for i := range jobs {
-					entries, err := w.probeServer(reqCtx, w.servers[i])
-					outcomes[i] = outcome{entries: entries, err: err}
+					entries, mode, err := w.probeServer(reqCtx, w.servers[i])
+					outcomes[i] = outcome{entries: entries, mode: mode, err: err}
 				}
 			}()
 		}
 		wg.Wait()
 	}
+	end := w.clock.Sample()
 
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()
@@ -233,37 +241,97 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 		return // explicit cancellation: no partial publication
 	}
 
+	priorEv := w.reg.ServerEvents()
+	priorAgg := w.reg.LlamaAggregate()
 	layer := router.LlamaLayer{Servers: make(map[string]router.LlamaServerSnapshot, n)}
+	servers := make(map[string]router.ServerEvent, n)
+	var aggErrs []string
 	failed := 0
 	total := 0
 	for i, srv := range w.servers {
 		out := outcomes[i]
 		if out.err != nil {
 			failed++
+			perr := w.sanitize(srv.url + ": " + out.err.Error())
+			aggErrs = append(aggErrs, perr)
 			if w.active[srv.name] {
+				retained := append([]router.LlamaEntry(nil), w.retained[srv.name]...)
 				layer.Servers[srv.name] = router.LlamaServerSnapshot{
 					State:   router.LlamaUnreachableStale,
-					Entries: append([]router.LlamaEntry(nil), w.retained[srv.name]...),
+					Entries: retained,
 				}
-				total += len(w.retained[srv.name])
+				total += len(retained)
+				pe := priorEv[srv.name]
+				servers[srv.name] = router.ServerEvent{
+					URL:    srv.url,
+					Models: len(retained),
+					SourceEvent: router.SourceEvent{
+						LastSuccess: pe.LastSuccess,
+						LastAttempt: monoPtr(start.Mono),
+						Failures:    pe.Failures + 1,
+						Err:         perr,
+						Cached:      pe.Cached,
+					},
+				}
 			} else {
 				layer.Servers[srv.name] = router.LlamaServerSnapshot{}
+				pe := priorEv[srv.name]
+				servers[srv.name] = router.ServerEvent{
+					URL: srv.url,
+					SourceEvent: router.SourceEvent{
+						LastAttempt: monoPtr(start.Mono),
+						Failures:    pe.Failures + 1,
+						Err:         perr,
+					},
+				}
 			}
 			continue
 		}
+		mode := out.mode
 		layer.Servers[srv.name] = router.LlamaServerSnapshot{
 			State:   router.LlamaReachable,
 			Entries: append([]router.LlamaEntry(nil), out.entries...),
 		}
 		total += len(out.entries)
+		servers[srv.name] = router.ServerEvent{
+			URL:    srv.url,
+			Mode:   &mode,
+			Models: len(out.entries),
+			SourceEvent: router.SourceEvent{
+				LastSuccess: monoPtr(end.Mono),
+				LastAttempt: monoPtr(start.Mono),
+			},
+		}
 	}
-	if perr := w.reg.PublishLlama(layer, wallNow()); perr != nil {
-		w.failures++
-		w.lastErr = perr.Error()
-		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, w.models, w.failures)
+	interval := w.refresh
+	var agg router.SourceEvent
+	if failed > 0 {
+		failures := priorAgg.Failures + 1
+		agg = router.SourceEvent{
+			LastSuccess: priorAgg.LastSuccess,
+			LastAttempt: monoPtr(start.Mono),
+			NextAttempt: nextAfter(end.Mono, interval, w.jitter(BackoffCeiling(failures))),
+			Failures:    failures,
+			Err:         strings.Join(aggErrs, "; "),
+		}
+	} else {
+		agg = router.SourceEvent{
+			LastSuccess: monoPtr(end.Mono),
+			LastAttempt: monoPtr(start.Mono),
+			NextAttempt: nextAfter(end.Mono, interval, interval),
+		}
+	}
+	if perr := w.reg.CommitLlama(router.LlamaAttempt{
+		Layer:     layer,
+		AtWall:    end.Wall,
+		Aggregate: agg,
+		Servers:   servers,
+	}); perr != nil {
+		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, total, priorAgg.Failures+1)
+		w.signalWake()
 		return
 	}
-	// Retained worker state commits with the validated registry layer.
+	// Retained routing state commits with the validated registry layer.
 	// A rejected publication must not activate a provider for later retries.
 	cache := w.cache
 	reachable := 0
@@ -278,17 +346,21 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 		cache.NotifyDirty()
 	}
 	if failed > 0 {
-		w.failures++
-		w.lastErr = ErrLlamaHTTP.Error()
-		w.models = total
 		log.Printf("llama refresh partial: %d of %d servers unreachable (models=%d failures=%d)",
-			failed, n, total, w.failures)
+			failed, n, total, agg.Failures)
+		w.signalWake()
 		return
 	}
-	w.failures = 0
-	w.lastErr = ""
-	w.models = total
 	log.Printf("llama refresh succeeded (servers=%d models=%d)", n, total)
+	w.signalWake()
+}
+
+// signalWake wakes the scheduler after a completed attempt.
+func (w *LlamaWorker) signalWake() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
 }
 
 // probeServer runs the exact probe order under one whole-probe context:
@@ -296,50 +368,73 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 // >=400 fails), then GET {base}/v1/models (2xx only with a model list),
 // then GET {base}/props?autoload=false (optional: <400 JSON objects only,
 // anything else is {} and the attempt continues).
-func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]router.LlamaEntry, error) {
+func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]router.LlamaEntry, string, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(w.probeTimeout*float64(time.Second)))
 	defer cancel()
 	if ctx.Err() != nil {
-		return nil, ErrLlamaHTTP
+		return nil, "", ErrLlamaHTTP
 	}
 	headers := llamaProbeHeaders(srv)
 	base := strings.TrimRight(srv.url, "/")
 	health, err := llamaGet(ctx, w.client, base+"/health", headers)
 	if err != nil {
-		return nil, ErrLlamaHTTP
+		return nil, "", ErrLlamaHTTP
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(health.Body, 1024))
 	health.Body.Close()
 	if health.StatusCode >= 400 {
-		return nil, ErrLlamaHealth
+		return nil, "", ErrLlamaHealth
 	}
 	models, err := llamaGet(ctx, w.client, base+"/v1/models", headers)
 	if err != nil {
-		return nil, ErrLlamaHTTP
+		return nil, "", ErrLlamaHTTP
 	}
 	defer models.Body.Close()
 	if models.StatusCode < 200 || models.StatusCode > 299 {
-		return nil, ErrLlamaModels
+		return nil, "", ErrLlamaModels
 	}
 	raw, err := readBoundedBody(models)
 	if err != nil {
-		return nil, errLlamaBody(err)
+		return nil, "", errLlamaBody(err)
 	}
 	rows, err := decodeLlamaRows(raw)
 	if err != nil {
-		return nil, ErrLlamaShape
+		return nil, "", ErrLlamaShape
 	}
 	// Props are optional enrichment input only in this slice: the attempt
-	// continues on any props failure with {}.
-	_ = w.fetchProps(ctx, base, headers)
+	// continues on any props failure with {}. Mode is a bounded fact from
+	// props+rows (single|legacy|router|llama-swap); strata is an engine,
+	// never a mode. Missing props fall back to single on live probes.
+	props := w.fetchProps(ctx, base, headers)
 	if ctx.Err() != nil {
-		return nil, ErrLlamaHTTP
+		return nil, "", ErrLlamaHTTP
 	}
 	entries := w.mapRows(rows)
 	if ctx.Err() != nil {
-		return nil, ErrLlamaHTTP
+		return nil, "", ErrLlamaHTTP
 	}
-	return entries, nil
+	return entries, llamaMode(props, rows), nil
+}
+
+// llamaMode classifies a llama.cpp endpoint the way pi-llama-cpp does:
+// props src/role first, then the legacy row marker, else single.
+func llamaMode(props map[string]any, rows []any) string {
+	if props != nil {
+		if src, _ := props["src"].(string); src == "llama-swap" {
+			return "llama-swap"
+		}
+		if role, _ := props["role"].(string); role == "router" {
+			return "router"
+		}
+	}
+	if len(rows) > 0 {
+		if m, ok := rows[0].(map[string]any); ok {
+			if _, ok := m["max_model_len"]; ok {
+				return "legacy"
+			}
+		}
+	}
+	return "single"
 }
 
 // fetchProps attempts GET {base}/props?autoload=false and returns a JSON
@@ -585,8 +680,8 @@ func (w *LlamaWorker) Start(ctx context.Context) {
 func (w *LlamaWorker) loop(ctx context.Context) {
 	defer close(w.loopDone)
 	for {
-		delay := w.nextDelay()
-		timer := time.NewTimer(time.Duration(delay * float64(time.Second)))
+		delay := w.waitDelay()
+		timer := time.NewTimer(delay)
 		select {
 		case <-w.stopCh:
 			timer.Stop()
@@ -594,24 +689,26 @@ func (w *LlamaWorker) loop(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-w.wake:
+			timer.Stop()
+			continue // re-read the published deadline after completion
 		case <-timer.C:
 		}
 		w.RefreshOnce(ctx)
 	}
 }
 
-// nextDelay computes the wait after the last outcome, in seconds:
-// RefreshSeconds on success (or before the first run),
-// uniform(ceiling/2, ceiling) after failure with
-// ceiling=min(300, 5*2^(n-1)).
-func (w *LlamaWorker) nextDelay() float64 {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	if w.failures == 0 {
-		return w.refresh
+// waitDelay is the minimal wait seam: the published aggregate
+// next_attempt minus now, the interval when unpublished, never negative.
+func (w *LlamaWorker) waitDelay() time.Duration {
+	now := w.clock.Sample().Mono
+	if next := w.reg.LlamaAggregate().NextAttempt; next != nil {
+		if *next <= now {
+			return 0
+		}
+		return time.Duration(float64(*next-now) * float64(time.Second))
 	}
-	ceil := BackoffCeiling(w.failures)
-	return ceil/2 + rand.Float64()*(ceil/2)
+	return time.Duration(w.refresh * float64(time.Second))
 }
 
 // Stop is idempotent: it cancels in-flight startup/periodic probes and

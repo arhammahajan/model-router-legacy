@@ -1,6 +1,9 @@
 // Catalog refresh worker: single-attempt TryLock, startup inventory,
 // scheduled success/failure backoff, stale retention and idempotent
-// shutdown. The worker owns the only catalog publication path.
+// shutdown. The worker owns the only catalog publication path: each
+// attempt computes one typed CatalogAttempt and commits it once, then the
+// loop waits exactly the published deadline. Jitter is drawn once at
+// completion; no independent next-delay re-jitter exists.
 package discovery
 
 import (
@@ -15,7 +18,6 @@ import (
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/router"
 )
-
 // Backoff bounds (adopted from the compat doc, not the [retry]
 // generation policy): base 5s, max 300s.
 const (
@@ -40,19 +42,21 @@ func BackoffCeiling(n int) float64 {
 // Worker refreshes one Registry from one [catalog] table. Static
 // providers are read-only and never mutated; per-request network
 // discovery never happens (read paths serve the cached snapshot).
+// Status lives in the registry snapshot; Failures/LastError are thin
+// selectors over it, never duplicate mutable counters.
 type Worker struct {
 	cat       *config.Catalog
 	providers map[string]*config.Provider
 	reg       *router.Registry
 	client    *http.Client
+	clock     router.Clock
+	jitter    func(ceil float64) float64
+	sanitize  func(string) string
 
 	attemptMu sync.Mutex // TryLock: overlapping refreshes return immediately
 	stateMu   sync.Mutex
-	failures  int
-	lastErr   string // static sentinel text only, value-free
-	models    int    // last published counts, for static log lines
-	unmapped  int
 	cache     *CacheStore
+	wake      chan struct{} // depth 1; attempt completion wakes the scheduler
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -68,30 +72,36 @@ func NewCatalogWorker(cat *config.Catalog, providers map[string]*config.Provider
 		providers: providers,
 		reg:       reg,
 		client:    fetchClient(time.Duration(cat.Timeout * float64(time.Second))),
+		clock:     reg.Clock(),
+		jitter:    defaultJitter,
+		sanitize:  reg.Sanitize,
 		stopCh:    make(chan struct{}),
 		loopDone:  make(chan struct{}),
+		wake:      make(chan struct{}, 1),
 	}
 }
 
-// Failures reports consecutive failures (for tests and future status).
+func defaultJitter(ceil float64) float64 {
+	return ceil/2 + rand.Float64()*(ceil/2)
+}
+
+// Failures reports consecutive catalog failures from the pinned snapshot.
 func (w *Worker) Failures() int {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	return w.failures
+	return w.reg.CatalogEvent().Failures
 }
 
 // LastError returns the static failure reason, or "" when healthy.
 func (w *Worker) LastError() string {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	return w.lastErr
+	return w.reg.CatalogEvent().Err
 }
 
 // RefreshOnce performs a single attempt. Overlapping calls return
-// immediately, even forced ones (matching Python). On success it
-// publishes a new complete Snapshot; on failure it retains stale routes
-// and records sanitized static state only. A valid empty catalog
-// replaces: emptiness is success, staleness is not.
+// immediately, even forced ones (matching Python). On success it commits
+// entries, unmapped IDs, wall time and a cleared status in one
+// publication; on failure it retains routes, wall times and unmapped IDs
+// while updating status. A valid empty catalog replaces: emptiness is
+// success. Completion wakes the scheduler; cancellation publishes
+// nothing and wakes nothing.
 func (w *Worker) RefreshOnce(ctx context.Context) {
 	if !w.attemptMu.TryLock() {
 		return
@@ -120,37 +130,120 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		}
 	}()
 
+	start := w.clock.Sample()
 	entries, unmapped, err := FetchMapped(reqCtx, w.client, w.cat, w.providers)
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
+	end := w.clock.Sample()
+
 	select {
 	case <-w.stopCh:
 		return
 	default:
 	}
+	if reqCtx.Err() != nil {
+		return // explicit cancellation: no partial publication
+	}
+
+	prior := w.reg.CatalogEvent()
+	interval := w.cat.RefreshSeconds
+	var attempt router.CatalogAttempt
 	if err != nil {
-		w.failures++
-		w.lastErr = err.Error()
+		failures := prior.Failures + 1
+		next := nextAfter(end.Mono, interval, w.jitter(BackoffCeiling(failures)))
+		attempt = router.CatalogAttempt{
+			Event: router.SourceEvent{
+				LastSuccess: prior.LastSuccess,
+				LastAttempt:  monoPtr(start.Mono),
+				NextAttempt:  next,
+				Failures:     failures,
+				Err:          w.sanitize(err.Error()),
+			},
+		}
+	} else {
+		next := nextAfter(end.Mono, interval, interval)
+		attempt = router.CatalogAttempt{
+			Event: router.SourceEvent{
+				LastSuccess: monoPtr(end.Mono),
+				LastAttempt:  monoPtr(start.Mono),
+				NextAttempt:  next,
+			},
+			Success: &router.CatalogSuccess{
+				Entries:  copyOutEntries(entries),
+				Unmapped: append([]string(nil), unmapped...),
+				Wall:     end.Wall,
+			},
+		}
+	}
+	if perr := w.reg.CommitCatalog(attempt); perr != nil {
+		failures := prior.Failures + 1
+		next := nextAfter(end.Mono, interval, w.jitter(BackoffCeiling(failures)))
+		fallback := router.CatalogAttempt{
+			Event: router.SourceEvent{
+				LastSuccess: prior.LastSuccess,
+				LastAttempt:  monoPtr(start.Mono),
+				NextAttempt:  next,
+				Failures:     failures,
+				Err:          w.sanitize(perr.Error()),
+			},
+		}
+		_ = w.reg.CommitCatalog(fallback)
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
-			err, w.models, w.unmapped, w.failures)
+			perr, len(entries), len(unmapped), failures)
+		w.signalWake()
 		return
 	}
-	if perr := w.reg.PublishCatalog(entries, unmapped, wallNow()); perr != nil {
-		w.failures++
-		w.lastErr = perr.Error()
+	if err != nil {
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
-			perr, w.models, w.unmapped, w.failures)
+			err, len(entries), len(unmapped), attempt.Event.Failures)
+		w.signalWake()
 		return
 	}
-	w.failures = 0
-	w.lastErr = ""
-	w.models, w.unmapped = len(entries), len(unmapped)
 	// Notify outside registry locks: NotifyDirty only does a non-blocking
 	// coalesced channel send and performs no I/O itself.
-	if w.cache != nil {
-		w.cache.NotifyDirty()
+	w.stateMu.Lock()
+	cache := w.cache
+	w.stateMu.Unlock()
+	if cache != nil {
+		cache.NotifyDirty()
 	}
 	log.Printf("catalog refresh succeeded (models=%d unmapped=%d)", len(entries), len(unmapped))
+	w.signalWake()
+}
+
+func copyOutEntries(entries []router.CatalogEntry) []router.CatalogEntry {
+	out := make([]router.CatalogEntry, 0, len(entries))
+	for _, e := range entries {
+		cp := e
+		if e.Metadata != nil {
+			cp.Metadata = append([]byte(nil), e.Metadata...)
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+// nextAfter returns completed+delay iff interval>0, else nil: a zero
+// refresh interval never schedules by age.
+func nextAfter(completed router.Mono, interval, delay float64) *router.Mono {
+	if interval <= 0 {
+		return nil
+	}
+	n := completed + router.Mono(delay)
+	return &n
+}
+
+func monoPtr(m router.Mono) *router.Mono {
+	v := m
+	return &v
+}
+
+// signalWake wakes the scheduler after a completed attempt. The loop
+// re-reads the published deadline, so an overdue manual completion runs
+// at most one extra attempt instead of spinning.
+func (w *Worker) signalWake() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
 }
 
 // CacheAttach sets the persistence owner notified after accepted
@@ -184,8 +277,8 @@ func (w *Worker) Start(ctx context.Context) {
 func (w *Worker) loop(ctx context.Context) {
 	defer close(w.loopDone)
 	for {
-		delay := w.nextDelay()
-		timer := time.NewTimer(time.Duration(delay * float64(time.Second)))
+		delay := w.waitDelay()
+		timer := time.NewTimer(delay)
 		select {
 		case <-w.stopCh:
 			timer.Stop()
@@ -193,24 +286,27 @@ func (w *Worker) loop(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-w.wake:
+			timer.Stop()
+			continue // re-read the published deadline after completion
 		case <-timer.C:
 		}
 		w.RefreshOnce(ctx)
 	}
 }
 
-// nextDelay computes the wait after the last outcome, in seconds:
-// RefreshSeconds on success (or before the first run),
-// uniform(ceiling/2, ceiling) after failure with
-// ceiling=min(300, 5*2^(n-1)).
-func (w *Worker) nextDelay() float64 {
-	w.stateMu.Lock()
-	defer w.stateMu.Unlock()
-	if w.failures == 0 {
-		return w.cat.RefreshSeconds
+// waitDelay is the minimal wait seam: the published next_attempt minus
+// now, the interval when unpublished, never negative. Hermetic tests
+// assert the published deadline without sleeping through it.
+func (w *Worker) waitDelay() time.Duration {
+	now := w.clock.Sample().Mono
+	if next := w.reg.CatalogEvent().NextAttempt; next != nil {
+		if *next <= now {
+			return 0
+		}
+		return time.Duration(float64(*next-now) * float64(time.Second))
 	}
-	ceil := BackoffCeiling(w.failures)
-	return ceil/2 + rand.Float64()*(ceil/2)
+	return time.Duration(w.cat.RefreshSeconds * float64(time.Second))
 }
 
 // Stop is idempotent: it cancels in-flight startup/periodic probes and
