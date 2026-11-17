@@ -265,13 +265,15 @@ func TestLlamaReviewNoPostStopPublish(t *testing.T) {
 }
 
 // Nine servers over the fixed pool of 8 need two waves: the fleet bound is
-// 2× the per-server probe timeout.
+// 2× the per-server probe timeout plus scheduling/publication overhead.
 func TestLlamaReviewFleetBoundNine(t *testing.T) {
 	cfg := &config.LlamaConfig{ProbeTimeout: 2}
 	for i := 0; i < 9; i++ {
 		cfg.Servers = append(cfg.Servers, config.LlamaServer{URL: "http://127.0.0.1:1", Name: "s"})
 	}
-	if got := LlamaFleetBound(cfg); got != 4*time.Second {
+	// Two probe waves plus the root scheduling/publication allowance:
+	// an equal parent/child deadline discarded successful peers on timeout.
+	if got := LlamaFleetBound(cfg); got != 5*time.Second {
 		t.Fatalf("9 servers need 2 waves: bound=%v", got)
 	}
 }

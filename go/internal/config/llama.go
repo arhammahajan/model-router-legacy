@@ -131,7 +131,11 @@ func llamaProviderName(rawURL string, taken map[string]bool) string {
 	parsed, err := url.Parse(rawURL)
 	base := ""
 	if err == nil {
-		base = "llama-" + strings.Trim(parsed.Host+parsed.Path, "/")
+		// Python urlsplit preserves escaped path spelling. Go URL.Path
+		// decodes it, which would silently rename generated providers.
+		// Validated URLs have no userinfo, query or fragment, so the raw
+		// authority/path after the scheme is exactly the identity input.
+		base = "llama-" + strings.Trim(strings.TrimPrefix(rawURL, parsed.Scheme+"://"), "/")
 		base = llamaGenSanitize.ReplaceAllString(base, "-")
 		base = strings.Trim(base, "-")
 	}
