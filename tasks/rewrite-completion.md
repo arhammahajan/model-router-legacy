@@ -45,6 +45,8 @@ in `todo.md`; the current work is tracked here and in
   and both HTTP fixtures pass. Independent review is in progress.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
+  HTTP cases cover native forwarding and pre-I/O bridge refusal for Anthropic
+  `bash_20250124`, Responses `web_search_preview`, and Gemini `googleSearch`.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
   The SearXNG client is in development against a fake service.
