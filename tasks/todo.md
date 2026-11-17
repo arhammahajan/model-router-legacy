@@ -196,7 +196,10 @@ Architecture correction (priority before further feature expansion):
   exact reported/inferred limits, special defaults, and source provenance.
   Upstream native-control evidence is distinct from Go effort conversion.
 - [ ] Implement observed llama capability acquisition and independent HTTP
-  contracts; implementation and fixture workers are delegated. Configured
+  contracts; implementation is delegated and 23 independent fixtures are
+  integrated. All 23 are red on missing observed facts/provenance, with no
+  config or upstream-count failures; existing unknown-base control and 78
+  runner units pass. Configured
   effort maps, fallback/limit overrides, and bearer admission remain deferred.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
