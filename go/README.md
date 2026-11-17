@@ -194,7 +194,7 @@ staleness does not remove usable routes. `--validate-config` remains offline;
 `--check-readiness` makes one bounded attempt when a catalog is configured and
 keeps the current 0/1 exit shapes. Shutdown closes admission, cancels/joins the
 worker, drains active requests within the existing bound, and closes idle pools.
-The catalog-only slice is integrated; independent boundary review is pending.
+The catalog-only slice is integrated and independently reviewed.
 
 ## Translation scope (Chat ↔ Anthropic)
 

@@ -1,7 +1,8 @@
 # Go Catalog-Refresh Contract (M4-catalog slice)
 
-Status: catalog-only implementation integrated; independent boundary review
-pending. The original accepted static base was `f0a762b` (`internal/router.Snapshot`,
+Status: catalog-only implementation integrated and independently reviewed. The
+one dynamic-ID whitespace finding is corrected. The original accepted static
+base was `f0a762b` (`internal/router.Snapshot`,
 `server.go` resolve/readiness/models, `cmd/model-router/main.go` lifecycle,
 `internal/transport` policy). Python stable source is
 `HEAD:model_router/{config,discovery,http}.py` (working-copy `gemini.py` ignored).
@@ -329,3 +330,11 @@ rejected, and unknown-provider diagnostics do not echo configured values.
 The reported unrelated metadata-test flake was reproduced and fixed: generated
 IDs may begin with resp_7, so tests compare the exact upstream ID field rather
 than rejecting that prefix. The corrected test passes 100 repeated runs.
+
+Independent review tests are integrated as `32cda9c`. The single low-severity
+finding was a pre-existing dynamic-route mismatch: blank upstream IDs routed and
+padded IDs were forwarded verbatim. Resolve now uses the shared exact stripping
+helper before accepting the dynamic fallback. The oracle test failed before the
+fix and passes after it. Review additionally covers unmapped-before-dynamic,
+mapping precedence, numeric metadata, repeated worker lifetimes, credential
+isolation, constructor no-I/O, listen failure, and SIGTERM during startup.

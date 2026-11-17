@@ -120,7 +120,9 @@ Architecture correction (priority before further feature expansion):
   Root fixed shutdown, cancellation, parsing, config-null/whitespace/error
   boundaries and Gemini's unmapped error; full nine-package race suite passes.
 - [x] Combined catalog acceptance: 275/275 external cases and 78 runner tests.
-- [ ] Independent catalog snapshot/fetch/lifecycle boundary review.
+- [x] Independent catalog snapshot/fetch/lifecycle review integrated. Its one
+  routing finding is fixed: dynamic upstream IDs use exact Python stripping,
+  reject blanks before upstream I/O, and retain embedded path segments.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
