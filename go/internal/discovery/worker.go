@@ -52,7 +52,6 @@ type Worker struct {
 	lastErr   string // static sentinel text only, value-free
 	models    int    // last published counts, for static log lines
 	unmapped  int
-	hasRun    bool
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -118,7 +117,6 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 	if err != nil {
 		w.failures++
 		w.lastErr = err.Error()
-		w.hasRun = true
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
 			err, w.models, w.unmapped, w.failures)
 		return
@@ -126,7 +124,6 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 	if perr := w.reg.PublishCatalog(entries, unmapped); perr != nil {
 		w.failures++
 		w.lastErr = perr.Error()
-		w.hasRun = true
 		log.Printf("catalog refresh failed: %v (models=%d unmapped=%d failures=%d)",
 			perr, w.models, w.unmapped, w.failures)
 		return
@@ -134,7 +131,6 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 	w.failures = 0
 	w.lastErr = ""
 	w.models, w.unmapped = len(entries), len(unmapped)
-	w.hasRun = true
 	log.Printf("catalog refresh succeeded (models=%d unmapped=%d)", len(entries), len(unmapped))
 }
 
