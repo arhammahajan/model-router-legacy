@@ -63,7 +63,7 @@ func TestOffRevAliasDynamicDisabled(t *testing.T) {
 	cfg := offRevStaticCfg()
 	cfg.Server.AllowDynamicRoutes = true
 	admitted, err := capability.ValidateOverrides(map[string]any{
-		"real-off": map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"low", "none"}}}},
+		"real-off":  map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"low", "none"}}}},
 		"alias-off": map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"high"}}}},
 	})
 	if err != nil {
