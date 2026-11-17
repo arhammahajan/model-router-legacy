@@ -147,11 +147,12 @@ Architecture correction (priority before further feature expansion):
   admission are corrected. Final independent lifecycle regressions are integrated
   with no additional findings; full nine-package race suite, 298/298 external
   cases, and 78 runner units pass. No full M4 or production claim.
-- [ ] Freeze operational diagnostics/readiness/CLI read-path parity contract;
-  first draft is held for source corrections: cache expiration counts, exact
-  llama modes, alias-aware route counts, per-server versus aggregate staleness,
-  and one-snapshot status/clock/scheduling ownership. Revision is delegated.
-  Model/capability enrichment remains separate; no read-path runtime change yet.
+- [x] Freeze operational diagnostics/readiness/CLI read-path parity contract:
+  source corrections and final typed attempt/clock/redaction ownership reviewed.
+  No frozen ages, duplicate status stores, or invented capability facts.
+- [ ] Implement operational read paths and independent HTTP/CLI contracts;
+  both are delegated in isolated worktrees, including the explicit readiness
+  payload and CLI exit-code migration. No read-path runtime change yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

@@ -177,7 +177,7 @@ store; legacy parallel paths are migrated, not kept):
   publication normalization; stale failures retain prior per-server counts.
 - `Registry` stages status layers next to route layers (`catEv
   LlamaAggEv`, `llamaEv map[string]ServerEvent` keyed by trusted provider
-  name, `cacheEv CacheEvent{Load,WriteErr *string,Expired *int}`) under
+  name, `cacheEv CacheEvent{Load string,WriteErr *string,Expired *int}`) under
   the same `mu`. `CatalogAttempt{Event,Success *CatalogSuccess}` distinguishes
   failure (nil) from empty success; success carries entries/unmapped/wall time.
   `LlamaAttempt{Layer,AtWall,Aggregate,Servers}` carries the complete fleet.
