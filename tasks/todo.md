@@ -214,7 +214,9 @@ Architecture correction (priority before further feature expansion):
 - [x] Integrate named Responses effort to ordinary Chat destinations through the
   shared request planner. Twenty independent contracts integrated; root corrected
   malformed inner-member error codes with a RED-to-GREEN regression. Full race
-  (11 packages), vet, and 78 runner units pass; external and independent review pending.
+  (11 packages), vet, 78 runner units, and 432/432 external cases pass. Root also
+  corrected the injection fixture to assert Responses usage names. Independent
+  review remains pending.
   Summaries, generated llama reasoning, and native paths retain existing behavior.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
