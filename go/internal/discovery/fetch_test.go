@@ -250,21 +250,21 @@ func TestStripModelIDMatchesPython(t *testing.T) {
 		"\u0085\u00a0\u1680" +
 		"\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
 		"\u2028\u2029\u202f\u205f\u3000"
-	if got := StripModelID(pad + "abc" + pad); got != "abc" {
+	if got := catalog.StripModelID(pad + "abc" + pad); got != "abc" {
 		t.Fatalf("strip set incomplete: %q", got)
 	}
-	if got := StripModelID("abc"); got != "abc" {
+	if got := catalog.StripModelID("abc"); got != "abc" {
 		t.Fatalf("plain ID must survive: %q", got)
 	}
-	if got := StripModelID("\x00abc\x7f"); got != "\x00abc\x7f" {
+	if got := catalog.StripModelID("\x00abc\x7f"); got != "\x00abc\x7f" {
 		t.Fatalf("NUL/DEL must be kept: %q", got)
 	}
 	// Plain TrimSpace would keep U+001C; exactness is the requirement.
-	if got := StripModelID("\u001cmodel\u001f"); got != "model" {
+	if got := catalog.StripModelID("\u001cmodel\u001f"); got != "model" {
 		t.Fatalf("U+001C-1F must strip: %q", got)
 	}
 	// NBSP-only padding strips too.
-	if got := StripModelID("\u00a0\u00a0"); got != "" {
+	if got := catalog.StripModelID("\u00a0\u00a0"); got != "" {
 		t.Fatalf("NBSP padding must strip: %q", got)
 	}
 }

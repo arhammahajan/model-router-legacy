@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/catalog"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/router"
 )
@@ -181,7 +182,7 @@ func mapRows(ctx context.Context, rows []any, cat *config.Catalog, providers map
 		if !ok {
 			continue
 		}
-		name = StripModelID(name)
+		name = catalog.StripModelID(name)
 		if name == "" {
 			continue
 		}

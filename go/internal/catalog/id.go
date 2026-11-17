@@ -1,8 +1,5 @@
-// Package discovery owns catalog I/O: the only package that performs
-// catalog network fetches. The worker refreshes one immutable Registry
-// snapshot; request handlers only pin cached snapshots and never dial
-// out.
-package discovery
+// Python-compatible whitespace stripping shared by catalog config and rows.
+package catalog
 
 import "strings"
 

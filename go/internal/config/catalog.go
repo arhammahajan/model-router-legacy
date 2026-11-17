@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
-	"strings"
 
 	"github.com/model-router/model-router-go/internal/catalog"
 )
@@ -71,10 +70,10 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 		return nil, fmt.Errorf("catalog.url is required")
 	}
 	rawURL, ok := asString(v)
-	if !ok || strings.TrimSpace(rawURL) == "" {
+	if !ok || catalog.StripModelID(rawURL) == "" {
 		return nil, fmt.Errorf("catalog: 'url' must be a non-empty string")
 	}
-	rawURL = strings.TrimSpace(rawURL)
+	rawURL = catalog.StripModelID(rawURL)
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("catalog: 'url' must start with http:// or https://")
@@ -114,21 +113,16 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		for _, k := range keys {
-			if k == "" || strings.TrimSpace(k) == "" || k != strings.TrimSpace(k) {
+		for i, k := range keys {
+			if k == "" || k != catalog.StripModelID(k) {
 				return nil, fmt.Errorf("catalog.model_providers: model IDs must be nonempty strings without surrounding whitespace")
 			}
 			s, ok := asString(mp[k])
 			if !ok {
-				return nil, fmt.Errorf("catalog.model_providers[%q]: unknown provider", k)
+				return nil, fmt.Errorf("catalog.model_providers[%d]: unknown provider", i)
 			}
 			if _, known := providers[s]; !known {
-				names := make([]string, 0, len(providers))
-				for n := range providers {
-					names = append(names, n)
-				}
-				sort.Strings(names)
-				return nil, fmt.Errorf("catalog.model_providers[%q]: unknown provider %q; known providers: %s", k, s, strings.Join(names, ", "))
+				return nil, fmt.Errorf("catalog.model_providers[%d]: unknown provider", i)
 			}
 			modelProviders[k] = s
 		}
@@ -153,25 +147,21 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 				return nil, fmt.Errorf("%s: missing %q", where, "match")
 			}
 			match, ok := asString(mv)
-			if !ok || strings.TrimSpace(match) == "" {
+			if !ok || catalog.StripModelID(match) == "" {
 				return nil, fmt.Errorf("%s: %q must be a non-empty string", where, "match")
 			}
-			match = strings.TrimSpace(match)
+			match = catalog.StripModelID(match)
 			pv, ok := rtab["provider"]
 			if !ok {
 				return nil, fmt.Errorf("%s: missing %q", where, "provider")
 			}
 			provider, ok := asString(pv)
-			if !ok {
+			if !ok || catalog.StripModelID(provider) == "" {
 				return nil, fmt.Errorf("%s: %q must be a non-empty string", where, "provider")
 			}
+			provider = catalog.StripModelID(provider)
 			if _, known := providers[provider]; !known {
-				names := make([]string, 0, len(providers))
-				for n := range providers {
-					names = append(names, n)
-				}
-				sort.Strings(names)
-				return nil, fmt.Errorf("%s: unknown provider %q; known providers: %s", where, provider, strings.Join(names, ", "))
+				return nil, fmt.Errorf("%s.provider: unknown provider", where)
 			}
 			pattern, err := catalog.Compile(match)
 			if err != nil {
@@ -182,10 +172,10 @@ func fillCatalog(tab map[string]any, providers map[string]*Provider) (*Catalog, 
 	}
 	// This slice performs no capability enrichment: accepting a
 	// non-null metadata_source would silently promise capabilities it
-	// never delivers, so any present value startup-rejects. TOML has
-	// no null literal, so any present value is non-null.
-	if _, ok := tab["metadata_source"]; ok {
-		return nil, fmt.Errorf("catalog.metadata_source: expected 'opencode-go-v1' or null")
+	// never delivers, so non-null values startup-reject. JSON null is
+	// absent; TOML has no null literal.
+	if value, ok := tab["metadata_source"]; ok && value != nil {
+		return nil, fmt.Errorf("catalog.metadata_source: capability enrichment is unsupported; omit this setting")
 	}
 	if len(modelProviders) == 0 && len(rules) == 0 {
 		return nil, fmt.Errorf("catalog: at least one model_providers entry or [[catalog.rules]] is required")
