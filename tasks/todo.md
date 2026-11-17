@@ -115,7 +115,9 @@ Architecture correction (priority before further feature expansion):
 - [x] Independent portable-regex review found no new drift in bounded
   cross-language probes; six adversarial regressions integrated and verified.
 - [ ] Catalog-only implementation and independent external contracts remain
-  delegated. No catalog runtime support claimed yet.
+  in progress. Twenty-one contracts are ready outside main; root confirmed all
+  reject on unsupported [catalog] using a fresh binary and offline validation.
+  No catalog runtime support claimed yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
