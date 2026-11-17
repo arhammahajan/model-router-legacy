@@ -135,9 +135,9 @@ no map params, no Chat-JSON intermediate.
 ## 6. First runtime unit (smallest useful, independently shippable)
 
 Anthropic `thinking type=disabled` as Off SOURCE to existing targets.
-Decode `thinking{type:disabled}` (no other members, null=absent) into
-the existing Off intent with origin `thinking` for Chat/Responses/
-Gemini-source destinations; enabled/adaptive/between_tools,
+Decode `thinking{type:disabled}` (existing Go null/validation behavior) into
+the existing Off intent with origin `thinking` for Chat/Responses
+destinations only; enabled/adaptive/between_tools,
 `output_config`, display/summary, outbound Gemini/Anthropic stay on
 current behavior. Reuses Off branch, caps gates, Chat/Responses
 encoders verbatim (incl. LlamaCpp toggle + Unobserved refusal +
@@ -145,8 +145,9 @@ encoders verbatim (incl. LlamaCpp toggle + Unobserved refusal +
 mutation, no compat change.
 Deletions same wave: Anthropic-decode disabled-loss branch for the
 migrated destinations only; thread `planned` where the caller still
-uses the old `Encode*` signature. Malformed (bad type, budget/display
-present, unknown nested key) stays 400 before loss both modes.
+uses the old `Encode*` signature. Malformed (bad type, non-null budget/display, unknown nested key) keeps
+its existing 400 before loss in both modes. Existing null-as-absent behavior
+is preserved; broader source display/summary support is a later typed unit.
 
 ## 7. Errors, origins, gates, IO (all units)
 
@@ -161,7 +162,7 @@ present, unknown nested key) stays 400 before loss both modes.
   `extra_body.thinking[.display]`, `reasoning.effort`,
   `reasoning.summary`, `reasoning.generate_summary`, `thinking`,
   `thinking.display`, `output_config.effort`, `generationConfig.
-  thinkingConfig.thinking{ invisuqBudget,Level}`, `x-model-router-
+  thinkingConfig.thinking{Budget,Level}`, `x-model-router-
   reasoning-effort`. One origin per loss.
 - Gate order per §1; same-pin `snap.RequestCapability` for route+
   provider+caps; dest=`model.EffectiveDialect(p)`; provider owns auth;

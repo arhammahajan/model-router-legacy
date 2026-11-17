@@ -135,7 +135,8 @@ rejected/dropped per `native-tools-triage.md`. Valid outcome is either a
 reviewed versioned mapping or continued explicit 400/drop — not silent
 pass-through. Each accepted version needs its own schema/prompt contract.
 Unit: per-version fixture proving exact vs approximated vs unsupported.
-User decision: which versions to bless; unknown versions stay refused.
+Each version needs a reviewed executable contract; unknown versions stay refused.
+This is an engineering review gate, not an extra user permission request.
 
 ### G10 Hosted tools stay native-only (search/MCP/code-exec/grounding)
 Trigger: `web_search`, `file_search`, `mcp`, `code_interpreter`,
@@ -161,18 +162,22 @@ Required: exact carry only where destination defines it; elsewhere
 diagnosed loss (strict 400 / lossy drop + `x-model-router-loss`).
 Unit: per-modality fake-backend pair; audio only Chat-bound.
 
-### G12 Opt-in search replacement (no Python baseline — user decision)
+### G12 Opt-in search replacement (new reviewed behavior)
 Stable Python has no search backend; `docs/go-config-compatibility.md`
-§11 explicitly says search-replacement bindings are absent and must not
-be invented. Therefore this is new design, not parity. If pursued, gates:
+§11 records that search-replacement bindings have no existing parity
+contract. The user-owned rewrite design explicitly requires one optional
+backend. This needs a reviewed new contract rather than guessed Python parity.
+Offline implementation is authorized; enabling a real backend is separate.
+Required gates:
 opt-in bound backend only; collision-safe synthetic calls; bounded
 same-route continuation (no silent model/provider switch); real citations
 and aggregated usage; no harness-action execution; no silent
 replacement or mixed calls (at most one ownership per call); private
 state fail-closed (no `cachedContent`/`continuationToken` reuse).
 Smallest unit: one fake search backend + one continuation case, then full
-stream. Do NOT invent credentials, endpoints, or vendor semantics in this
-worktree. Flag as blocked pending operator-provided backend contract.
+stream. Use explicit fake-service endpoints and primary backend documentation.
+Real credentials and deployment enablement remain operator-owned; their
+absence does not block offline implementation.
 
 ## M6 — release / smoke / rollback
 
@@ -214,10 +219,10 @@ supplies them; keep offline gates green independently.
   until G4 lands.
 
 ## Prioritized sequence and blockers
-Order: G1 → G2 → G3 → G5 → G7 → G8 → G9/G10/G11 (per-tool review) →
-G4 → G13 → G14; G6/G12/G15 need operator input and run in parallel as
-decisions, not code. Honest blockers: no search-backend contract exists
-(G12); no live credentials/endpoints exist (G15); versioned/hosted tool
-blessings need reviewer sign-off per version/service (G9/G10); YAML is
-intentionally deferred (G4). No other blocker: G1–G5/G7–G8/G13–G14 are
-offline-verifiable with fake upstreams today.
+Order: G1 → G2 → remaining reasoning → G3/G5 → G7 → G8 → G9/G10/G11
+(per-tool review), with G4/G12/G13/G14 developed alongside independent units.
+The new search contract and version-specific mappings require source review
+and fake-service tests; they are authorized engineering work. G15 requires
+real deployment credentials and workflows, which cannot be invented. YAML
+remains an explicit supported-config decision; any rejected format needs a
+clear migration path. Offline completion and live cutover are separate gates.
