@@ -106,9 +106,14 @@ Architecture correction (priority before further feature expansion):
   Full seven-package race suite, vet, 254/254 external cases, and 78 runner units pass.
 - [x] Independent endpoint-alias review accepted with no functional findings;
   conservative URL, timeout, token-count, and custom-prefix wire probes integrated.
-- [ ] Catalog-only refresh/publication contract: source-grounded design is
-  delegated before implementation. Preserve explicit-route precedence, atomic
-  snapshots, stale routes on failed refresh, and network-free read endpoints.
+- [x] Catalog refresh/publication contract reviewed: immutable static-owned
+  publication, stale-route retention, bounded cancellable startup/refresh,
+  network-free reads, and deferred enrichment/persistence are explicit.
+- [x] Portable catalog regex gate integrated. Root cross-language probes caught
+  leading-zero repeat bounds that Python repeats and Go treats literally;
+  reject them and preserve canonical zero bounds. Eight-package race suite passes.
+- [ ] Catalog-only implementation, independent external contracts, and
+  adversarial regex review are delegated. No catalog runtime support claimed yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

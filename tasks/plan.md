@@ -216,7 +216,10 @@ boundary review is accepted with no findings. Redundant endpoint/timeout aliases
 are the next slice; equivalent values only, with divergence rejected at startup.
 Equivalent aliases are integrated and pass the seven-package race suite;
 independent boundary review is accepted with no functional findings. The next
-catalog-only refresh/publication contract is in source review before coding.
+catalog-only refresh/publication contract is reviewed. Implementation and
+independent contracts are underway; the portable regex gate is staged and its
+adversarial review is separate. Catalog runtime support remains unimplemented
+in main until that vertical slice is integrated and verified.
 The current accepted suite is
 254 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
