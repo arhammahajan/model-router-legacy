@@ -150,6 +150,8 @@ type Config struct {
 	// Llama is nil when [llama_cpp] is absent: no worker, no overhead.
 	// Its generated providers are built on demand via LlamaProviders.
 	Llama *LlamaConfig
+	// DiscoveryCache is nil when [discovery_cache] is absent: disabled.
+	DiscoveryCache *DiscoveryCacheConfig
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }
@@ -476,7 +478,7 @@ func isReservedSessionHeader(name, sessionHeader string) bool {
 // --- top-level build ---
 
 func buildConfig(doc map[string]any) (*Config, error) {
-	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true}
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true, "discovery_cache": true}
 	for k := range doc {
 		if !topKeys[k] {
 			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
@@ -583,6 +585,18 @@ func buildConfig(doc map[string]any) (*Config, error) {
 		}
 		cfg.Llama = llama
 	}
+	// discovery_cache (optional; absent means disabled).
+	if raw, ok := doc["discovery_cache"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("discovery_cache: must be a table")
+		}
+		dc, err := fillDiscoveryCache(tab)
+		if err != nil {
+			return nil, err
+		}
+		cfg.DiscoveryCache = dc
+	}
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
@@ -602,8 +616,6 @@ func buildConfig(doc map[string]any) (*Config, error) {
 
 func migrationHint(table string) string {
 	switch table {
-	case "discovery_cache":
-		return "discovery persistence is a later milestone; remove [discovery_cache]"
 	case "capabilities":
 		return "capability overrides are a later milestone; remove [capabilities]"
 	default:
