@@ -217,7 +217,7 @@ Startup and CLI readiness refresh catalog then llama. The fixed pool probes at
 most eight llama servers concurrently under whole-probe deadlines; the fleet
 bound covers all waves plus scheduling overhead. Both sources publish complete
 snapshots without overwriting each other's layer. Shutdown cancels and joins
-both workers. The llama slice is integrated; independent review is in progress.
+both workers. The llama slice is integrated and independently reviewed.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -729,8 +729,7 @@ and usable readiness rule are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
 Diagnostics stays deferred to preserve the Python schema. Catalog refresh and
-immutable publication are integrated; llama discovery is integrated with its
-independent boundary review in progress.
+immutable publication and independently reviewed llama discovery are integrated.
 Provider session affinity is integrated;
 all 22 independent affinity contracts pass. CLI readiness still uses
 the current exit codes 0/1 rather than Python's full 0/3/4 contract.
@@ -757,7 +756,7 @@ The runner reports 298 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, and llama discovery. The llama
-slice's independent boundary review is in progress. It also passes 78 runner
+slice's independent boundary review is accepted. It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage

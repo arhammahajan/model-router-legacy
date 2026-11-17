@@ -128,13 +128,15 @@ Architecture correction (priority before further feature expansion):
   headers carry through, unsupported limit knobs reject, and aliases add no
   listing rows. Typed per-server states distinguish initial failure, successful
   empty discovery, and stale retained routes.
-- [ ] Implement llama discovery and transactional catalog+llama publication;
+- [x] Implement llama discovery and transactional catalog+llama publication;
   implementation and 23 independent external contracts are integrated.
   First combined external run passes 298/298; root corrected losing-row alias
   publication, case-insensitive header precedence, fleet deadline races, and
-  retained worker state on rejected publication. Full nine-package race tests
-  pass after these corrections. Independent boundary review is in progress;
-  persistence follows.
+  retained worker state on rejected publication. Generated provider names also
+  preserve escaped URL spelling. Independent boundary review and its regression
+  tests are integrated; full nine-package race tests pass.
+- [ ] Freeze discovery-persistence contract against source and trusted registry
+  layers; design is delegated. No persistence code or cache compatibility claim.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

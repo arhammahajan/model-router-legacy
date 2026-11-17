@@ -1,6 +1,6 @@
 # Go Llama-Discovery Contract (M4-llama slice)
 
-Status: implemented; independent boundary review in progress. The contract was
+Status: implemented; independent boundary review accepted. The contract was
 frozen at `047b97c`; runtime integration starts at `861d2d0`.
 Persistence (`[discovery_cache]`), capability/limit enrichment, full model shapes,
 diagnostics detail, per-route `dialect`, `bearer_session_compat` stay deferred with
@@ -272,3 +272,14 @@ U1: exact `legacy` `max_model_len` population on current builds is unverified of
 treated as opaque row fields; routing does not depend on them (`discovery.py:104-112`).
 U2: per-server `consecutive_failures` exposure in Go status payloads is deferred with
 diagnostics detail; internal backoff still counts correctly.
+
+## 8. Implementation review (2026-11-17)
+
+Integrated independent review `975123d` adds trust, rollback, fetch, and dual-worker
+shutdown regressions. Root regression probes additionally found and corrected:
+aliases from suppressed duplicate rows (including an invalid route index),
+case-sensitive trusted-header layering, fleet deadlines racing per-server
+timeouts, retained worker state changing before rejected publication, and
+generated names decoding escaped URL paths instead of preserving Python spelling.
+All fixes have tests that failed before correction. No persistence, enrichment,
+full M4 parity, or production-readiness claim follows from this acceptance.

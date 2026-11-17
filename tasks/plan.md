@@ -227,9 +227,11 @@ Implementation and 23 independent llama contracts are integrated. The first
 combined external run passes 298/298. Root corrections cover losing-row aliases,
 case-insensitive trusted headers, fleet deadlines, and worker-state rollback;
 the full nine-package race suite passes afterward. Independent boundary review
-is in progress. Persistence remains separate.
+and its regression tests are integrated, and generated names preserve escaped
+URL spelling. The persistence contract is the next source-grounded design unit;
+design is delegated, with no persistence implementation claimed.
 The current suite passes 298 external cases plus 78 runner units, including the
-llama slice under independent review; the
+independently reviewed llama slice; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
