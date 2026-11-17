@@ -191,7 +191,7 @@ freshness from the pinned snapshot. Unknown upstream support remains null;
 explicit false is distinct. Raw display `metadata.router` is overwritten,
 and other metadata retains exact numeric values. Alias keys do not override
 their canonical route; absent-name overrides validate for later discovery.
-This first listing slice is under review. Catalog/llama capability acquisition
+This first listing slice is reviewed and verified. Catalog/llama capability acquisition
 and request-effort controls remain separate followups.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
@@ -813,11 +813,12 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 341 passing external cases and remains the source of the
+The runner reports 360 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,
-and explicit route dialect overrides. Independent route override review found no
+explicit route dialect overrides, and canonical capability listing/overrides.
+Independent route override review found no
 implementation issues; its adversarial regression tests pass with race detection.
 Operational read-path review findings are corrected and regression-tested.
 It also passes 78 runner

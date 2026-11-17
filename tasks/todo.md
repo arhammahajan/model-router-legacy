@@ -174,17 +174,11 @@ Architecture correction (priority before further feature expansion):
   contract read paths. First acceptance unit delivers a working listing,
   unknown upstream facts, validated overrides, and snapshot freshness together;
   conflict evidence remains visible and raw metadata.router is never trusted.
-- [ ] Implement canonical capability listing and independent HTTP contracts;
-  initial implementation and 18 independent fixtures are integrated; the first
-  external run passes 359/359 and 78 runner units pass. Root reproduced and
-  fixed config overrides escaping pinned snapshot ownership; the full
-  eleven-package race suite passes. Closed semantic types are integrated;
-  independent review regressions are integrated, with no unresolved findings.
-  Its only finding was explicit empty lists rendering null, already fixed by
-  root; unit/race and HTTP regressions pass. The full eleven-package race suite
-  is green; final 360-case conformance rerun is pending. Conflict regressions
-  pin displaced evidence. Acceptance awaits that final external result.
-  Source acquisition
+- [x] Implement canonical capability listing and independent HTTP contracts;
+  closed semantic types, snapshot-owned overrides, 18 independent fixtures,
+  and root empty-list regression are integrated. Independent review has no
+  unresolved findings. Final 360/360 external cases, 78 runner units, full
+  eleven-package race suite, vet, and formatting pass. Source acquisition
   and typed effort mapping are separate followups; bearer compatibility stays
   startup-rejected until its full enabled path is supported and reviewed.
 - [ ] Freeze reviewed catalog capability acquisition and provenance contract;

@@ -1,11 +1,10 @@
 # Go capability-contract (M4 design freeze, source-grounded)
 
-Status: first implementation and independent fixtures integrated provisionally.
-Initial wire checks pass 359/359; root fixed config override ownership and the
-eleven-package race suite passes. Closed semantic types are integrated;
-independent review regressions are integrated with no unresolved findings.
-Root fixed its empty-list finding with unit/race and HTTP regressions. Final
-360-case external acceptance is running. No source acquisition or effort admission.
+Status: first read-path slice accepted. Closed semantic types, snapshot-owned
+overrides, independent review regressions, and empty-list correction integrated.
+No unresolved review findings. Final 360 external cases, 78 runner tests, full
+eleven-package race suite, vet, and formatting pass. No source acquisition or
+effort admission.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` and
 `git show HEAD:router_metadata/__init__.py` only. No live `router.toml` /
 env / credential / cache / log reads. Root-owned

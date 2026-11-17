@@ -257,22 +257,17 @@ capability-first sequencing: freeze and implement useful trusted capability
 read paths and typed effort support before enabling the complete compatibility
 path. The bounded capability contract is reviewed: first deliver canonical
 listing with unknown upstream facts, validated sparse overrides, conflict
-evidence, and snapshot-derived freshness. Initial implementation and 18
-independent HTTP contracts are integrated; the first external run is 359/359,
-with 78 runner units green. Root fixed caller-owned config overrides escaping
-the pinned snapshot; the full eleven-package race suite passes. Closed semantic
-types and independent review regressions are integrated. Review found only the
-already-fixed empty-list issue, with no unresolved findings. Root fixed explicit
-empty lists rendering null; its unit/race and new HTTP regression pass, bringing
-the external inventory to 360. Full eleven-package race checks pass; final
-360-case external acceptance is running. The reviewed catalog acquisition and
-provenance contract is the next delegated design unit. Catalog/llama
-capability acquisition and typed
+evidence, and snapshot-derived freshness. Implementation, closed semantic types,
+18 independent HTTP contracts, and independent review regressions are accepted.
+Root fixed caller-owned overrides escaping the snapshot and empty lists
+rendering null; no review findings remain. Final 360/360 external cases,
+78 runner units, full eleven-package race suite, vet, and formatting pass.
+Reviewed catalog acquisition and provenance is the next delegated design unit.
+Catalog/llama capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
-The last accepted baseline passes 341 external cases plus 78 runner units;
-the provisional capability slice passes all 359 external cases. The runner
-remains the source of truth for totals. Route override acceptance is complete.
+The accepted baseline passes 360 external cases plus 78 runner units; the
+runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
