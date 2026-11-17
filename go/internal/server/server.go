@@ -447,7 +447,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		effDialect := lm.Model.EffectiveDialect(lm.Provider)
 		base := capability.Empty(effDialect)
 		overrides := snap.CapabilityOverrides(lm.Model.Name)
-		var discovery map[string]any
+		var discovery capability.Discovery
 		switch lm.Source {
 		case "llama":
 			discovery = snap.LlamaDiscovery(lm.Provider.Name, llamaInterval, sample.Mono)

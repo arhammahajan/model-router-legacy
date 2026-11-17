@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/endpoint"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -173,8 +174,10 @@ type Config struct {
 	DiscoveryCache *DiscoveryCacheConfig
 	// CapabilityOverrides holds sparse validated operator overrides keyed
 	// by canonical public route name. Unknown/shadowed names validate
-	// without warnings; listing applies by canonical name only.
-	CapabilityOverrides map[string]map[string]any
+	// without warnings; listing applies by canonical name only. Values are
+	// closed typed facts; the snapshot deep-copies this table at build so
+	// later config mutation cannot alter pinned snapshots.
+	CapabilityOverrides map[string]capability.Overrides
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }

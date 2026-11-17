@@ -18,10 +18,10 @@ import (
 
 var capabilityKeys = map[string]bool{"overrides": true}
 
-func parseCapabilityOverrides(doc map[string]any) (map[string]map[string]any, error) {
+func parseCapabilityOverrides(doc map[string]any) (map[string]capability.Overrides, error) {
 	raw, ok := doc["capabilities"]
 	if !ok {
-		return map[string]map[string]any{}, nil
+		return map[string]capability.Overrides{}, nil
 	}
 	tab, ok := asTable(raw)
 	if !ok {

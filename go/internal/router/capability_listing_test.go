@@ -3,6 +3,8 @@ package router
 import (
 	"sync"
 	"testing"
+
+	"github.com/model-router/model-router-go/internal/capability"
 )
 
 func TestListedOrderAndSource(t *testing.T) {
@@ -48,4 +50,47 @@ func TestListedImmutableRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestCapabilityOverridesSurvivePublish proves the pinned snapshot owns its
+// override facts across publications: overrides admitted from config are
+// deep-copied at New, republished with statuses by buildSnapshot, and
+// returned to readers as caller-owned copies.
+func TestCapabilityOverridesSurvivePublish(t *testing.T) {
+	cfg := testConfig()
+	admitted, err := capability.ValidateOverrides(map[string]any{
+		"a": map[string]any{"tools": map[string]any{"supported": true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CapabilityOverrides = admitted
+	reg := NewRegistry(cfg)
+	if err := commitCatalogShim(reg,
+		[]CatalogEntry{{Name: "cat-a", Provider: "up", Upstream: "cat-a"}}, nil, 100); err != nil {
+		t.Fatal(err)
+	}
+	snap := reg.Current()
+	// Statuses republished alongside overrides: last success at mono 100,
+	// sampled at 200 with interval 60, derives stale.
+	if stale := snap.CatalogDiscovery(60, 200).Stale(); stale == nil || !*stale {
+		t.Fatalf("catalog freshness must republish: %v", stale)
+	}
+	got := snap.CapabilityOverrides("a")
+	if b, ok := got["tools.supported"].Bool(); !ok || !b {
+		t.Fatalf("override must survive publish: %v", got)
+	}
+	// Representative mutation: the returned copy is caller-owned.
+	got["tools.supported"] = capability.BoolValue(false)
+	again := snap.CapabilityOverrides("a")
+	if b, ok := again["tools.supported"].Bool(); !ok || !b {
+		t.Fatalf("returned override mutation must not move snapshot: %v", again)
+	}
+	// Unknown names yield an empty non-nil set.
+	if empty := snap.CapabilityOverrides("missing"); empty == nil || len(empty) != 0 {
+		t.Fatalf("unknown name must yield empty overrides: %v", empty)
+	}
+	if n := len(snap.ListedModels()); n != 2 {
+		t.Fatalf("static + catalog rows: %d", n)
+	}
 }

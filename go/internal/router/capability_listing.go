@@ -14,10 +14,11 @@ import (
 )
 
 // CapabilityOverrides returns copied operator facts from this pinned snapshot.
-func (s *Snapshot) CapabilityOverrides(name string) map[string]any {
-	return capability.CloneOverrides(map[string]map[string]any{
-		name: s.capabilityOverrides[name],
-	})[name]
+func (s *Snapshot) CapabilityOverrides(name string) capability.Overrides {
+	if o, ok := s.capabilityOverrides[name]; ok {
+		return o.Clone()
+	}
+	return capability.Overrides{}
 }
 
 // ListedModel is one canonical listing row with its provider and source.
@@ -63,32 +64,48 @@ func (s *Snapshot) ListedModels() []ListedModel {
 }
 
 // CatalogDiscovery renders the catalog freshness block for one report.
-func (s *Snapshot) CatalogDiscovery(interval float64, now Mono) map[string]any {
-	r := RefreshReport(s.cat, interval, now)
-	r["cached"] = s.cat.Cached
+func (s *Snapshot) CatalogDiscovery(interval float64, now Mono) capability.Discovery {
+	var succeededAt *float64
 	if s.catOK {
-		r["succeeded_at"] = float64(s.catAt)
-	} else {
-		r["succeeded_at"] = nil
+		f := float64(s.catAt)
+		succeededAt = &f
 	}
-	return r
+	return capability.NewDiscovery(capability.FreshnessInput{
+		LastSuccess: monoFloatPtr(s.cat.LastSuccess),
+		LastAttempt: monoFloatPtr(s.cat.LastAttempt),
+		NextAttempt: monoFloatPtr(s.cat.NextAttempt),
+		Failures:    s.cat.Failures,
+		Err:         s.cat.Err,
+		Cached:      s.cat.Cached,
+		SucceededAt: succeededAt,
+	}, interval, float64(now))
 }
 
 // LlamaDiscovery renders one llama provider's freshness block. It mirrors
 // Python's per-route status (mono success + error only) plus cached and
 // wall success facts owned by the snapshot.
-func (s *Snapshot) LlamaDiscovery(provider string, interval float64, now Mono) map[string]any {
+func (s *Snapshot) LlamaDiscovery(provider string, interval float64, now Mono) capability.Discovery {
 	ev, ok := s.llamaServers[provider]
 	if !ok {
-		return map[string]any{"stale": nil, "age_seconds": nil}
+		return capability.StaticDiscovery()
 	}
-	minEv := SourceEvent{LastSuccess: ev.LastSuccess, Err: ev.Err}
-	r := RefreshReport(minEv, interval, now)
-	r["cached"] = ev.Cached
+	var succeededAt *float64
 	if at, has := s.llamaAt[provider]; has {
-		r["succeeded_at"] = float64(at)
-	} else {
-		r["succeeded_at"] = nil
+		f := float64(at)
+		succeededAt = &f
 	}
-	return r
+	return capability.NewDiscovery(capability.FreshnessInput{
+		LastSuccess: monoFloatPtr(ev.LastSuccess),
+		Err:         ev.Err,
+		Cached:      ev.Cached,
+		SucceededAt: succeededAt,
+	}, interval, float64(now))
+}
+
+func monoFloatPtr(m *Mono) *float64 {
+	if m == nil {
+		return nil
+	}
+	f := float64(*m)
+	return &f
 }

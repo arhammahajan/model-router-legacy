@@ -2,252 +2,163 @@ package capability
 
 import (
 	"encoding/json"
-	"fmt"
-	"math"
 	"sort"
 	"strings"
-	"time"
 )
 
-// --- flatten / validate / apply / render ---
+// --- typed discovery freshness ---
+//
+// Discovery is the per-route freshness block. Static routes carry only
+// null stale/age (no observation); catalog/llama rows carry the full
+// registry-derived block. The wire shape is identical to the previous
+// map-based renderer; maps exist only at JSON-serialization time below.
 
-func flatten(raw any, prefix string) (map[string]any, error) {
-	if prefix != "" {
-		if _, isLeaf := FIELDS[prefix]; isLeaf {
-			if raw != nil && !FIELDS[prefix](raw) {
-				return nil, fmt.Errorf("%s: invalid capability value", prefix)
-			}
-			return map[string]any{prefix: raw}, nil
-		}
-	}
-	m, ok := asStrMap(raw)
-	if !ok || len(m) == 0 {
-		if prefix == "" {
-			return nil, fmt.Errorf("override: expected a nonempty capability object")
-		}
-		return nil, fmt.Errorf("%s: expected a nonempty capability object", prefix)
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	result := map[string]any{}
-	for _, key := range keys {
-		if strings.Contains(key, ".") {
-			if prefix == "" {
-				return nil, fmt.Errorf("%s: capability keys must be simple field names", prefix)
-			}
-			return nil, fmt.Errorf("%s: capability keys must be simple field names", prefix)
-		}
-		path := key
-		if prefix != "" {
-			path = prefix + "." + key
-		}
-		if _, isLeaf := FIELDS[path]; !isLeaf {
-			isPrefix := false
-			for p := range FIELDS {
-				if strings.HasPrefix(p, path+".") {
-					isPrefix = true
-					break
-				}
-			}
-			if !isPrefix {
-				return nil, fmt.Errorf("%s: unknown capability field", path)
-			}
-		}
-		sub, err := flatten(m[key], path)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range sub {
-			result[k] = v
-		}
-	}
-	return result, nil
+// FreshnessInput is the router-boundary freshness observation: mono times
+// in seconds (nil unknown), the error string, and the wall success time.
+// It mirrors the registry RefreshReport semantics without importing the
+// router package.
+type FreshnessInput struct {
+	LastSuccess *float64
+	LastAttempt *float64
+	NextAttempt *float64
+	Failures    int
+	Err         string
+	Cached      bool
+	SucceededAt *float64
 }
 
-// ValidateOverrides ports router_metadata.validate_overrides exactly.
-func ValidateOverrides(raw any) (map[string]map[string]any, error) {
-	m, ok := asStrMap(raw)
-	if !ok {
-		return nil, fmt.Errorf("capabilities.overrides: must be a table/object")
-	}
-	// nil map (absent) yields empty result.
-	if m == nil {
-		return map[string]map[string]any{}, nil
-	}
-	result := make(map[string]map[string]any, len(m))
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, model := range keys {
-		if model == "" || model != strings.TrimSpace(model) {
-			return nil, fmt.Errorf("capabilities.overrides: expected exact nonempty public model IDs")
-		}
-		flat, err := flatten(m[model], "")
-		if err != nil {
-			return nil, fmt.Errorf("capabilities.overrides[%q]: %v", model, err)
-		}
-		probe := Empty("openai-chat")
-		ApplyOverrides(&probe, flat)
-		if err := probe.CheckRelations(); err != nil {
-			return nil, fmt.Errorf("capabilities.overrides[%q]: %v", model, err)
-		}
-		result[model] = flat
-	}
-	return result, nil
+// Discovery is one route's freshness block for the rendered listing.
+type Discovery struct {
+	full                bool
+	stale               *bool
+	ageSeconds          *float64
+	lastSuccess         *float64
+	lastAttempt         *float64
+	nextAttempt         *float64
+	consecutiveFailures int
+	staleAgeSeconds     *float64
+	cached              bool
+	succeededAt         *float64
 }
 
-// CloneOverrides copies validated overrides across the snapshot ownership boundary.
-func CloneOverrides(values map[string]map[string]any) map[string]map[string]any {
-	out := make(map[string]map[string]any, len(values))
-	for name, fields := range values {
-		cp := make(map[string]any, len(fields))
-		for path, value := range fields {
-			cp[path] = copyAny(value)
+// StaticDiscovery is the freshness for explicit static routes: no
+// observation, so stale and age stay null.
+func StaticDiscovery() Discovery {
+	return Discovery{}
+}
+
+// NewDiscovery derives the catalog/llama freshness block from one registry
+// observation plus one mono sample, porting the RefreshReport derivation
+// (stale when never succeeded or errored; interval TTL on age).
+func NewDiscovery(in FreshnessInput, interval, nowMono float64) Discovery {
+	d := Discovery{full: true, consecutiveFailures: in.Failures, cached: in.Cached}
+	if in.LastSuccess != nil {
+		a := nowMono - *in.LastSuccess
+		if a < 0 {
+			a = 0
 		}
-		out[name] = cp
+		d.ageSeconds = &a
+		d.lastSuccess = copyFloat(in.LastSuccess)
 	}
+	d.lastAttempt = copyFloat(in.LastAttempt)
+	d.nextAttempt = copyFloat(in.NextAttempt)
+	stale := in.LastSuccess == nil || in.Err != ""
+	if d.ageSeconds != nil {
+		if interval > 0 {
+			if *d.ageSeconds >= interval {
+				stale = true
+			}
+			sa := *d.ageSeconds - interval
+			if sa < 0 {
+				sa = 0
+			}
+			d.staleAgeSeconds = &sa
+		} else {
+			z := 0.0
+			d.staleAgeSeconds = &z
+		}
+	}
+	d.stale = &stale
+	d.succeededAt = copyFloat(in.SucceededAt)
+	return d
+}
+
+func copyFloat(f *float64) *float64 {
+	if f == nil {
+		return nil
+	}
+	v := *f
+	return &v
+}
+
+func (d Discovery) clone() Discovery {
+	out := d
+	out.stale = copyFloatBool(d.stale)
+	out.ageSeconds = copyFloat(d.ageSeconds)
+	out.lastSuccess = copyFloat(d.lastSuccess)
+	out.lastAttempt = copyFloat(d.lastAttempt)
+	out.nextAttempt = copyFloat(d.nextAttempt)
+	out.staleAgeSeconds = copyFloat(d.staleAgeSeconds)
+	out.succeededAt = copyFloat(d.succeededAt)
 	return out
 }
 
-// ApplyOverrides ports router_metadata.apply_overrides.
-func ApplyOverrides(c *Contract, values map[string]any) {
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
+// Stale returns a copy of the block's stale flag (nil for static).
+func (d Discovery) Stale() *bool { return copyFloatBool(d.stale) }
+
+func copyFloatBool(b *bool) *bool {
+	if b == nil {
+		return nil
 	}
-	sort.Strings(keys)
-	for _, path := range keys {
-		src := "override." + path
-		c.Put(path, values[path], &src, KindOverride)
-	}
-	if len(values) > 0 {
-		ver := "operator assertion"
-		c.Sources["override"] = &Source{Verification: &ver}
-	}
+	v := *b
+	return &v
 }
 
-// Render ports router_metadata.render: deep-copy, apply, normalize,
-// attach freshness.discovery, derive source age/stale at read time.
-func Render(base Contract, overrides map[string]any, discovery map[string]any, nowWall float64) Contract {
+// --- render ---
+
+// Render ports router_metadata.render: deep-copy the base, apply overrides,
+// normalize, attach freshness.discovery, and derive per-source age/stale at
+// read time from the typed wall clock. Static/configured assertions carry
+// no retrieved_at, so their age/stale stay null. No network or I/O.
+func Render(base Contract, overrides Overrides, discovery Discovery, nowWall float64) Contract {
 	result := base.Clone()
 	if overrides == nil {
-		overrides = map[string]any{}
+		overrides = Overrides{}
 	}
 	ApplyOverrides(&result, overrides)
 	result.Normalize()
-	discCopy := map[string]any{}
-	if discovery != nil {
-		discCopy = deepCopyMap(discovery)
-	}
-	result.Freshness = map[string]any{"discovery": discCopy}
-	discStale, _ := discCopy["stale"]
-	for _, src := range result.Sources {
-		var age *float64
-		hasRetrieved := false
-		var retrieved float64
-		switch r := src.RetrievedAt.(type) {
-		case nil:
-		case int:
-			retrieved, hasRetrieved = float64(r), true
-		case int8:
-			retrieved, hasRetrieved = float64(r), true
-		case int16:
-			retrieved, hasRetrieved = float64(r), true
-		case int32:
-			retrieved, hasRetrieved = float64(r), true
-		case int64:
-			retrieved, hasRetrieved = float64(r), true
-		case uint, uint8, uint16, uint32, uint64:
-			if f, ok := toFloat(src.RetrievedAt); ok {
-				retrieved, hasRetrieved = f, true
-			}
-		case float32:
-			f := float64(r)
-			if !math.IsNaN(f) && !math.IsInf(f, 0) {
-				retrieved, hasRetrieved = f, true
-			}
-		case float64:
-			if !math.IsNaN(r) && !math.IsInf(r, 0) {
-				retrieved, hasRetrieved = r, true
-			}
-		case json.Number:
-			if f, err := r.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				retrieved, hasRetrieved = f, true
-			}
-		case string:
-			if ts, ok := parseRetrievedTime(r); ok {
-				retrieved, hasRetrieved = ts, true
-			}
+	disc := discovery.clone()
+	result.freshness = &disc
+	discStale := disc.stale
+	for _, src := range result.sources {
+		if src.retrievedAt == nil {
+			src.ageSeconds = nil
+			src.stale = nil
+			continue
 		}
-		if hasRetrieved {
-			a := nowWall - retrieved
-			if a < 0 {
-				a = 0
-			}
-			age = &a
+		age := nowWall - *src.retrievedAt
+		if age < 0 {
+			age = 0
 		}
-		src.AgeSeconds = age
-		if age == nil {
-			src.Stale = nil
-		} else if src.StaleAfterSeconds != nil {
-			b := *age >= *src.StaleAfterSeconds
-			src.Stale = &b
+		src.ageSeconds = &age
+		if src.staleAfterSeconds != nil {
+			b := age >= *src.staleAfterSeconds
+			src.stale = &b
+		} else if discStale != nil {
+			b := *discStale
+			src.stale = &b
 		} else {
-			if b, ok := discStale.(bool); ok {
-				bb := b
-				src.Stale = &bb
-			} else {
-				src.Stale = nil
-			}
+			src.stale = nil
 		}
 	}
 	return result
 }
 
-func toFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case uint:
-		return float64(n), true
-	case uint8:
-		return float64(n), true
-	case uint16:
-		return float64(n), true
-	case uint32:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	}
-	return 0, false
-}
-
-func parseRetrievedTime(s string) (float64, bool) {
-	tStr := s
-	if strings.HasSuffix(tStr, "Z") {
-		tStr = tStr[:len(tStr)-1] + "+00:00"
-	}
-	layouts := []string{
-		time.RFC3339Nano, time.RFC3339,
-		"2006-01-02T15:04:05.99999999907:00",
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02 15:04:05.99999999907:00",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02",
-	}
-	for _, l := range layouts {
-		if t, err := time.Parse(l, tStr); err == nil {
-			return float64(t.UnixNano()) / 1e9, true
-		}
-	}
-	return 0, false
-}
-
 // --- JSON rendering (nested shape mirrors Python) ---
+//
+// These toWire helpers are the ONLY place map[string]any/slices-of-any may
+// appear: the final operational serialization. Semantic storage above never
+// uses them.
 
 func setNested(root map[string]any, path string, value any) {
 	parts := strings.Split(path, ".")
@@ -263,43 +174,59 @@ func setNested(root map[string]any, path string, value any) {
 	cur[parts[len(parts)-1]] = value
 }
 
-func marshalValue(v any) any {
-	switch n := v.(type) {
-	case NativeParam:
-		m := map[string]any{"protocol": n.Protocol, "path": n.Path}
-		if n.Values != nil {
-			m["values"] = n.Values
+func (v Value) wire() any {
+	switch v.tag {
+	case tagBool:
+		return v.b
+	case tagInt:
+		return v.i
+	case tagFloat:
+		return v.f
+	case tagString:
+		return v.s
+	case tagStrings:
+		return append([]string(nil), v.ss...)
+	case tagNative:
+		m := map[string]any{"protocol": v.np.protocol, "path": v.np.path}
+		if v.np.values != nil {
+			vals := make(map[string]any, len(v.np.values))
+			for k, s := range v.np.values {
+				switch s.tag {
+				case scalarBool:
+					vals[k] = s.b
+				case scalarInt:
+					vals[k] = s.i
+				default:
+					vals[k] = s.s
+				}
+			}
+			m["values"] = vals
 		}
 		return m
-	case *NativeParam:
-		if n == nil {
-			return nil
-		}
-		return marshalValue(*n)
 	default:
-		return v
+		return nil
 	}
 }
 
-func (f Fact) toMap() map[string]any {
+func (f Fact) wire() map[string]any {
 	m := map[string]any{
-		"value":  marshalValue(f.Value),
+		"value":  f.value.wire(),
 		"source": nil,
-		"kind":   f.Kind,
+		"kind":   f.kind,
 	}
-	if f.Source != nil {
-		m["source"] = *f.Source
+	if f.source != nil {
+		m["source"] = *f.source
 	}
-	if len(f.Conflicts) > 0 {
-		arr := make([]any, 0, len(f.Conflicts))
-		for _, e := range f.Conflicts {
+	if len(f.conflicts) > 0 {
+		arr := make([]any, 0, len(f.conflicts))
+		for _, e := range f.conflicts {
 			em := map[string]any{
-				"value":  marshalValue(e.Value),
+				"value":  e.value.wire(),
 				"source": nil,
-				"kind":   e.Kind,
+				"kind":   e.kind,
 			}
-			if e.Source != nil {
-				em["source"] = *e.Source
+			if e.source != nil {
+				em["source"] = *e.source
 			}
 			arr = append(arr, em)
 		}
@@ -308,34 +235,37 @@ func (f Fact) toMap() map[string]any {
 	return m
 }
 
-func (s *Source) toMap(includeAge bool) map[string]any {
+func floatOrNil(f *float64) any {
+	if f == nil {
+		return nil
+	}
+	return *f
+}
+
+func (s *Source) wire(includeAge bool) map[string]any {
 	m := map[string]any{}
-	if s.RetrievedAt != nil {
-		m["retrieved_at"] = s.RetrievedAt
+	if s.retrievedAt != nil {
+		m["retrieved_at"] = *s.retrievedAt
 	}
-	if s.StaleAfterSeconds != nil {
-		m["stale_after_seconds"] = *s.StaleAfterSeconds
+	if s.staleAfterSeconds != nil {
+		m["stale_after_seconds"] = *s.staleAfterSeconds
 	}
-	if s.Verification != nil {
-		m["verification"] = *s.Verification
+	if s.verification != nil {
+		m["verification"] = *s.verification
 	}
-	if s.Endpoint != nil {
-		m["endpoint"] = *s.Endpoint
+	if s.endpoint != nil {
+		m["endpoint"] = *s.endpoint
 	}
-	if s.Available != nil {
-		m["available"] = *s.Available
+	if s.available != nil {
+		m["available"] = *s.available
 	}
-	if s.Applicable != nil {
-		m["applicable"] = *s.Applicable
+	if s.applicable != nil {
+		m["applicable"] = *s.applicable
 	}
 	if includeAge {
-		if s.AgeSeconds != nil {
-			m["age_seconds"] = *s.AgeSeconds
-		} else {
-			m["age_seconds"] = nil
-		}
-		if s.Stale != nil {
-			m["stale"] = *s.Stale
+		m["age_seconds"] = floatOrNil(s.ageSeconds)
+		if s.stale != nil {
+			m["stale"] = *s.stale
 		} else {
 			m["stale"] = nil
 		}
@@ -343,30 +273,51 @@ func (s *Source) toMap(includeAge bool) map[string]any {
 	return m
 }
 
+func (d Discovery) wire() map[string]any {
+	if !d.full {
+		return map[string]any{"stale": nil, "age_seconds": nil}
+	}
+	stale := any(nil)
+	if d.stale != nil {
+		stale = *d.stale
+	}
+	return map[string]any{
+		"last_success":         floatOrNil(d.lastSuccess),
+		"last_attempt":         floatOrNil(d.lastAttempt),
+		"next_attempt":         floatOrNil(d.nextAttempt),
+		"consecutive_failures": d.consecutiveFailures,
+		"age_seconds":          floatOrNil(d.ageSeconds),
+		"stale":                stale,
+		"stale_age_seconds":    floatOrNil(d.staleAgeSeconds),
+		"cached":               d.cached,
+		"succeeded_at":         floatOrNil(d.succeededAt),
+	}
+}
+
 // MarshalJSON renders the nested contract shape.
 func (c Contract) MarshalJSON() ([]byte, error) {
 	root := map[string]any{"schema_version": 1}
-	srcMap := make(map[string]any, len(c.Sources))
-	includeAge := c.Freshness != nil
-	for name, src := range c.Sources {
-		srcMap[name] = src.toMap(includeAge)
+	srcMap := make(map[string]any, len(c.sources))
+	includeAge := c.freshness != nil
+	for name, src := range c.sources {
+		srcMap[name] = src.wire(includeAge)
 	}
 	root["sources"] = srcMap
-	paths := make([]string, 0, len(c.Facts))
-	for p := range c.Facts {
+	paths := make([]string, 0, len(c.facts))
+	for p := range c.facts {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		setNested(root, p, c.Facts[p].toMap())
+		setNested(root, p, c.facts[p].wire())
 	}
-	limMap := make(map[string]any, len(c.Limits))
-	for k, f := range c.Limits {
-		limMap[k] = f.toMap()
+	limMap := make(map[string]any, len(c.limits))
+	for k, f := range c.limits {
+		limMap[k] = f.wire()
 	}
 	root["limits"] = limMap
-	if c.Freshness != nil {
-		root["freshness"] = c.Freshness
+	if c.freshness != nil {
+		root["freshness"] = map[string]any{"discovery": c.freshness.wire()}
 	}
 	return json.Marshal(root)
 }

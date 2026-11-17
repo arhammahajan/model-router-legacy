@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/model-router/model-router-go/internal/capability"
 )
 
 func writeCapCfg(t *testing.T, body string) string {
@@ -37,7 +39,7 @@ supported = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CapabilityOverrides["a"]["tools.supported"] != true {
+	if !cfg.CapabilityOverrides["a"]["tools.supported"].Equal(capability.BoolValue(true)) {
 		t.Fatalf("override not stored: %v", cfg.CapabilityOverrides)
 	}
 	// Unknown names validate without warnings.
@@ -49,7 +51,7 @@ supported = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg2.CapabilityOverrides["absent-model"]["tools.supported"] != true {
+	if !cfg2.CapabilityOverrides["absent-model"]["tools.supported"].Equal(capability.BoolValue(true)) {
 		t.Fatalf("unknown names must validate")
 	}
 	// Absent table means empty.

@@ -28,7 +28,7 @@ import (
 // Alias totals are pinned for readiness/provider counts, which count
 // effective named map keys including aliases.
 type Snapshot struct {
-	capabilityOverrides map[string]map[string]any
+	capabilityOverrides map[string]capability.Overrides
 	// index resolves explicit public name or alias -> models position.
 	index map[string]int
 	// models holds all explicit routes in config order (enabled and
@@ -82,7 +82,7 @@ type Snapshot struct {
 // the source config cannot alter the snapshot.
 func New(cfg *config.Config) *Snapshot {
 	s := &Snapshot{
-		capabilityOverrides: capability.CloneOverrides(cfg.CapabilityOverrides),
+		capabilityOverrides: capability.CloneOverrideSet(cfg.CapabilityOverrides),
 		index:               make(map[string]int, len(cfg.Models)*2),
 		providers:           make(map[string]*config.Provider, len(cfg.Providers)),
 		allowDynamic:        cfg.Server.AllowDynamicRoutes,
