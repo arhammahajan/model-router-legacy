@@ -203,7 +203,14 @@ shared with the offline CLI are integrated. Immutable snapshots own copied input
 and return copied route data; disabled names and aliases cannot dynamically fall
 through. All 15 independent external M4.1 contracts pass (188 total external
 cases, 78 runner unit tests, full six-package race suite). Diagnostics stays
-deferred to preserve the Python schema, with no refresh workers, discovery, or affinity here.
+deferred to preserve the Python schema; refresh workers and discovery remain
+outstanding. M4.2 provider session affinity is also integrated (22 independent
+contracts). After the accepted response/event IR architecture gate, the next
+implementation slice is the portable legacy provider header subset and default
+adapter spelling, as scoped in docs/go-provider-config-migration-plan.md §10.
+Endpoint overrides, SDK controls, YAML, and per-route dialect remain separate.
+The current accepted suite is 234 external cases plus 78 runner units; the
+runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

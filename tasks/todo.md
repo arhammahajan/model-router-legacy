@@ -93,6 +93,9 @@ Architecture correction (priority before further feature expansion):
   complete and stream source rows use shared IR, and native bypass is unchanged.
   Audit regressions integrated; obsolete pair validation/args/framing helpers
   and their dead sort helper removed. Operational parity work can resume.
+- [ ] M4 portable legacy provider headers/default adapter: implementation and
+  independent external contracts delegated; legacy headers affect translation
+  only, preserve native behavior, and use the shared transport emission seam.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
