@@ -1,0 +1,36 @@
+{
+  "name": "m4_llama_mapper_translated_strata_literal",
+  "_comment": "Responses medium to Strata (router-mode global build_info identity) emits literal reasoning_effort, no llama budget. RED on baseline. Source: Strata reuses ordinary named-effort behavior; router mode uses global build_info only for engine.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
+  "upstream": {
+    "sequence": [
+      {"raw_body": {"status": "ok"}},
+      {"raw_body": {"data": [{"id": "llama-test", "metadata": {}}]}},
+      {"raw_body": {"role": "router", "build_info": "polystrata 0.1.45 serve"}},
+      {"raw_body": {"id": "chatcmpl-up", "object": "chat.completion", "created": 1, "model": "llama-test", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}}
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/responses",
+    "body": {
+      "model": "llama-test",
+      "input": "Hi",
+      "reasoning": {"effort": "medium"}
+    }
+  },
+  "expect": {
+    "status": 200,
+    "client_headers": {"X-Model-Router-Loss": {"absent": true}},
+    "upstream": {
+      "exact_requests": 4,
+      "path": "/v1/chat/completions",
+      "headers": {"authorization": "Bearer fake"},
+      "body": {
+        "paths": {"model": "llama-test", "reasoning_effort": "medium"},
+        "absent": ["reasoning", "thinking_budget_tokens", "chat_template_kwargs"]
+      }
+    },
+    "client_body": {"paths": {"status": "completed"}}
+  }
+}

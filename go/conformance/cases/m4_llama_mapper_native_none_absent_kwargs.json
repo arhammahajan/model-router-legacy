@@ -1,0 +1,35 @@
+{
+  "name": "m4_llama_mapper_native_none_absent_kwargs",
+  "_comment": "Native Chat to known LlamaCpp: reasoning_effort none is consumed; absent kwargs becomes {enable_thinking:false}. Future mapper behavior. RED on baseline (raw forward keeps effort, no kwargs). Source: common._apply_llama_thinking + app body.pop.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
+  "upstream": {
+    "sequence": [
+      {"raw_body": {"status": "ok"}},
+      {"raw_body": {"data": [{"id": "llama-test", "metadata": {}}]}},
+      {"raw_body": {"build_info": "llama.cpp b1234"}},
+      {"raw_body": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}}}
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "llama-test",
+      "messages": [{"role": "user", "content": "Hi"}],
+      "reasoning_effort": "none"
+    }
+  },
+  "expect": {
+    "status": 200,
+    "upstream": {
+      "exact_requests": 4,
+      "path": "/v1/chat/completions",
+      "headers": {"authorization": "Bearer fake"},
+      "body": {
+        "paths": {"model": "llama-test", "chat_template_kwargs.enable_thinking": false},
+        "absent": ["reasoning_effort", "thinking_budget_tokens"]
+      }
+    },
+    "client_body": {"paths": {"choices.0.message.content": "hello"}}
+  }
+}

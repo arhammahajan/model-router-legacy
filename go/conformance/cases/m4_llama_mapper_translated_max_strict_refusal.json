@@ -1,0 +1,30 @@
+{
+  "name": "m4_llama_mapper_translated_max_strict_refusal",
+  "_comment": "Responses max to LlamaCpp under strict is a diagnosed loss refused pre-IO: 400 translation_loss, 3 probe GETs only. GREEN status/IO on baseline (hard refusal also 400/3) but RED on code; asserts future code. Source: max outside known enum.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[llama_cpp]\ntimeout = 2\nrefresh_seconds = 0\nprefix = \"\"\naliases = true\ncompatibility = \"strict\"\nservers = [{url=\"{UPSTREAM}\", name=\"localup\", api_key=\"fake\"}]\n",
+  "upstream": {
+    "sequence": [
+      {"raw_body": {"status": "ok"}},
+      {"raw_body": {"data": [{"id": "llama-test", "metadata": {}}]}},
+      {"raw_body": {"build_info": "llama.cpp b1234"}}
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/responses",
+    "body": {
+      "model": "llama-test",
+      "input": "Hi",
+      "reasoning": {"effort": "max"}
+    }
+  },
+  "expect": {
+    "status": 400,
+    "upstream": {
+      "exact_requests": 3,
+      "path": "/props",
+      "query": "autoload=false"
+    },
+    "client_body": {"paths": {"error.code": "translation_loss"}}
+  }
+}
