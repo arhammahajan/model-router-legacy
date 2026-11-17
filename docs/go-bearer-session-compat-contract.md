@@ -1,250 +1,249 @@
-# Go bearer_session_compat Contract (M4 design freeze, source-grounded)
+# Go bearer_session_compat Contract (M4 design freeze, rev 2)
 
-Status: source mechanics reviewed; capability-first sequencing selected by root.
-No runtime implementation is claimed.
-Source: stable Python HEAD via `git show HEAD:model_router/*.py` only.
-Base: local main `3f224a6`. No working-tree `gemini.py`/`router.toml` reads,
-no live env/credentials/cache/log reads, no code/test/config edits here.
-The design worktree lacked `docs/rewrite-system-design.md`; root reviewed the
-user-owned root copy read-only when choosing the sequencing below.
+Status: design-only freeze. No runtime implementation is claimed.
+Source: stable Python HEAD via `git show HEAD:model_router/*.py` +
+HEAD:router_metadata/__init__.py only (HEAD:gemini.py stable git-show only,
+never working-tree gemini). No live env/creds/cache/log reads.
+Base: local main `183ec16` (root-accepted 477 external + 78 runner + full 11
+race + independent Gemini-source / canonical-capability / catalog / llama /
+local-runtime-mapper / ordinary-chat-responses-named / Gemini-source-off-budget
+reviews). Own only this document. Root must review this freeze BEFORE any
+implementation. No full-M4/parity/production claim.
 
 ## 1. Scope
 
-Freeze `server.bearer_session_compat` semantics for the Go port. Own only this
-document. Provisional Go rejection (`config.go:781-791`: `=true` always
-startup-rejected) stays until this contract is implemented in a later slice.
+Freeze `server.bearer_session_compat` as the smallest USEFUL complete F1-F8
+flag-admission unit. Provisional Go rejection
+(`go/internal/config/config.go:789-799`: `=true` always startup-rejected)
+stays until this contract is implemented in one later slice. No unused
+helpers behind an unrejected flag, no partial effort-ignore admitted as
+"complete".
 
-## 2. Source facts (Python HEAD)
+## 2. Source facts (Python HEAD, stable only)
 
-- Admission (`config.py:392,406-409` + `config.py:863-877`): boolean;
-  `false` is default and inert. Effective keys are built **before** the compat
-  check: `server.api_keys` (stripped) plus `MODEL_ROUTER_API_KEYS` (comma-split)
-  plus `MODEL_ROUTER_API_KEY`, de-duplicated order-preserved — **unless**
-  `auth_mode == "none"`, which ignores both env vars entirely. `auth_mode ==
-  "none"` with non-empty configured `api_keys` is a startup conflict
-  (`SystemExit`). `auth_mode == "required"` with zero effective keys is a
-  startup failure. Compat `true` with any effective key startup-rejects
-  (`SystemExit`, "requires unauthenticated client access"). No live env is
-  read by this document; the above is frozen construction logic.
-- Auth gate (`discovery.py:789-815` `authorized`): `api_keys` empty means open.
-  Otherwise candidates are `Authorization: Bearer <k>` (**case-insensitive**
-  scheme, strip), `x-api-key`/`api-key`/`x-goog-api-key` headers, plus `?key=`
-  values **only when the caller passes them** — `http.py:292,383` passes
-  `query.get("key", [])` only on Gemini discovery/generation paths.
-  Non-Gemini ingress (`http.py:339,383`) uses headers only. Compare is
-  `hmac.compare_digest`. This general ingress rule is separate from the
-  compat-token grammar below and must not be conflated with it.
-- Gemini opt-in (`app.py:195-202`, `client_compat.py:prepare_gemini`): runs
-  only when flag enabled **and** `ingress == gemini`, inside `_dispatch`
-  (generation only), before `_validate_ingress`. Token grammar is strict:
-  `Authorization` requires exact case-sensitive `"Bearer "` prefix
-  (`value.startswith("Bearer ")`, slice `[7:]`, no scheme case-fold, no
-  strip); header names match case-insensitively (`x-goog-api-key`/`x-api-key`
-  via `lower()`); every candidate must `_SESSION_TOKEN.fullmatch` —
-  `router-session-` + lowercase UUID4
-  (`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`).
-  Uppercase hex never matches. `query_keys` entries use the same fullmatch.
-  `>1` distinct tokens: 400 `invalid_session_id`. Non-matching values are
-  ignored (ordinary keys pass through to normal auth). Do not broaden this
-  grammar: no case-insensitive scheme, no uppercase hex, no partial match.
-- `sessionId` body field (`prepare_gemini`): non-string/non-null is 400;
-  field always stripped from forwarded body on this path. Truthy string wins
-  over the per-launch token and maps to `agy-acp-<sha256(canonical-json)>`
-  where canonical JSON is `json.dumps(session, sort_keys=True)` with default
-  `ensure_ascii=True` — **not** Go `json.Marshal(string)`. `None`/`""`/absent
-  falls back to the launch token (may be `None`). Native session headers take
-  priority later in `_session_id`, not here. Headers are **not** mutated
+- F1 admission (`config.py:392,406-409` + `863-877`): `boolean`; `false`
+  inert. Effective keys built BEFORE compat check: `server.api_keys`
+  (stripped) + `MODEL_ROUTER_API_KEYS` (comma-split, stripped) +
+  `MODEL_ROUTER_API_KEY` (stripped), order-preserved dedup — unless
+  `auth_mode == "none"` which ignores both env vars entirely.
+  `none` + configured keys = startup conflict; `required` + zero effective
+  keys = startup failure. Compat `true` + any effective key = startup
+  `SystemExit` ("requires unauthenticated client access"), value-free.
+- Auth grammar is SEPARATE from compat grammar (`discovery.py:789-815`):
+  `api_keys` empty means open; candidates `Authorization: Bearer <k>`
+  (case-INSENSITIVE scheme, strip), `x-api-key`/`api-key`/`x-goog-api-key`
+  headers, plus `?key=` values only when caller passes them —
+  `http.py:292,383` passes `query.get("key",[])` only on Gemini
+  discovery/generation paths; non-Gemini ingress (`http.py:339,383`) uses
+  headers only. `hmac.compare_digest`. Do not broaden compat grammar with
+  this auth case-fold.
+- F2 Gemini opt-in (`app.py:195-202`, `client_compat.prepare_gemini`): flag
+  + `ingress == gemini`, inside `_dispatch` (generation POST only), before
+  `_validate_ingress`. Token grammar: `Authorization` requires exact
+  case-sensitive `"Bearer "` prefix (`startswith`, slice `[7:]`, no
+  strip/fold); header names match case-insensitively
+  (`x-goog-api-key`/`x-api-key` via `lower()`); every candidate must
+  `_SESSION_TOKEN.fullmatch` = `router-session-` + lowercase UUID4
+  (`[0-9a-f]{8}-...-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`).
+  Uppercase hex never matches. `query_keys` entries same fullmatch.
+  `>1` DISTINCT tokens = 400 `invalid_session_id`. Non-matching values
+  ignored (ordinary keys pass to normal auth).
+- F2 `sessionId` body (`prepare_gemini`): non-string/non-null = 400;
+  field ALWAYS stripped on this path. Truthy string wins over launch token:
+  `agy-acp-` + `sha256(json.dumps(session, sort_keys=True))` with default
+  `ensure_ascii=True` (NOT `Go json.Marshal(string)`). `None`/`""`/absent
+  falls back to launch token (maybe none). Native-header priority resolves
+  later in `_session_id`, never here. Headers NOT mutated
   ("stay intact so duplicate identity headers still reach validation").
-  Credential headers/query keys "already excluded from upstream requests" via
-  `_DROP_REQUEST_HEADERS`/URL building. Root-executed Python stdlib probes
-  (frozen goldens, exact quoting incl. escapes):
-  - `"abc"` -> bytes `"abc"` ->
-    `6cc43f858fbb763301637b5af970e2a46b46f461f27e5a0f41e009c59b827b25`
-  - `"é"` -> bytes `"\u00e9"` ->
-    `abc3932c9ec58f042750738c49034e7ee67cf556d6be86832ac3dda38decb703`
-  - `"😀"` -> bytes `"\ud83d\ude00"` (surrogate pair, one escape per unit) ->
-    `e30439cb87e140c0b998ad3095285abfec0294e2a8916f9a8f30d85734e6f82b`
-  - `"<>&"` -> bytes `"<>&"` (literal, no HTML escape) ->
-    `de0b609d2f9f5af97658414422d275ed44984bc2eaa807e7ba5f308b4e436365`
-- Chat opt-in (`app.py:204-205`, `prepare_chat`): only when flag enabled
-  **and** `ingress == openai-chat`, after `_validate_ingress`. Exact match
-  `_SESSION.fullmatch(authorization)` — full `Bearer router-session-<uuid4>`,
-  case-sensitive scheme, lowercase token — only; anything else returns inputs
-  unchanged. On match: strips `Authorization` (all case variants), injects
-  `x-session-id: <token>` **unless** a native header (`x-opencode-session` +
-  `_NATIVE_SESSION_HEADERS`, which already contains `x-session-id`) is present.
-  The injected header is therefore a **native-source header candidate** under
-  `_session_id` ordering (selected only if the provider configured that name),
-  **not** the generic `fallback` argument (which only `prepare_gemini`
-  produces). Also merges leading plain `{"role","content"}` string-content
-  system messages with `"\n\n"`. Named/structured system messages stop merge.
-- Effort (`app.py:197-202`, `prepare_gemini_effort`): only Gemini ingress +
-  flag + `x-model-router-reasoning-effort` header present. The `contract`
-  argument is the **rendered canonical router contract** from
-  `discovery._route_entry` (trusted `_capabilities` + `capability_overrides`
-  + freshness via `router_metadata.render`) — explicitly **not** raw
-  `route.metadata.router`, which `_route_entry` distrusts as upstream data.
-  Value must be in the rendered `reasoning.effort.values.value` list or 400.
-  Rejects non-object `generationConfig`/`thinkingConfig`, rejects combination
-  with `thinkingLevel`/`thinkingBudget`. `target == gemini`: maps
-  `none`->`thinkingBudget:0`, `minimal/low/medium/high`->`thinkingLevel`
-  upper; other published values (e.g. `xhigh/max`) are 400 "Native Gemini
-  cannot express this effort". Non-Gemini target: returns `(payload, effort)`;
-  caller sets `translation.params["reasoning_effort"]` with origin header
-  (`app.py:236-238`), which then flows through `_prepare_gemini_translation`
-  / `_prepare_translation` and reviewed native llama controls
-  (`_apply_llama_thinking`: explicit native fields win; unknown/`max` adds
-  nothing). There is no generic effort-param emit outside this path. Header
-  never forwarded (`_DROP_REQUEST_HEADERS` covers it).
-- Session resolution (`headers.py:_session_id`): no-op (`None`, no validation)
-  when `provider.session_header` empty. Otherwise validates **every**
-  reviewed native header value even when it loses or native selection is
-  disabled; duplicates incl. case variants are 400 `invalid_session_id`;
-  grammar is `[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}`, 400 otherwise.
-  `Connection`-nominated names skipped entirely (neither validated nor
-  selected). Precedence, first enabled candidate wins: (a) explicit
-  configured `provider.session_header`; (b) configured
-  `provider.session_source_headers` in order; (c) `prompt_cache_key` body
-  fallback **only when** `provider.session_prompt_cache_key` is set; (d) the
-  `fallback` argument (Gemini compat token) last, validated with the same
-  grammar. A custom configured header means native headers are
-  validated-but-losing unless also configured as header/sources. Explicit
-  `session_source_headers=[]` leaves only (a) enabled. Translated routes with
-  `prompt_cache_key` affinity consume the field before protocol validation
-  (`app.py:221-224`); native passthrough preserves body bytes.
-- Emission (`headers.py:_session_request_headers`): when
-  `provider.session_header` is set, consumes all native identity headers
-  (`session_header`, `x-opencode-session`, natives) and emits only
-  `provider.session_header: <selected>` when selected. When unset, headers
-  pass through unchanged. This enabled/disabled split is exact: no carrier
-  stripping is claimed for disabled or unmarked native traffic, where headers
-  keep their ordinary values.
-- Credentials: `Provider.auth_headers()` from provider config only
-  (`bearer`->`Authorization: Bearer`, explicit `auth_header`, or dialect
-  default anthropic `x-api-key` / gemini `x-goog-api-key` / else bearer).
-  `_DROP_REQUEST_HEADERS` always strips inbound `authorization`, `x-api-key`,
-  `api-key`, `x-goog-api-key`, `x-model-router-reasoning-effort`, cookies/hop
-  headers; `_serialized_json_headers` reframes to JSON.
-- Generation-only compat: `app._dispatch` serves generation paths only.
-  Compat runs on `POST` Gemini `generateContent`/`streamGenerateContent`
-  (`gemini.parse_method_path`) and `POST /v1/chat/completions` (+
-  `/chat/completions` alias). It never runs on `GET` model list/get
-  (`gemini.is_list_path`/`parse_model_path`), which are auth-only with no
-  token collection, no `sessionId`/effort handling. Responses, Anthropic,
-  count-tokens (forwards with `session_id=None`: affinity never counted),
-  `/livez`/`/readyz`/`/diagnostics`/`/`, and unknown-route labels have no
-  compat step. `?key=` is accepted only on Gemini paths; all other ingress
-  uses headers only.
-- Errors are value-free (`invalid_session_id`, `missing_session_id`,
-  "Conflicting public session tokens"); raw query/body tokens are not
-  echoed; `request_outcome` logging omits queries/model IDs (`http.py` log
-  block); sanitizer redacts bearer tails.
+  Credential headers/query keys excluded upstream via
+  `_DROP_REQUEST_HEADERS`/URL building. Frozen goldens (Python stdlib):
+  `"abc"` -> `6cc43f...9b827b25`; `"é"` -> bytes `"\u00e9"` ->
+  `abc393...ecb703`; `"😀"` -> bytes `"\ud83d\ude00"` (surrogate pair) ->
+  `e30439...f86e2`; `"<>&"` -> literal bytes `"<>&"` ->
+  `de0b60...436365` (no HTML escape).
+- F3 Chat opt-in (`app.py:204-205`, `prepare_chat`): flag +
+  `ingress == openai-chat`, AFTER `_validate_ingress`. Exact
+  `_SESSION.fullmatch(authorization)` (full `Bearer router-session-<uuid4>`,
+  case-sensitive) else inputs unchanged. On match: strip `Authorization`
+  (all case variants), inject `x-session-id: <token>` ONLY if no native
+  header (`x-opencode-session` + `_NATIVE_SESSION_HEADERS`, which already
+  contains `x-session-id`) present. Injected header is a NATIVE-source
+  candidate under `_session_id` ordering (selected only if provider
+  configured that name), NOT the generic `fallback` (only `prepare_gemini`
+  produces fallback). Merge leading plain `{"role","content"}` string
+  system messages with `"\n\n"`; named/structured stops merge.
+- F4 precedence (`headers.py:_session_id`): no-op (`None`) when
+  `provider.session_header` empty. Else validate EVERY reviewed native
+  value even when it loses/disabled; duplicates incl. case variants = 400;
+  grammar `[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}` else 400. `Connection`-
+  nominated names skipped entirely (neither validated nor selected).
+  Order, first enabled wins: (a) explicit configured
+  `provider.session_header`; (b) configured `session_source_headers` in
+  order; (c) `prompt_cache_key` body ONLY when
+  `provider.session_prompt_cache_key` set; (d) `fallback` (Gemini compat
+  token) last, validated same grammar. Custom header means natives are
+  validated-but-losing unless also configured. Explicit `[]` leaves only
+  (a). Translated routes with `prompt_cache_key` affinity consume field
+  before validation (`app.py:221-224`); native passthrough preserves body.
+- F5 no-compat paths: `_dispatch` serves generation only. Compat runs on
+  POST Gemini `generateContent`/`streamGenerateContent`
+  (`gemini.parse_method_path`) and POST `/v1/chat/completions`
+  (+ `/chat/completions` alias). NEVER on GET list/get
+  (`gemini.is_list_path`/`parse_model_path`, auth-only, no token/`sessionId`
+  /effort), Responses, Anthropic, count-tokens (forwards `session_id=None`,
+  affinity never counted), `/livez`/`readyz`/`diagnostics`/`/`, unknown
+  labels. `?key=` accepted only on Gemini paths.
+- F6 effort (`app.py:197-202`, `prepare_gemini_effort`): Gemini ingress +
+  flag + `x-model-router-reasoning-effort` header present ONLY. `contract`
+  = RENDERED canonical router contract from `_route_entry` (trusted
+  `_capabilities` + `capability_overrides` + freshness via
+  `router_metadata.render`) — explicitly NEVER raw `route.metadata.router`.
+  Value must be literal member of rendered
+  `reasoning.effort.values.value` list else 400. Reject non-object
+  `generationConfig`/`thinkingConfig`. Reject `thinkingLevel`/`thinkingBudget`
+  PRESENCE via `in` (including explicit null) = 400 conflict. `none` ->
+  `thinkingBudget:0`; `minimal/low/medium/high` -> `thinkingLevel` UPPER;
+  other published (e.g. `xhigh/max`) = 400 "Native Gemini cannot express".
+  Non-Gemini target returns `(payload, effort)`; caller sets
+  `translation.params["reasoning_effort"]` + origin header
+  (`app.py:236-238`), flowing through `_prepare_gemini_translation` /
+  `_prepare_translation` + reviewed llama controls. Header never forwarded
+  (`_DROP_REQUEST_HEADERS` always covers it, even when flag off).
+  Errors value-free, no echo; `request_outcome` omits queries/IDs.
+- F7/F8 emission (`headers.py:_session_request_headers`,
+  `constants._DROP_REQUEST_HEADERS`): enabled (`session_header` set):
+  consume all native identity headers, emit only
+  `provider.session_header: <selected>` or nothing. Disabled/unmarked:
+  headers pass through with ordinary values; no cross-path stripping.
+  Credentials = `Provider.auth_headers()` (provider config only); effective
+  destination is `EffectiveDialect`, auth stays provider-owned.
+  Disabled effort header is still transport-stripped (DROP is
+  unconditional), never validated/mutated, body byte-identical.
 
-## 3. Current Go baseline (same base)
+## 3. Go baseline (same base)
 
-- Config admits the key but forces `false`; `true` is a startup error
-  pointing at a later milestone (`config.go:781-791`). `false` behaves as
-  Python-disabled (parity confirmed by `test_compatibility_off_*`, Go
-  `session_test.go` disabled-path tests).
-- `router/session.go:PrepareSession` + `transport.OutboundHeaders` already
-  implement the provider-session half: typed request-scoped `Session{ID,Has}`,
-  validate-all/duplicate/Connection/`prompt_cache_key`-consume-on-translated
-  only/body-raw-passthrough, single-identity emission under
-  `provider.SessionHeader`, `EffectiveDialect` dest for `native` while
-  `AuthHeaders(provider)` stays provider-owned, query-key Gemini-only
-  (`native.go:authedQuery`), count path `session=None` equivalent
-  (`native_count.go`), all-16 ingressxdest dispatch, request+response IR.
-- Missing in Go: the compat pre-step (strict token regex, `sessionId` hash
-  with `ensure_ascii` quoting, chat `Authorization->x-session-id` +
-  system-merge, effort carrier). No `router-session-*` regex, no `sha256`
-  mapping, no system merge, no `x-model-router-reasoning-effort` handling.
-  Go also has neither the canonical capability facts/render
-  (`router_metadata.render` equivalent) nor reasoning-effort support in the
-  Generation IR — the effort half has no destination to land in yet.
+Exists: `router/session.go:PrepareSession` + `transport.OutboundHeaders`
+(typed `Session{ID,Has}`, validate-all/losing/disabled/`Connection`/
+`prompt_cache_key`-on-translated-only/body-raw-passthrough, single-identity
+emission under `provider.SessionHeader`, `EffectiveDialect` dest,
+`AuthHeaders(p)` provider-owned, query-key Gemini-only
+(`native.go:authedQuery`, `native_gemini.go` allowlist `alt+key` only),
+count path session-none, 16-path dispatch, `protocol.PlanEffort` for
+Chat/Responses/Llama/Strata + `DecodeGemini*` thinking intents +
+`EncodeChat/Responses` + llama native applier, pinned-snapshot capability
+facts (`snap.RequestCapability` + `capability.ReasoningFor`).
+Missing: compat pre-step (strict token regex, `sessionId` ascii-hash, chat
+`Authorization->x-session-id` + system merge, effort carrier). No
+`router-session-*` collection, no `ensure_ascii` hash, no system merge, no
+`x-model-router-reasoning-effort` handling on Gemini ingress.
 
-## 4. Frozen semantics (Go MUST match Python when enabled)
+## 4. Frozen semantics (Go MUST match when enabled)
 
 | # | Rule |
 |---|------|
-| F1 | Admission: `boolean`; `true` requires zero **effective** `api_keys` built as config keys + `MODEL_ROUTER_API_KEYS`/`MODEL_ROUTER_API_KEY` env, except `auth_mode="none"` ignores env entirely; `none` + configured keys is a startup conflict; `required` + zero effective keys is startup-fail; compat violation is startup-fail, value-free. `false` disables F2-F8 entirely (inputs byte-identical downstream). |
-| F2 | Gemini **generation POST only** (`generateContent`/`streamGenerateContent` via `_dispatch`): collect distinct `router-session-<uuid4>` tokens (exact case-sensitive `Bearer `, lowercase-UUID fullmatch) from Bearer/`x-goog-api-key`/`x-api-key`/`?key=`; `>1`->400 `invalid_session_id` pre-I/O. Ordinary keys ignored. GET list/get are auth-only, no compat. |
-| F3 | `sessionId`: strip always on this path; type-check (`string\|null`); truthy->`agy-acp-sha256(json.dumps(session, sort_keys=True, ensure_ascii=True))` per frozen goldens in section 2; falsy/absent->launch token (maybe none). Native-header priority resolves later in `PrepareSession`, never here. |
-| F4 | Chat generation POST only (`/v1/chat/completions` + `/chat/completions`): exact `Bearer router-session-<uuid4>` fullmatch; else no-op. On match strip `Authorization`, inject `x-session-id` as a native-source candidate only if no native header present, merge leading plain system messages. Runs after ingress validation, before `PrepareSession`. |
-| F5 | Responses/Anthropic/count/GET/read paths: no compat step. Count forwards `Session{}`. `?key=` accepted only on Gemini paths; all other ingress use headers only. |
-| F6 | Effort: Gemini generation ingress + header present only. Validate against the **rendered canonical router contract** (trusted capabilities + overrides), never raw upstream metadata; reject non-object configs and Gemini-thinking conflicts; native-Gemini map or 400 for inexpressible values; bridged target carries typed `reasoning_effort` + origin through `_prepare_gemini_translation`/`_prepare_translation` and reviewed llama controls, header never forwarded. Go admission of the flag requires this whole path, not a subset. |
-| F7 | Precedence in `PrepareSession`: explicit configured `session_header` > configured `session_source_headers` in order > body `prompt_cache_key` (only when `session_prompt_cache_key` set) > Gemini `fallback` compat token last. Chat-injected `x-session-id` is a native-source header candidate under this ordering (selected only if the provider configured that name), never the generic fallback. `Connection`-nominated names skipped entirely; explicit `[]` sources leave only the configured header; empty `session_header` disables resolution entirely. `prompt_cache_key` consumed on translated routes only; native passthrough preserves body bytes. |
-| F8 | Upstream when session resolution is enabled: exactly one identity header (`provider.session_header`) or none; compat carriers consumed on their enabled paths (`Authorization` stripped on chat match, `sessionId` stripped on Gemini path, `?key=` never forwarded by URL building, effort header dropped). Disabled/unmarked native traffic keeps ordinary header values unchanged; no cross-path stripping is claimed there. Credential = provider config only. |
+| F1 | `boolean`; `true` requires zero EFFECTIVE keys (config + env order as §2, `none` ignores env; `none`+keys conflict; `required`+zero fail stay). Violation = startup-fail value-free. `false` disables F2-F8 (inputs byte-identical downstream; effort header still transport-stripped, never validated). |
+| F2 | Gemini generation POST only: collect DISTINCT `router-session-<uuid4>` (exact `Bearer `, lowercase-UUID fullmatch) from Bearer/`x-goog-api-key`/`x-api-key`/`?key=`; `>1` distinct = 400 pre-I/O. Ordinary keys ignored. GET list/get auth-only. |
+| F3 | `sessionId`: strip always here; type-check (`string\|null`); truthy -> `agy-acp-sha256(json.dumps ensure_ascii,sort_keys)` per §2 goldens; falsy/absent -> launch token (maybe none). Native priority later in `PrepareSession`. |
+| F4 | Chat generation POST only (`/v1/chat/completions`+alias): exact fullmatch else no-op; strip + inject `x-session-id` as native-source candidate only if no native present; merge leading plain systems. Runs after ingress validation, before `PrepareSession`. |
+| F5 | Responses/Anthropic/count/GET/read: no compat step. Count forwards `Session{}`. `?key=` Gemini-only. |
+| F6 | Effort: Gemini generation ingress + header present only. Validate literal membership in RENDERED `reasoning.effort.values`; reject non-object configs + thinking presence (incl. null); native-Gemini map or 400; bridged target carries typed `ReasoningIntent` + static origin through shared `PlanEffort`/policy; header never forwarded. Flag admission requires whole path, never subset. |
+| F7 | Precedence §2-F4: explicit header > configured sources > body `prompt_cache_key` (only when enabled) > Gemini `fallback` last. Chat-injected `x-session-id` is native candidate, never fallback. `Connection` skip; `[]` leaves only (a); empty header disables all. Consume `prompt_cache_key` on translated only; native body byte-identical. |
+| F8 | Upstream: exactly one identity header or none; carriers consumed on enabled paths (`Authorization` on chat match, `sessionId` on Gemini path, `?key=` never forwarded, effort header dropped). Disabled/unmarked native traffic keeps ordinary values. Credential = provider config only. |
 
-## 5. Smallest typed boundary (proposal, no behavior change beyond F1-F8)
+## 5. Ingress x dest matrix (compat-relevant only)
 
-Extract+validate once at ingress/routing (new `router.PrepareCompat(ingress,
-headers, queryKeys, body, contract)` returning `(body', compatFallback,
-compatEffort?, rerr)` before `_validate_ingress`-equivalent, chat step after
-as in Python), carry `Session` + `Effort` as request-scoped values into
-`serve*` handlers, transport emits `OutboundHeaders(..., sess)` + typed
-effort param. No ambient stores/globals/per-bridge policy copies, no model
-credential rewrites. Body edits use raw-message envelopes (`sessionId`,
-`prompt_cache_key`, system-merge on chat-compat only) preserving exact
-numeric **values** and unrelated raw subvalues; re-serialized output after a
-mutation carries no whole-body byte-identity claim — only untouched bodies
-are byte-identical. Errors pre-I/O and value-free; retry keeps one selected
-identity across attempts; credential isolation (client keys auth-check only)
-and compatibility loss policy (`compatibility="lossy"` diagnostics, no
-silent drops) unchanged.
+- Gemini POST -> native Gemini: F2+F6-native (direct body mutation) + F7/F8.
+- Gemini POST -> Chat / Responses: F2 + F6-bridged (`PlanEffort` ordinary/local scope) + F7/F8.
+- Gemini POST -> Anthropic: F2 + F6-validated-then-DROPPED (deliberate Go unsupported-loss policy, §6) + F7/F8.
+- Chat POST (`/v1/chat/completions`+alias) -> any dest: F3 + F7/F8 only (no effort carrier here).
+- All other ingress/dest (Responses/Anthropic/count/GET/list/get): F5, no compat step; existing decode/plan/transport unchanged.
 
-## 6. Source vs hardening vs genuinely unresolved
+## 6. Wire effort table + loss actions (exact, no invented budgets)
 
-- Source facts: F1-F8 mechanics above with file:line refs in section 2.
-- Deliberate hardenings (keep): value-free errors, `?key=` Gemini-only,
-  `Connection` skip, validate-losers, unknown-query rejection, count never
-  translated/estimated, framing enforcement last.
-- Source mechanics are reviewed. Root selected the capability-first sequence
-  in section 7. Exact capability admission/render and effort mappings require
-  their own bounded source contract before implementation; this document does
-  not authorize trusting raw metadata or inventing capabilities.
+Native Gemini target (direct mutation, bypasses `PlanEffort`/outbound-Gemini planner — no global migration prerequisite): `none`->`generationConfig.thinkingConfig.thinkingBudget:0`; `minimal/low/medium/high`->`thinkingLevel` UPPER (`MINIMAL/LOW/MEDIUM/HIGH`); `xhigh/max`/other published->400 "Native Gemini cannot express"; body `thinkingBudget`/`thinkingLevel` key presence (incl. null) or non-object configs->400. Preserve unrelated `RawMessage` members + exact bigints (no float64); output after mutation carries no whole-body byte-identity claim.
+Bridged Chat target: membership-checked level -> `PlanEffort(intent, caps, OrdinaryRoute|LocalRoute(llama/strata))`; off/budget/named per existing planner (unknown facts neutral, known-empty/false dropped; llama budget table only for mapped levels; `minimal` never renamed to `low`). Responses target: same with `OrdinaryResponsesRoute|LocalResponsesRoute` (named literal incl. `none`; explicit budget always dropped). Loss field = closed static origin (`reasoning_effort` for header carrier). Strict refuses pre-I/O; lossy carries `x-model-router-loss` and continues without control.
+Anthropic destination: NO adapter-free exact mapping exists. Python delegates to LiteLLM model-dependent budget/adaptive choice; Go forbids model-name heuristics + invented numeric tables. Frozen policy: validated header is DIAGNOSED DROPPED (`dropped`, "no reviewed Anthropic wire mapping; adapter approximation not ported"), strict 400 / lossy header+continue. This is deliberate unsupported-loss, not source parity and not silent ignore; no prior Anthropic-destination unit is required for F1-F8 completeness. Outbound-Gemini generic reasoning (non-Gemini ingress) is out of scope for this freeze.
 
-## 7. Trust-boundary note and minimal safe sequencing
+## 7. Smallest typed boundary (proposal, no behavior change beyond F1-F8)
 
-Python's `true`+keys startup rejection is a source fact, not an invention.
-Go today rejects `true` unconditionally (build-missing), which is stricter
-than Python (Python allows `true` with zero keys). The effort source gap
-(section 2/3: no canonical capability render, no reasoning in the Generation
-IR, distrust of raw `metadata.router`) means the flag cannot be admitted
-with session mechanics alone without either dropping effort or faking
-capabilities — both forbidden. Root-selected sequence: (i) freeze a bounded
-canonical capability-contract design, including trusted facts/overrides,
-rendering, and separately verifiable effort mappings; (ii) implement useful
-capability read paths and the required typed effort path in verifiable units;
-(iii) implement session mechanics and effort (F1-F8) together with flag
-admission (`true`+keyless boots, `true`+any-effective-key stays startup-fail).
-Do not add an unused compatibility runtime behind an unconditionally rejected
-flag. Keep today's rejection until the full enabled path can be reviewed;
-no new restriction on `false` or on authenticated mode.
+Owner: `router` owns compat collection/mutation; `protocol` owns closed
+`ReasoningIntent` constructors + `PlanEffort`; `transport` SOLELY emits
+`OutboundHeaders(..., sess)`; `server` owns seam ordering + pinned snap.
+No ambient stores/globals/per-bridge copies, no model rewrites, no
+`map[string]any` semantic params, no `metadata.router` reads.
+```go
+// router/compat.go
+type CompatFallback struct{ ID string; Has bool }
+func PrepareGeminiCompat(hdr http.Header, queryKeys []string, body []byte,
+  published []string, target string) (out []byte, fb CompatFallback,
+  effort protocol.ReasoningIntent, rerr *protocol.RouterError)
+func PrepareChatCompat(hdr http.Header, body []byte) (out []byte,
+  hdrOut http.Header, rerr *protocol.RouterError)
+```
+`published` = rendered `ReasoningFor(contract).EffortValues.List` from the
+SAME pinned `snap.RequestCapability(model,p)` used for planning (never raw
+metadata, never model-name gate). Raw `[]byte` + `json.RawMessage`
+envelopes preserve unrelated subvalues/exact bigints; untouched bodies stay
+byte-identical. `PrepareGeminiCompat` validates header membership +
+shape/presence conflicts BEFORE Gemini decode; if compat effort present AND
+decoded `gen.Reasoning` present -> 400 pre-I/O (mirrors Python double-control
+refusal). Go `http.Header` arrays harden Python `Mapping` single-value
+assumption: collect across ALL casings + repeated lines; compat tokens dedup
+by SET (same token repeated is one; `>1` distinct = 400), while session
+headers keep existing duplicate-reject (any `>1` value = 400). `?key=`
+uses `r.URL.Query()["key"]` on Gemini ingress only.
+Seam callers: `handleGemini` (after auth/query-allowlist/body/model/snap-pin,
+before `prepareSession`): if compat-enabled call `PrepareGeminiCompat`,
+thread `fb` as `PrepareSession` fallback, thread `effort` as below; Chat
+POST handlers: if compat-enabled call `PrepareChatCompat` after ingress
+validation, before `prepareSession`. Native-Gemini: mutated body forwards
+via `serveNativeForward`. Bridged: decode -> `PlanEffort(effort OR body
+intent, caps, scope)` -> `EnforcePolicy` -> encode once. Transport already
+drops effort header unconditionally (§2-F6); no new preserve/refusal in
+native-unmarked.
+Admission deletion: DELETE `config.go:789-799` blanket `true`-reject; keep
+`type bool` check; effective-keys logic (§3, already order/dedup/`none`
+parity) stays; add `if BearerSessionCompat && len(APIKeys)>0 -> startup
+fail`. Minimal bool constructor APIs only; no global cache.
 
-## 8. Proof inventory (later slices, not this doc)
+## 8. Source vs hardening vs genuinely unresolved
 
-Blackbox: 4 Gemini carriers x 4 dialects affinity matrix; ACP-win +
-consumed-body; conflict-400; duplicate-native-400; disabled-flag byte
-parity; effort exact/native-map/reject/ignored-when-off; chat strip+inject+
-merge + native-wins + Connection-skip; count-no-session; `?key=` non-Gemini
-ignored; read-path auth unaffected. Unit: strict regex/grammar/case
-(uppercase-hex reject, `bearer `-lowercase-scheme reject)/duplicates/
-`Connection`/hash goldens (unicode, surrogate-pair, `<>&` literal)/
-system-merge edges. Race: concurrent distinct sessions keep affinity, no
-shared state (`-race`). Mutation: drop `fallback` arg, skip duplicate check,
-forward a carrier, widen `?key=` scope, echo token in error, trust raw
-metadata for effort — all must fail tests. Old-test migration: extend
-`session_test`/`transport_session_test`/route-dialect suites; no changes to
-enrichment/Muse/resources/YAML/tools scope.
+Source: §2 mechanics with file:line refs. Deliberate hardenings (keep):
+value-free errors/no echo, `?key=` Gemini-only, `Connection` skip,
+validate-losers, unknown-query reject, count never translated, framing
+last, Header-array duplicate hardening, unconditional effort-header strip.
+Genuinely unresolved -> frozen here (not deferred): Anthropic-dest effort
+has no safe adapter-free wire member (§6 dropped-loss is terminal policy).
+No other prior unit (canonical-capability render + `PlanEffort` + decode
+scopes already reviewed: 477/78/11 + independent reviews) blocks F1-F8.
 
-## 9. Report
+## 9. Proof inventory (later slices, hermetic, no live/browsing)
 
-- Artifact: `docs/go-bearer-session-compat-contract.md` only (this file).
-- Base: local main `3f224a6`.
-- Core decisions: freeze F1-F8 exactly as Python per sections 2/4; chat
-  token travels as header candidate, not fallback; hash uses
-  `ensure_ascii=True` goldens; effort needs the canonical contract + IR
-  before admission; enabled-vs-disabled carrier handling split; byte
-  identity only for untouched bodies.
-- Next unit: bounded trusted capability-contract design per section 7;
-  no runtime compatibility claim.
+Config: effective-keys order/env/`none`/`required`/compat-true+keys fail +
+bool-type unit (no env leakage in test). Router: strict regex/case
+(uppercase-hex + `bearer `-lowercase reject), distinct-vs-duplicate tokens,
+`?key=` non-Gemini ignored, `Connection` skip, hash goldens (unicode,
+surrogate-pair, `<>&` literal), chat strip/inject/native-wins + merge
+edges, `[]`/disabled precedence. Protocol: membership + null-presence +
+non-object conflicts, native map/`xhigh/max` 400, bridged Chat/Responses/
+llama/strata plan + strict/lossy, Anthropic dropped-loss (strict 400, lossy
+header+no emit, no invented budget). Transport: sole emission, carriers
+consumed, disabled/unmarked byte-identity, auth provider-owned,
+`EffectiveDialect` dest. Independent external: 4 Gemini carriers x 4 dest
+affinity matrix + ACP-win + consumed-body + conflict-400 + effort exact/map/
+reject/ignored-when-off + count-no-session. Mutation: drop `fallback` arg,
+skip duplicate check, forward carrier, widen `?key=`, echo token, trust raw
+metadata for effort — all must fail. Race `-race`: concurrent distinct
+sessions keep affinity, no shared state.
+
+## 10. Report
+
+- Artifact: this file only. Base `183ec16`.
+- Decisions: F1-F8 exactly per §2/§4; chat token travels as header
+  candidate; hash `ensure_ascii` goldens; effort needs rendered contract +
+  existing `PlanEffort` scopes; Anthropic-dest effort = diagnosed dropped
+  (terminal Go policy, §6); disabled effort header still stripped;
+  byte-identity only for untouched bodies; STALE claims (no capabilities /
+  no generation / no Go map) removed by this revision.
+- Open choices (genuine facts only): none — next step is root review of
+  THIS freeze before any implementation slice.
