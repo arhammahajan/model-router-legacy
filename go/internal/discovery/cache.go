@@ -394,7 +394,10 @@ func decodeUnit(raw any, isCatalog bool) (*CachedUnit, bool, error) {
 		}
 		seenCanon[id] = true
 		for _, a := range aliases {
-			if seenCanon[a] || seenAlias[a] {
+			// Llama aliases are full public names; raw IDs occupy a
+			// different namespace when a prefix or local rename applies.
+			// The config-aware restore validates canonical collisions.
+			if seenAlias[a] {
 				return nil, false, fmt.Errorf("duplicate alias")
 			}
 			seenAlias[a] = true

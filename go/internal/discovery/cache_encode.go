@@ -108,6 +108,13 @@ func (s *CacheStore) resolveLlama(routes []CachedRoute, provider string) ([]rout
 	seenAlias := map[string]bool{}
 	var out []router.LlamaEntry
 	for _, r := range routes {
+		name := prefix + mapLocal(r.ID)
+		if seenCanon[name] {
+			return nil, false
+		}
+		seenCanon[name] = true
+	}
+	for _, r := range routes {
 		if !s.sanitize.safeID(r.ID) {
 			return nil, false
 		}
@@ -125,10 +132,6 @@ func (s *CacheStore) resolveLlama(routes []CachedRoute, provider string) ([]rout
 		if !expose && len(r.Aliases) > 0 {
 			return nil, false
 		}
-		if seenCanon[r.ID] {
-			return nil, false
-		}
-		seenCanon[r.ID] = true
 		for _, a := range r.Aliases {
 			if seenCanon[a] || seenAlias[a] {
 				return nil, false
@@ -201,55 +204,9 @@ func (s *CacheStore) encode(inv router.DiscoveryInventory) ([]byte, bool) {
 			if !ok {
 				continue
 			}
-			seenC := map[string]bool{}
-			seenA := map[string]bool{}
 			var models []any
-			// Re-derive raw IDs from staged names: strip prefix and
-			// local-llama mapping to preserve hidden per-server rows.
-			for _, e := range unit.Entries {
-				raw := e.Upstream
-				if raw == "" {
-					continue
-				}
-				if !s.sanitize.safeID(raw) || seenC[raw] {
-					continue
-				}
-				// Validate aliases: full names, prefix-carrying, safe, first-wins.
-				kept := []any{}
-				bad := false
-				for _, a := range e.Aliases {
-					if !s.sanitize.safeID(a) {
-						bad = true
-						break
-					}
-					if !s.cfg.Llama.ExposeAliases {
-						bad = true
-						break
-					}
-					if !strings.HasPrefix(a, s.cfg.Llama.Prefix) {
-						bad = true
-						break
-					}
-					if seenC[a] || seenA[a] {
-						continue
-					}
-					seenA[a] = true
-					kept = append(kept, a)
-				}
-				if bad {
-					continue
-				}
-				seenC[raw] = true
-				for _, k := range kept {
-					seenA[k.(string)] = true
-				}
-				// Verify the staged name matches the trusted derivation;
-				// never invent routing: skip mismatched rows.
-				want := s.cfg.Llama.Prefix + mapLocal(raw)
-				if e.Name != want {
-					continue
-				}
-				models = append(models, map[string]any{"id": raw, "aliases": keptOrEmpty(kept)})
+			for _, row := range s.normalizedLlamaRows(unit.Entries) {
+				models = append(models, map[string]any{"id": row.ID, "aliases": row.Aliases})
 			}
 			if models == nil {
 				models = []any{}
@@ -282,13 +239,6 @@ func mapLocal(id string) string {
 		return "local-llama"
 	}
 	return id
-}
-
-func keptOrEmpty(kept []any) []any {
-	if kept == nil {
-		return []any{}
-	}
-	return kept
 }
 
 func catUnitOrNull(u map[string]any) any {
