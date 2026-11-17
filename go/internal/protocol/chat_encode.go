@@ -15,7 +15,9 @@ import (
 // needs the terminal usage chunk, because Chat reports prompt accounting
 // only at the end of the stream. Anthropic top_k has no portable Chat wire
 // mapping and is diagnosed as a loss at decode time, never forwarded here.
-func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterError) {
+// A present planned named effort is emitted as the Chat wire member
+// reasoning_effort; absent (dropped or stripped) emits nothing.
+func EncodeChatRequest(gen *Generation, planned PlannedNamedEffort, upstreamModel string) ([]byte, *RouterError) {
 	msgs, rerr := encodeChatMessages(gen.Messages)
 	if rerr != nil {
 		return nil, rerr
@@ -65,6 +67,11 @@ func EncodeChatRequest(gen *Generation, upstreamModel string) ([]byte, *RouterEr
 	}
 	if gen.ParallelToolCalls != nil {
 		body["parallel_tool_calls"] = *gen.ParallelToolCalls
+	}
+	if planned.IsPresent() {
+		if effort, ok := planned.Effort(); ok {
+			body["reasoning_effort"] = effort
+		}
 	}
 	out, err := json.Marshal(body)
 	if err != nil {

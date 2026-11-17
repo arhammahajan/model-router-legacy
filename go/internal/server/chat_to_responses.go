@@ -40,7 +40,7 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 	}
 	contract := snap.RequestCapability(model, p)
 	caps := capability.ReasoningFor(contract)
-	planned, planLosses := protocol.PlanChatEffortToResponses(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
+	planned, planLosses := protocol.PlanNamedEffort(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
 	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {

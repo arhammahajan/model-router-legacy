@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -32,19 +33,32 @@ import (
 // committed response ID and the next sequence number), and the stream
 // terminates without a fabricated response.completed or a duplicate codec
 // error.
-func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeResponsesRequest(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status
 	}
+	// Generated llama providers retain the current hard refusal: no mapper
+	// in this slice. Membership comes from the same pinned snapshot, never
+	// a name heuristic. Both strict and lossy refuse before any I/O.
+	if gen.Reasoning.IsPresent() && snap.HasLlamaProvider(p.Name) {
+		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,
+			Code: protocol.CodeInvalidGeneration,
+			Msg:  "Responses reasoning requires a same-protocol route"})
+		return 400
+	}
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	planned, planLosses := protocol.PlanNamedEffort(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeChatRequest(gen, model.Upstream)
+	upstreamBody, rerr := protocol.EncodeChatRequest(gen, planned, model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status

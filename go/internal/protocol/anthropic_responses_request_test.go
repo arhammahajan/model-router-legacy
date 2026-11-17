@@ -55,7 +55,7 @@ func TestAFRBasicText(t *testing.T) {
 		t.Fatalf("bad temperature: %+v", g.Temperature)
 	}
 	// Encode to the Responses wire and assert the stable contract.
-	out, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "upstream-model")
+	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -128,7 +128,7 @@ func TestAFRLossesDestinationSpecific(t *testing.T) {
 	if rerr != nil || len(kept) != len(losses) {
 		t.Fatalf("lossy must keep plan: %v %v", kept, rerr)
 	}
-	out, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "up")
+	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -152,7 +152,7 @@ func TestAFRStrictRetention(t *testing.T) {
 	if g.Tools[1].Strict == nil || *g.Tools[1].Strict {
 		t.Fatalf("strict false not retained: %+v", g.Tools[1])
 	}
-	out, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "up")
+	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -183,7 +183,7 @@ func TestAFRStrictRetention(t *testing.T) {
 	if _, rerr := EnforcePolicy(losses2, false); rerr != nil {
 		t.Fatalf("strict must accept omitted-strict: %v", rerr)
 	}
-	out2, rerr := EncodeResponsesRequest(g2, AbsentResponsesReasoning(), "up")
+	out2, rerr := EncodeResponsesRequest(g2, AbsentNamedEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -234,7 +234,7 @@ func TestAFRToolChoiceAndParallel(t *testing.T) {
 	if g.ParallelToolCalls == nil || *g.ParallelToolCalls {
 		t.Fatalf("parallel disable not carried: %+v", g.ParallelToolCalls)
 	}
-	out, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "up")
+	out, rerr := EncodeResponsesRequest(g, AbsentNamedEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}

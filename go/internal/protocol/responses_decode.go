@@ -131,15 +131,21 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 					Msg: "OpenAI metadata requires a same-protocol route"}
 			}
 		case "reasoning":
-			if !isNull(top[key]) {
-				// Reasoning configuration has no Chat bridge mapping and
-				// must never be silently disabled: refuse, in both modes.
+			if isNull(top[key]) {
+				continue // explicit null means absent.
+			}
+			if dest != responsesDestChat {
+				// Non-Chat destinations retain the current hard refusal in
+				// both modes: never silently disabled.
 				if _, isObj := responsesNullableObject(top[key]); !isObj {
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: "'reasoning' must be an object or null"}
 				}
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 					Msg: "Responses reasoning requires a same-protocol route"}
+			}
+			if rerr := decodeResponsesReasoningForChat(top[key], &g.Reasoning); rerr != nil {
+				return nil, nil, rerr
 			}
 		default:
 			if knownResponsesField(key) {
@@ -470,6 +476,70 @@ func responsesNullableObject(raw json.RawMessage) (map[string]json.RawMessage, b
 		return nil, false
 	}
 	return obj, true
+}
+
+// decodeResponsesReasoningForChat validates the closed Responses reasoning
+// object for the Chat destination ONLY. Null is handled by the caller;
+// an empty object carries no control. Known nested members (effort,
+// summary, generate_summary) must be strings when present: null, numbers,
+// booleans and other types are malformed in both modes, and unknown nested
+// members are closed-shape errors in both modes (mirroring Python
+// _closed_generation_object, which requires exact str types and rejects
+// unknown keys before plan_reasoning). Well-formed summary or
+// generate_summary controls have no Chat mapping and retain the current
+// hard refusal in both modes, even when effort is also present (no silent
+// drop or partial admission). A well-formed effort becomes the closed
+// Responses-origin intent; otherwise the intent stays absent.
+func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) *RouterError {
+	obj, isObj := responsesNullableObject(raw)
+	if !isObj {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'reasoning' must be an object or null"}
+	}
+	if len(obj) == 0 {
+		return nil // empty object: no control.
+	}
+	var effort *string
+	var hasSummary, hasGenerateSummary bool
+	for k, v := range obj {
+		switch k {
+		case "effort", "summary", "generate_summary":
+		default:
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "reasoning."+k)}
+		}
+		if isNull(v) {
+			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil || s == "" {
+			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
+		}
+		switch k {
+		case "effort":
+			v := s
+			effort = &v
+		case "summary":
+			hasSummary = true
+		case "generate_summary":
+			hasGenerateSummary = true
+		}
+	}
+	if hasSummary || hasGenerateSummary {
+		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: "Responses reasoning requires a same-protocol route"}
+	}
+	if effort != nil {
+		intent, ok := NewResponsesEffort(*effort)
+		if !ok {
+			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'reasoning.effort' must be a string"}
+		}
+		*out = intent
+	}
+	return nil
 }
 
 // knownResponsesField is the closed universe of Responses request fields

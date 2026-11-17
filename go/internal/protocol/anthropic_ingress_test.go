@@ -333,7 +333,7 @@ func TestAnthropicEncodeChatWire(t *testing.T) {
 		"tools":[{"name":"get_time","description":"clock",
 			"input_schema":{"type":"object","properties":{"tz":{"type":"string"}}}}],
 		"tool_choice":{"type":"tool","name":"get_time","disable_parallel_tool_use":true}}`)
-	out, rerr := EncodeChatRequest(g, "upstream-model")
+	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -415,7 +415,7 @@ func TestAnthropicEncodeChatWire(t *testing.T) {
 func TestAnthropicEncodeNonStreamOmitsUsage(t *testing.T) {
 	g, _ := mustDecodeAnthropic(t, `{"model":"m","max_tokens":8,
 		"messages":[{"role":"user","content":"hi"}]}`)
-	out, rerr := EncodeChatRequest(g, "up")
+	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}

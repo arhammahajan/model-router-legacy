@@ -428,7 +428,7 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 			Msg: "Unsupported or invalid reasoning_effort for translation: reasoning effort cannot be combined with a thinking object"}
 	}
 	if cfrEffortLevel != nil {
-		if intent, ok := NewEffortReasoning(*cfrEffortLevel); ok {
+		if intent, ok := NewChatEffort(*cfrEffortLevel); ok {
 			g.Reasoning = intent
 		} else {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,

@@ -32,10 +32,10 @@ import (
 	"strings"
 )
 
-// EncodeResponsesRequest renders the IR plus the planned Responses
-// reasoning target as a Responses request body. The upstream model ID
-// replaces the public ingress model.
-func EncodeResponsesRequest(gen *Generation, planned PlannedResponsesReasoning, upstreamModel string) ([]byte, *RouterError) {
+// EncodeResponsesRequest renders the IR plus the planned named effort as a
+// Responses request body. The upstream model ID replaces the public ingress
+// model.
+func EncodeResponsesRequest(gen *Generation, planned PlannedNamedEffort, upstreamModel string) ([]byte, *RouterError) {
 	input, rerr := rencBuildInput(gen)
 	if rerr != nil {
 		return nil, rerr
