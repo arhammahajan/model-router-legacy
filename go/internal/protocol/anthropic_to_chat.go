@@ -9,11 +9,9 @@
 package protocol
 
 import (
-	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 )
@@ -27,28 +25,6 @@ func newChatID(stream bool) string {
 		prefix = "chatcmpl-"
 	}
 	return prefix + hex.EncodeToString(b[:])
-}
-
-// strictObject decodes a JSON object, rejecting non-objects and any member
-// outside the allowed set. `what` is a static field path for value-free
-// diagnostics.
-func strictObject(raw json.RawMessage, allowed map[string]bool, what string) (map[string]json.RawMessage, *RouterError) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sortStrings(keys)
-	for _, k := range keys {
-		if !allowed[k] {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: fmt.Sprintf("Upstream response feature %q has no Chat representation", what+"."+k)}
-		}
-	}
-	return obj, nil
 }
 
 func sortStrings(s []string) {
@@ -165,30 +141,4 @@ func streamIndex(raw json.RawMessage) (int, *RouterError) {
 func mustRaw(m map[string]json.RawMessage) json.RawMessage {
 	out, _ := json.Marshal(m)
 	return out
-}
-
-// readLineBounded reads one \n-terminated line, failing when the frame
-// exceeds max bytes. overlong frames are refused, never buffered unbounded.
-func readLineBounded(br *bufio.Reader, max int) (string, error) {
-	var buf []byte
-	for {
-		frag, isPrefix, err := br.ReadLine()
-		if err != nil {
-			if err == io.EOF && len(buf) > 0 {
-				buf = append(buf, frag...)
-				if len(buf) > max {
-					return "", fmt.Errorf("Upstream SSE frame exceeds the size bound")
-				}
-				return string(buf), nil
-			}
-			return "", err
-		}
-		if len(buf)+len(frag) > max {
-			return "", fmt.Errorf("Upstream SSE frame exceeds the size bound")
-		}
-		buf = append(buf, frag...)
-		if !isPrefix {
-			return string(buf), nil
-		}
-	}
 }

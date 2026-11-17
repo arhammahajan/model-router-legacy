@@ -9,10 +9,8 @@
 package protocol
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 )
 
@@ -22,26 +20,6 @@ func newAnthropicMessageID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return "msg_" + hex.EncodeToString(b[:])
-}
-
-// compactChatArgs validates a JSON-stringified tool argument value: it must
-// decode to a JSON object (never a scalar or array) and is preserved as
-// compact raw JSON without a float64 round-trip, so large integers and
-// number literals survive exactly.
-func compactChatArgs(what, s string, lim Limits) (json.RawMessage, *RouterError) {
-	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	if len(s) > lim.MaxArgsChars {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
-	}
-	trimmed := bytes.TrimSpace([]byte(s))
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, bad
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, []byte(s)); err != nil {
-		return nil, bad
-	}
-	return json.RawMessage(compact.Bytes()), nil
 }
 
 // ChatToAnthropicSSETranslator converts a Chat SSE stream into Anthropic

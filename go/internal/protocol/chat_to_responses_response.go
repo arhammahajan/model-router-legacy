@@ -4,7 +4,7 @@
 // The complete Chat row is decoded by DecodeChatResponse and rendered by
 // EncodeResponsesResponse. This file owns only the shared Responses
 // framing helpers still referenced by other codecs (newResponsesID,
-// responsesStrictObject, renderResponsesResponse) and the thin Chat
+// renderResponsesResponse) and the thin Chat
 // STREAM translator below, which wires one shared source decoder plus
 // one reusable target encoder through the single TranslateStream
 // pipeline. It performs no source JSON parsing, calls no pair
@@ -16,7 +16,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"time"
 )
@@ -31,37 +30,6 @@ func newResponsesID(prefix string) string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return prefix + "_" + hex.EncodeToString(b[:])
-}
-
-// responsesStrictObject decodes a JSON object, rejecting non-objects and
-// any member outside the allowed set. `what` is a static field path for
-// value-free diagnostics. It is the Responses-direction counterpart of
-// strictObject, whose diagnostics name the Chat representation.
-func responsesStrictObject(raw json.RawMessage, allowed map[string]bool, what string) (map[string]json.RawMessage, *RouterError) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sortResponsesStrings(keys)
-	for _, k := range keys {
-		if !allowed[k] {
-			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad,
-				Msg: fmt.Sprintf("Upstream response feature %q has no Responses representation", what+"."+k)}
-		}
-	}
-	return obj, nil
-}
-
-func sortResponsesStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }
 
 // renderResponsesResponse renders the Responses envelope for one terminal
