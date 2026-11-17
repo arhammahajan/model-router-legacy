@@ -683,3 +683,18 @@ fabricated item and still requires successful completion.
 Full six-package race tests and vet pass. Final independent cross-row runtime
 and architectural audit is pending; no feature-parity or production claim follows
 from the structural migration.
+
+## Final independent gate accepted
+
+The final audit (docs/go-response-ir-final-audit.md) verifies the executable
+call graph: four complete source decoders, four stream source decoders, four
+complete target encoders, and four event encoders. Pair wrappers only select
+these components; native forwarding remains unchanged. Cross-row audit tests
+are integrated, including initial-versus-terminal accounting and empty output.
+
+The seven obsolete validation/argument/framing helpers identified by the audit
+are removed, along with the sort helper that became unused after their deletion.
+Full race tests passed before that final dead-sort deletion, and the protocol
+suite passed afterward. The architecture objective is achieved; operational
+parity work may resume. Full feature parity and production readiness remain
+separate milestones.

@@ -21,7 +21,7 @@ target encoders. Replaced pair-owned source parsing is deleted; compatibility
 wrappers select the source framing/decoder and destination encoder only. Gemini
 array completion waits for its closing bracket; SSE returns at its source terminal.
 Reported initial usage stays distinct from authoritative terminal accounting.
-Final independent architecture review remains pending. This does not establish
+Independent runtime and architecture review is accepted. This does not establish
 full feature parity or production readiness.
 
 Toolchain baseline: **Go 1.24** (`go build ./...`). One TOML dependency:

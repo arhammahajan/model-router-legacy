@@ -374,3 +374,21 @@ Recommendation: keep the override out of this slice. Reasons:
    the same "use a native route" guidance.
 4. YAML config support stays deferred (existing inventory position,
    `go-config-compatibility.md:16`); this slice is TOML/JSON only.
+
+## 10. Reviewed next implementation slice
+
+After accepting the response IR architecture gate, implement the portable legacy
+header subset first: litellm_kwargs.headers and extra_headers apply to translated
+traffic only, merged case-insensitively in that order, then provider.headers,
+then the existing credential/session emission. Validate every configured source,
+including values that lose precedence. Preserve native header behavior and
+snapshot defensive copies. Keep one header-emission path in transport.
+
+Accept only the dialect's existing default litellm_provider spelling; reject
+adapter mismatches at startup instead of native-success/translated-failure
+splits. Preserve the Go single-credential scrub as intentional hardening. No
+extra endpoint abstraction is needed for this header-only slice. Divergent
+api_base/timeout mappings, credentials in kwargs, retries, SDK controls, and all
+other kwargs remain explicitly rejected until their separate endpoint slice.
+Do not silently accept an unsupported key or flatten translated headers into
+native provider headers. YAML and per-route dialect overrides remain deferred.

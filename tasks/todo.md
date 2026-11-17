@@ -89,8 +89,10 @@ Architecture correction (priority before further feature expansion):
   and target encoders. Replaced pair-owned parsing/state is deleted. Restore
   reported initial usage via InitialUsage; never borrow it for terminal totals.
   Empty Responses output stays [] without invented message lifecycle events.
-- [ ] Final independent cross-row runtime/architecture audit before resuming
-  operational parity work. All four response source rows are now migrated.
+- [x] Final independent cross-row runtime/architecture audit accepted: all four
+  complete and stream source rows use shared IR, and native bypass is unchanged.
+  Audit regressions integrated; obsolete pair validation/args/framing helpers
+  and their dead sort helper removed. Operational parity work can resume.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
