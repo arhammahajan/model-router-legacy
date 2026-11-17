@@ -66,6 +66,9 @@ func fetchClient(timeout time.Duration) *http.Client {
 func FetchMapped(ctx context.Context, client *http.Client, cat *config.Catalog, providers map[string]*config.Provider) ([]router.CatalogEntry, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cat.Timeout*float64(time.Second)))
 	defer cancel()
+	if ctx.Err() != nil {
+		return nil, nil, ErrCatalogHTTP
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cat.URL, nil)
 	if err != nil {
 		return nil, nil, ErrCatalogHTTP

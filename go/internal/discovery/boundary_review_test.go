@@ -33,6 +33,23 @@ func TestCatalogReviewStopPreventsFurtherRefresh(t *testing.T) {
 	}
 }
 
+func TestCatalogReviewCanceledAttemptNeverDials(t *testing.T) {
+	cfg, providers := workerCfg(t, "http://catalog.invalid")
+	w := NewCatalogWorker(cfg.Catalog, providers, router.NewRegistry(cfg))
+	defer w.Stop()
+	var calls atomic.Int32
+	w.client = &http.Client{Transport: catalogReviewTransport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+	})}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.RefreshOnce(ctx)
+	if calls.Load() != 0 {
+		t.Fatal("canceled attempt still dialed")
+	}
+}
+
 func TestCatalogReviewRejectsTrailingJSON(t *testing.T) {
 	for _, body := range []string{`[] []`, `{"data":[]}garbage`, `[] null`} {
 		if _, err := decodeRows([]byte(body)); err != ErrCatalogJSON {

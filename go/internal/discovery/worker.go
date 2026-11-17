@@ -101,6 +101,9 @@ func (w *Worker) RefreshOnce(ctx context.Context) {
 		return
 	default:
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Stop cancels in-flight probes: link the worker lifetime into the
 	// attempt without taking ownership of the caller's context.
