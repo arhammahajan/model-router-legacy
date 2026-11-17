@@ -1,6 +1,7 @@
 # Go catalog capability contract (M4 design freeze: catalog acquisition only)
 
-Status: root-reviewed implementation contract; no acquisition runtime yet.
+Status: implementation and independent fixtures integrated provisionally;
+376-case conformance and full race verification running, independent review pending.
 Design base: local `1ebfbf2`.
 First-slice U1-U4 (typed facts, overrides, snapshot ownership, canonical
 listing with `effectiveDialect` + operator-override precedence) is integrated;
@@ -145,6 +146,11 @@ exact frozen asset has no such rows. No new deps, external fetch, or mutable
 global facts (clone on publish, copy on read, same as U3).
 
 ## 6. Source facts vs root choices
+
+Python preserves the bundled ISO string in review `retrieved_at` on the wire.
+Go's typed source representation renders the parsed epoch seconds instead;
+this is an explicit representation delta, preserving the instant and TTL,
+not a claim of Python JSON byte compatibility.
 
 Source facts: exact-ID+dialect gates, unknown->empty, mismatch->unknown+
 `applicable:false`, full provenance set, review TTL independent of catalog

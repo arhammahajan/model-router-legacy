@@ -191,15 +191,24 @@ freshness from the pinned snapshot. Unknown upstream support remains null;
 explicit false is distinct. Raw display `metadata.router` is overwritten,
 and other metadata retains exact numeric values. Alias keys do not override
 their canonical route; absent-name overrides validate for later discovery.
-This first listing slice is reviewed and verified. Catalog/llama capability acquisition
-and request-effort controls remain separate followups.
+This first listing slice is reviewed and verified. Reviewed catalog acquisition
+is integrated pending final verification and review; llama acquisition and
+request-effort controls remain separate followups.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
 `refresh_seconds` (default 300s), `model_providers` (exact ID → configured provider),
 and ordered `[[catalog.rules]]` (`match`, `provider`). Exact mapping wins over
 the first matching rule. Patterns use the reviewed portable Python/Go subset;
 unsupported regex constructs fail startup rather than changing routing meaning.
-Non-null `metadata_source` remains rejected until capability enrichment exists.
+`metadata_source = "opencode-go-v1"` explicitly selects the frozen bundled
+review. Exact model ID and dialect must match before reviewed facts apply;
+unknown IDs stay unknown and dialect mismatches retain provenance with
+`applicable: false`. Operator overrides apply afterward. Review age and TTL
+use the fixed bundled observation time, independently of catalog refreshes.
+Availability carries its own source and original catalog success timestamp,
+including after cache restore. Other non-null source values reject at startup.
+Review timestamps render as epoch seconds in Go. This acquisition slice is
+pending independent review; it does not enable effort controls.
 
 One bounded catalog GET runs before listening; `refresh_seconds = 0` performs
 that attempt only. Periodic refresh publishes immutable complete snapshots;

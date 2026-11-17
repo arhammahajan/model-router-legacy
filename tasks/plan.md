@@ -265,10 +265,11 @@ rendering null; no review findings remain. Final 360/360 external cases,
 Reviewed catalog acquisition and provenance contract is frozen: exact-ID and
 dialect gates, config-owned offline asset validation, immutable source evidence,
 review TTL independent of availability refresh, and route-only cache identity.
-Implementation is delegated and 16 independent HTTP contracts are integrated:
-14 opt-in cases are red at config admission, one availability-source case is
-red on new provenance fields, and one opt-out control passes. Runner units
-remain 78/78 green; runtime integration is pending.
+Implementation and 16 independent HTTP contracts are integrated provisionally.
+Vet/formatting and 78 runner units pass; full race and 376-case conformance
+verification are running. Independent provenance/TTL/restore review is delegated.
+Go review timestamps render epoch seconds instead of Python's bundled ISO text,
+preserving the observation instant and TTL.
 Catalog/llama capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
