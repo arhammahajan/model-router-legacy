@@ -94,10 +94,9 @@ type Request struct {
 	Count int // 0 means DefaultCount; otherwise 1..MaxCount
 }
 
-// Result is one normalized main result. ID is the stable identity: the
-// trimmed result URL as served, deduped case-insensitively on
-// scheme://host plus path and query (fragment-insensitive). Title and
-// Snippet are trimmed (possibly empty) and rune-truncated.
+// Result is one normalized main result. ID uses lowercased scheme and
+// host with the original escaped path and query, excluding the fragment.
+// URL retains the link as served. Title and Snippet are trimmed and bounded.
 type Result struct {
 	ID      string
 	Title   string
@@ -108,9 +107,9 @@ type Result struct {
 // Client is an immutable, explicitly bound SearXNG JSON search client.
 // The zero value is not usable; construct with NewClient.
 type Client struct {
-	baseURL string
-	headers map[string]string
-	http    *http.Client
+	searchURL url.URL
+	headers   map[string]string
+	http      *http.Client
 }
 
 // NewClient binds an operator-trusted endpoint with an optional separate
@@ -130,29 +129,39 @@ func NewClient(endpoint string, headers map[string]string) (*Client, error) {
 	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
 		return nil, ErrInvalidEndpoint
 	}
-	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#") {
 		return nil, ErrInvalidEndpoint
 	}
-	for name, value := range headers {
-		if !httpToken.MatchString(name) || !printableASCII(value) {
-			return nil, ErrInvalidHeader
-		}
-		if reservedSessionHeaders[strings.ToLower(name)] {
-			return nil, ErrInvalidHeader
-		}
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/search"
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return nil, ErrInvalidEndpoint
 	}
+	u.Path, u.RawPath = path, escaped
 	copied := make(map[string]string, len(headers))
 	for name, value := range headers {
-		if strings.TrimSpace(value) == "" {
+		lowerName := strings.ToLower(name)
+		if !httpToken.MatchString(name) || !printableASCII(value) || strings.TrimSpace(value) == "" ||
+			reservedSessionHeaders[lowerName] || forbiddenSearchHeader(lowerName) {
 			return nil, ErrInvalidHeader
 		}
-		copied[http.CanonicalHeaderKey(name)] = value
+		canonical := http.CanonicalHeaderKey(name)
+		if _, exists := copied[canonical]; exists {
+			return nil, ErrInvalidHeader
+		}
+		copied[canonical] = value
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = defaultTransport.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
 	transport.DisableCompression = true
+	transport.MaxResponseHeaderBytes = 64 << 10
 	return &Client{
-		baseURL: strings.TrimRight(trimmed, "/"),
-		headers: copied,
+		searchURL: *u,
+		headers:   copied,
 		http: &http.Client{
 			Timeout:   DefaultTimeout,
 			Transport: transport,
@@ -161,6 +170,17 @@ func NewClient(endpoint string, headers map[string]string) (*Client, error) {
 			},
 		},
 	}, nil
+}
+
+// The client owns hop headers, HTTP authority, and body framing.
+func forbiddenSearchHeader(name string) bool {
+	switch name {
+	case "connection", "proxy-connection", "keep-alive", "proxy-authenticate",
+		"proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
+		"host", "content-length":
+		return true
+	}
+	return false
 }
 
 func printableASCII(s string) bool {
@@ -176,8 +196,8 @@ func printableASCII(s string) bool {
 // no retries, no redirect following, no result-URL fetching. It honors
 // context cancellation and enforces the client's own timeout over it.
 func (c *Client) Search(ctx context.Context, req Request) ([]Result, error) {
-	query := strings.TrimSpace(req.Query)
-	if query == "" || utf8.RuneCountInString(query) > MaxQueryRunes {
+	query := req.Query
+	if strings.TrimSpace(query) == "" || !utf8.ValidString(query) || utf8.RuneCountInString(query) > MaxQueryRunes {
 		return nil, ErrInvalidQuery
 	}
 	count := req.Count
@@ -192,11 +212,7 @@ func (c *Client) Search(ctx context.Context, req Request) ([]Result, error) {
 	if ctx.Err() != nil {
 		return nil, ErrRequest
 	}
-	base, err := url.Parse(c.baseURL)
-	if err != nil {
-		return nil, ErrInvalidEndpoint
-	}
-	base.Path = strings.TrimSuffix(base.Path, "/") + "/search"
+	base := c.searchURL
 	params := url.Values{}
 	params.Set("q", query)
 	params.Set("format", "json")
@@ -237,7 +253,7 @@ func isRedirect(status int) bool {
 // readBounded reads the body capped before and after decompression. Only
 // identity (or absent) and gzip are admitted.
 func readBounded(resp *http.Response) ([]byte, error) {
-	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	enc := strings.ToLower(strings.TrimSpace(strings.Join(resp.Header.Values("Content-Encoding"), ",")))
 	switch enc {
 	case "", "identity":
 	case "gzip":
@@ -320,7 +336,7 @@ func parseResults(ctx context.Context, raw []byte, count int) ([]Result, error) 
 		if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
 			continue
 		}
-		if u.Host == "" || u.User != nil {
+		if u.Hostname() == "" || u.User != nil {
 			continue
 		}
 		key := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + u.EscapedPath()
@@ -332,7 +348,7 @@ func parseResults(ctx context.Context, raw []byte, count int) ([]Result, error) 
 		}
 		seen[key] = true
 		out = append(out, Result{
-			ID:      trimmed,
+			ID:      key,
 			Title:   truncateRunes(strings.TrimSpace(entry.Title), MaxTitleRunes),
 			URL:     trimmed,
 			Snippet: truncateRunes(strings.TrimSpace(entry.Content), MaxSnippetRunes),

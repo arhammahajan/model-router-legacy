@@ -45,14 +45,14 @@ func TestMethodParamsHeaders(t *testing.T) {
 	defer srv.Close()
 
 	c := mustClient(t, srv.URL, map[string]string{"X-Search-Token": "opaque"})
-	res, err := c.Search(context.Background(), Request{Query: "site:example.com SearXNG", Count: 1})
+	res, err := c.Search(context.Background(), Request{Query: " site:example.com SearXNG ", Count: 1})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
 	if method != http.MethodGet || path != "/search" {
 		t.Fatalf("method/path = %s %s, want GET /search", method, path)
 	}
-	if q != "site:example.com SearXNG" {
+	if q != " site:example.com SearXNG " {
 		t.Fatalf("q = %q, want verbatim passthrough", q)
 	}
 	if format != "json" {
@@ -133,11 +133,15 @@ func TestConstructorValidation(t *testing.T) {
 		{"userinfo", "https://user:pass@example.com", nil, ErrInvalidEndpoint},
 		{"query", ok.URL + "?key=secret", nil, ErrInvalidEndpoint},
 		{"fragment", ok.URL + "#frag", nil, ErrInvalidEndpoint},
+		{"empty-fragment", ok.URL + "#", nil, ErrInvalidEndpoint},
+		{"port-without-host", "http://:80", nil, ErrInvalidEndpoint},
 		{"opaque", "mailto:box@example.com", nil, ErrInvalidEndpoint},
 		{"bad-header-name", ok.URL, map[string]string{"not a header": "v"}, ErrInvalidHeader},
 		{"bad-header-value", ok.URL, map[string]string{"X-T": "v\x01"}, ErrInvalidHeader},
 		{"empty-header-value", ok.URL, map[string]string{"X-T": "  "}, ErrInvalidHeader},
 		{"session-header", ok.URL, map[string]string{"Session-Id": "s"}, ErrInvalidHeader},
+		{"duplicate-header", ok.URL, map[string]string{"X-T": "a", "x-t": "b"}, ErrInvalidHeader},
+		{"hop-header", ok.URL, map[string]string{"Connection": "X-Search-Token"}, ErrInvalidHeader},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,13 +156,16 @@ func TestConstructorValidation(t *testing.T) {
 }
 
 func TestRequestValidation(t *testing.T) {
-	c := mustClient(t, "https://search.example.com", nil)
+	srv := jsonResults(t, `{"results":[]}`)
+	defer srv.Close()
+	c := mustClient(t, srv.URL, nil)
 	cases := []struct {
 		name string
 		req  Request
 		want error
 	}{
 		{"empty-query", Request{Query: "  ", Count: 1}, ErrInvalidQuery},
+		{"invalid-utf8-query", Request{Query: "q\xff", Count: 1}, ErrInvalidQuery},
 		{"overlong-query", Request{Query: strings.Repeat("q", MaxQueryRunes+1), Count: 1}, ErrInvalidQuery},
 		{"negative-count", Request{Query: "q", Count: -1}, ErrInvalidCount},
 		{"over-count", Request{Query: "q", Count: MaxCount + 1}, ErrInvalidCount},
@@ -331,7 +338,7 @@ func TestUnsafeResultURLsSkipped(t *testing.T) {
 // Count caps, duplicates collapse to first-seen order, IDs are stable.
 func TestResultCountAndStableIDs(t *testing.T) {
 	body := `{"query":"q","number_of_results":5,"results":[
-		{"url":"https://example.com/a","title":"A","content":"sa"},
+		{"url":"HTTPS://EXAMPLE.COM/a#section","title":"A","content":"sa"},
 		{"url":"https://example.com/b","title":"B","content":"sb"},
 		{"url":"https://example.com/a","title":"A2","content":"sa2"},
 		{"url":"HTTPS://EXAMPLE.COM/b","title":"B2","content":"sb2"},
@@ -348,7 +355,7 @@ func TestResultCountAndStableIDs(t *testing.T) {
 	if len(res) != 2 || res[0].ID != "https://example.com/a" || res[1].ID != "https://example.com/b" {
 		t.Fatalf("res = %+v, want first-seen dedup capped at 2", res)
 	}
-	if res[0].Title != "A" {
+	if res[0].Title != "A" || !strings.HasSuffix(res[0].URL, "#section") {
 		t.Fatalf("duplicate kept %+v, want first-seen values", res[0])
 	}
 
@@ -398,5 +405,19 @@ func TestGzipSuccess(t *testing.T) {
 	}
 	if len(res) != 1 || res[0].ID != "https://example.com/a" {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestEscapedEndpointPathRemainsEscaped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/proxy%2Fsearch-zone/search" {
+			t.Errorf("escaped endpoint path changed on the wire: %s", r.URL.EscapedPath())
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	c := mustClient(t, srv.URL+"/proxy%2Fsearch-zone/", nil)
+	if _, err := c.Search(context.Background(), Request{Query: "q"}); err != nil {
+		t.Fatal(err)
 	}
 }
