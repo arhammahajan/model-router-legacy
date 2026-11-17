@@ -36,10 +36,10 @@
       }
     },
     "client_text_contains": [
-      "\"model_source\": \"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/grok-4.7.toml\"",
-      "\"stale_after_seconds\": 2592000",
-      "\"retrieved_at\": 1792957518",
-      "\"applicable\": false"
+      "\"model_source\":\"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/grok-4.7.toml\"",
+      "\"stale_after_seconds\":2592000",
+      "\"retrieved_at\":1792957518",
+      "\"applicable\":false"
     ],
     "status": 200,
     "upstream": {

@@ -28,15 +28,15 @@
       }
     },
     "client_text_contains": [
-      "\"model_source\": \"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/glm-5.3-flash.toml\"",
-      "\"source\": \"https://models.dev/api.json\"",
-      "\"reviewed_on\": \"2026-10-26\"",
-      "\"repository_revision\": \"205c4d569b6670625f845d018429847f5dea7e3e\"",
-      "\"snapshot_sha256\": \"8307a97a5bc2a5e892ce4a5af25aefc9d525a4ff3fc630d259e8087c53baf93e\"",
-      "\"verification\": \"reviewed provider-specific Models.dev records; not authenticated inference verification\"",
-      "\"retrieved_at\": 1792957518",
-      "\"stale_after_seconds\": 2592000",
-      "\"applicable\": true"
+      "\"model_source\":\"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/glm-5.3-flash.toml\"",
+      "\"source\":\"https://models.dev/api.json\"",
+      "\"reviewed_on\":\"2026-10-26\"",
+      "\"repository_revision\":\"205c4d569b6670625f845d018429847f5dea7e3e\"",
+      "\"snapshot_sha256\":\"8307a97a5bc2a5e892ce4a5af25aefc9d525a4ff3fc630d259e8087c53baf93e\"",
+      "\"verification\":\"reviewed provider-specific Models.dev records; not authenticated inference verification\"",
+      "\"retrieved_at\":1792957518",
+      "\"stale_after_seconds\":2592000",
+      "\"applicable\":true"
     ],
     "status": 200,
     "upstream": {

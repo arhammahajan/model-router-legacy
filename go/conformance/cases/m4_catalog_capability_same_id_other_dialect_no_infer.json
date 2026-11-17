@@ -32,8 +32,8 @@
       }
     },
     "client_text_contains": [
-      "\"model_source\": \"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/glm-5.3-flash.toml\"",
-      "\"applicable\": false"
+      "\"model_source\":\"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/glm-5.3-flash.toml\"",
+      "\"applicable\":false"
     ],
     "status": 200,
     "upstream": {

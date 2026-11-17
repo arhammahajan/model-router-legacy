@@ -50,10 +50,10 @@
       }
     },
     "client_text_contains": [
-      "\"model_source\": \"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/gpt-6-luna.toml\"",
-      "\"stale_after_seconds\": 2592000",
-      "\"retrieved_at\": 1792957518",
-      "\"applicable\": true"
+      "\"model_source\":\"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/gpt-6-luna.toml\"",
+      "\"stale_after_seconds\":2592000",
+      "\"retrieved_at\":1792957518",
+      "\"applicable\":true"
     ],
     "status": 200,
     "upstream": {

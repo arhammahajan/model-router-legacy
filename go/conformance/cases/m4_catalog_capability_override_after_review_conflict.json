@@ -33,7 +33,7 @@
       }
     },
     "client_text_contains": [
-      "\"applicable\": true"
+      "\"applicable\":true"
     ],
     "status": 200,
     "upstream": {
