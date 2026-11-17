@@ -1,5 +1,5 @@
 {
-  "_comment": "TDD M4 read slice: public GET / index returns name/version/endpoints (generation endpoints per HEAD http.py) with zero upstream IO. RED on baseline (Go 404s /). Source: HEAD model_router/http.py do_GET /.",
+  "_comment": "Public cached endpoint index has the Go-owned executable identity and generation endpoints, with zero upstream I/O. CLI/index versions share one release build value.",
   "name": "m4_read_api_index",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chatup]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"chatup\"\nmodel = \"gpt-4o\"\n\n[[models]]\nname = \"m-b\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n\n[[models]]\nname = \"m-c\"\nprovider = \"chatup\"\nmodel = \"gpt-4o-mini\"\n",
   "upstream": {
@@ -16,7 +16,7 @@
     },
     "client_body": {
       "paths": {
-        "name": "litellm-model-router",
+        "name": "model-router-go",
         "endpoints": {
           "__contains__": "/v1/messages"
         }
