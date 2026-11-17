@@ -3,6 +3,8 @@
 // in registry.go; all three swap one complete snapshot per call.
 package router
 
+import "github.com/model-router/model-router-go/internal/capability"
+
 type CatalogInventory struct {
 	Entries     []CatalogEntry
 	SucceededAt Wall
@@ -135,7 +137,8 @@ func (r *Registry) restoreLocked(inv DiscoveryInventory, load string, expired *i
 				}
 				cp = append(cp, ec)
 			}
-			staged.Servers[name] = LlamaServerSnapshot{State: LlamaUnreachableStale, Entries: cp}
+			staged.Servers[name] = LlamaServerSnapshot{State: LlamaUnreachableStale,
+				Runtime: capability.RuntimeUnobserved, Entries: cp}
 			nextAt[name] = unit.SucceededAt
 		}
 	}

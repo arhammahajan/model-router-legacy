@@ -76,11 +76,14 @@ type LlamaEntry struct {
 	Obs      *capability.LlamaModelObs
 }
 
-// LlamaServerSnapshot is one server's validated publication: the state
-// plus its canonical entries in fetch order. NeverSucceeded requires an
-// empty entry list.
+// LlamaServerSnapshot is one server's validated publication: the state,
+// its engine runtime, plus its canonical entries in fetch order.
+// NeverSucceeded requires an empty entry list. Runtime is Unobserved when
+// no live probe has established it (cache restore); unknown never becomes
+// non-local. It publishes atomically with routes, status and wall times.
 type LlamaServerSnapshot struct {
 	State   LlamaState
+	Runtime capability.LocalRuntime
 	Entries []LlamaEntry
 }
 
@@ -334,6 +337,9 @@ func checkLlamaLayer(layer LlamaLayer, trusted map[string]*config.Provider) erro
 			snap.State != LlamaUnreachableStale {
 			return errLlamaEntry("llama layer: unknown server state")
 		}
+		if !snap.Runtime.Valid() {
+			return errLlamaEntry("llama layer: unknown server runtime")
+		}
 		if snap.State == LlamaNeverSucceeded && len(snap.Entries) > 0 {
 			return errLlamaEntry("llama layer: unreached server must publish no entries")
 		}
@@ -380,6 +386,7 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		llamaAt:             copyWallTimes(llamaAt),
 		catalogCaps:         map[string]capability.Contract{},
 		llamaCaps:           map[string]capability.Contract{},
+		llamaRuntime:        map[string]capability.LocalRuntime{},
 	}
 	for k, v := range static.index {
 		s.index[k] = v
@@ -415,6 +422,9 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 		s.providers[name] = copyProvider(p)
 		active[name] = true
 		s.llamaProviders[name] = struct{}{}
+		// The engine runtime pins atomically with routes, status and wall
+		// times on the same snapshot; concurrent requests share the pin.
+		s.llamaRuntime[name] = snap.Runtime
 		if snap.State == LlamaUnreachableStale {
 			s.unreachable[name] = struct{}{}
 		}
@@ -447,11 +457,19 @@ func buildSnapshot(static *Snapshot, trusted map[string]*config.Provider, order 
 			s.llama = append(s.llama, m)
 			// Private per-route llama base at the original per-server
 			// wall time. Stale servers reuse their prior wall, never the
-			// new fleet time. Losing rows store no base, so their caps
-			// cannot leak through aliases or later lookups.
+			// new fleet time. The runtime mapper facts layer onto the
+			// observed base for live-known or stale-retained runtimes
+			// only; Unobserved (restored) rows keep no mapper base.
+			// Losing rows store no base, so their caps cannot leak
+			// through aliases or later lookups.
 			if e.Obs != nil {
 				if at, ok := llamaAt[name]; ok {
-					s.llamaCaps[e.Name] = capability.ObservedLlama(e.Obs, float64(at))
+					base := capability.ObservedLlama(e.Obs, float64(at))
+					if rt := snap.Runtime; rt == capability.RuntimeLlamaCpp ||
+						rt == capability.RuntimeStrata {
+						capability.ApplyLlamaMapper(&base, rt, float64(at))
+					}
+					s.llamaCaps[e.Name] = base
 				}
 			}
 		}
@@ -564,7 +582,7 @@ func copyCatalogEntries(entries []CatalogEntry) []CatalogEntry {
 func copyLlamaLayer(layer LlamaLayer) LlamaLayer {
 	out := LlamaLayer{Servers: make(map[string]LlamaServerSnapshot, len(layer.Servers))}
 	for name, snap := range layer.Servers {
-		cp := LlamaServerSnapshot{State: snap.State}
+		cp := LlamaServerSnapshot{State: snap.State, Runtime: snap.Runtime}
 		for _, e := range snap.Entries {
 			ec := LlamaEntry{Name: e.Name, Upstream: e.Upstream, Obs: e.Obs.Clone()}
 			if e.Aliases != nil {

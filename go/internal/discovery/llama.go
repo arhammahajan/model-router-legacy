@@ -74,8 +74,12 @@ type LlamaWorker struct {
 	stateMu   sync.Mutex
 	active    map[string]bool
 	retained  map[string][]router.LlamaEntry
-	cache     *CacheStore
-	wake      chan struct{} // depth 1; attempt completion wakes the scheduler
+	// retainedRuntime pins the last established engine per server across
+	// transient failures, mirroring retained routes. A first failure
+	// without a prior success leaves Unobserved, never invented.
+	retainedRuntime map[string]capability.LocalRuntime
+	cache           *CacheStore
+	wake            chan struct{} // depth 1; attempt completion wakes the scheduler
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -87,20 +91,21 @@ type LlamaWorker struct {
 // root owns the first bounded RefreshOnce.
 func NewLlamaWorker(cfg *config.LlamaConfig, reg *router.Registry) *LlamaWorker {
 	w := &LlamaWorker{
-		probeTimeout:  cfg.ProbeTimeout,
-		refresh:       cfg.RefreshSeconds,
-		prefix:        cfg.Prefix,
-		exposeAliases: cfg.ExposeAliases,
-		reg:           reg,
-		client:        fetchClient(0), // no client bound: each server owns a whole-probe context timeout
-		clock:         reg.Clock(),
-		jitter:        defaultJitter,
-		sanitize:      reg.Sanitize,
-		active:        map[string]bool{},
-		retained:      map[string][]router.LlamaEntry{},
-		stopCh:        make(chan struct{}),
-		loopDone:      make(chan struct{}),
-		wake:          make(chan struct{}, 1),
+		probeTimeout:    cfg.ProbeTimeout,
+		refresh:         cfg.RefreshSeconds,
+		prefix:          cfg.Prefix,
+		exposeAliases:   cfg.ExposeAliases,
+		reg:             reg,
+		client:          fetchClient(0), // no client bound: each server owns a whole-probe context timeout
+		clock:           reg.Clock(),
+		jitter:          defaultJitter,
+		sanitize:        reg.Sanitize,
+		active:          map[string]bool{},
+		retained:        map[string][]router.LlamaEntry{},
+		retainedRuntime: map[string]capability.LocalRuntime{},
+		stopCh:          make(chan struct{}),
+		loopDone:        make(chan struct{}),
+		wake:            make(chan struct{}, 1),
 	}
 	for _, s := range cfg.Servers {
 		// Trusted global+server headers seed both probe and generated
@@ -207,6 +212,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 	type outcome struct {
 		entries []router.LlamaEntry
 		mode    string
+		runtime capability.LocalRuntime
 		err     error
 	}
 	start := w.clock.Sample()
@@ -226,8 +232,8 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 			go func() {
 				defer wg.Done()
 				for i := range jobs {
-					entries, mode, err := w.probeServer(reqCtx, w.servers[i])
-					outcomes[i] = outcome{entries: entries, mode: mode, err: err}
+					entries, mode, rt, err := w.probeServer(reqCtx, w.servers[i])
+					outcomes[i] = outcome{entries: entries, mode: mode, runtime: rt, err: err}
 				}
 			}()
 		}
@@ -263,6 +269,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 				retained := cloneLlamaEntries(w.retained[srv.name])
 				layer.Servers[srv.name] = router.LlamaServerSnapshot{
 					State:   router.LlamaUnreachableStale,
+					Runtime: w.retainedRuntime[srv.name],
 					Entries: retained,
 				}
 				total += len(retained)
@@ -295,6 +302,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 		mode := out.mode
 		layer.Servers[srv.name] = router.LlamaServerSnapshot{
 			State:   router.LlamaReachable,
+			Runtime: out.runtime,
 			Entries: cloneLlamaEntries(out.entries),
 		}
 		total += len(out.entries)
@@ -353,6 +361,7 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) bool {
 		if outcomes[i].err == nil {
 			w.active[srv.name] = true
 			w.retained[srv.name] = cloneLlamaEntries(outcomes[i].entries)
+			w.retainedRuntime[srv.name] = outcomes[i].runtime
 			reachable++
 		}
 	}
@@ -380,39 +389,43 @@ func (w *LlamaWorker) signalWake() {
 // GET {base}/health (3xx never followed and never itself a failure,
 // >=400 fails), then GET {base}/v1/models (2xx only with a model list),
 // then GET {base}/props?autoload=false (optional: <400 JSON objects only,
-// anything else is {} and the attempt continues).
-func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]router.LlamaEntry, string, error) {
+// anything else is {} and the attempt continues). The server runtime is
+// derived from the raw server props on each successful probe: a Strata
+// build token selects Strata, everything else (including absent or
+// malformed props) defaults to LlamaCpp. Router/swap ignore global props
+// for observations but still use them as server engine identity.
+func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]router.LlamaEntry, string, capability.LocalRuntime, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(w.probeTimeout*float64(time.Second)))
 	defer cancel()
 	if ctx.Err() != nil {
-		return nil, "", ErrLlamaHTTP
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHTTP
 	}
 	headers := llamaProbeHeaders(srv)
 	base := strings.TrimRight(srv.url, "/")
 	health, err := llamaGet(ctx, w.client, base+"/health", headers)
 	if err != nil {
-		return nil, "", ErrLlamaHTTP
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHTTP
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(health.Body, 1024))
 	health.Body.Close()
 	if health.StatusCode >= 400 {
-		return nil, "", ErrLlamaHealth
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHealth
 	}
 	models, err := llamaGet(ctx, w.client, base+"/v1/models", headers)
 	if err != nil {
-		return nil, "", ErrLlamaHTTP
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHTTP
 	}
 	defer models.Body.Close()
 	if models.StatusCode < 200 || models.StatusCode > 299 {
-		return nil, "", ErrLlamaModels
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaModels
 	}
 	raw, err := readBoundedBody(models)
 	if err != nil {
-		return nil, "", errLlamaBody(err)
+		return nil, "", capability.RuntimeUnobserved, errLlamaBody(err)
 	}
 	rows, err := decodeLlamaRows(raw)
 	if err != nil {
-		return nil, "", ErrLlamaShape
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaShape
 	}
 	// Props are optional enrichment input only in this slice: the attempt
 	// continues on any props failure with {}. Mode is a bounded fact from
@@ -420,14 +433,15 @@ func (w *LlamaWorker) probeServer(parent context.Context, srv llamaServer) ([]ro
 	// never a mode. Missing props fall back to single on live probes.
 	props := w.fetchProps(ctx, base, headers)
 	if ctx.Err() != nil {
-		return nil, "", ErrLlamaHTTP
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHTTP
 	}
 	mode := llamaMode(props, rows)
+	runtime := capability.LocalEngine(props)
 	entries := w.mapRows(rows, props, mode)
 	if ctx.Err() != nil {
-		return nil, "", ErrLlamaHTTP
+		return nil, "", capability.RuntimeUnobserved, ErrLlamaHTTP
 	}
-	return entries, mode, nil
+	return entries, mode, runtime, nil
 }
 
 // llamaMode classifies a llama.cpp endpoint the way pi-llama-cpp does:
@@ -675,6 +689,9 @@ func (w *LlamaWorker) seedRetained(inv router.DiscoveryInventory) {
 		}
 		w.active[name] = true
 		w.retained[name] = cp
+		// Restored entries carry no engine: the layer already pins
+		// Unobserved, and retention must match it until a live probe.
+		w.retainedRuntime[name] = capability.RuntimeUnobserved
 	}
 }
 

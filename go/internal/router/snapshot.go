@@ -83,9 +83,15 @@ type Snapshot struct {
 	// llamaCaps holds the private per-route llama capability bases, keyed
 	// by listed llama canonical name. Bases are ObservedLlama at the
 	// original per-server wall success time (stale servers reuse their
-	// prior wall, never the new fleet time). Nil observations (cache
-	// restores) have no base: reads fall back to Empty (unknown).
+	// prior wall, never the new fleet time), layered with the runtime
+	// mapper facts for live-known or stale-retained runtimes (Unobserved
+	// restores add none). Nil observations (cache restores) have no base:
+	// reads fall back to Empty (unknown).
 	llamaCaps map[string]capability.Contract
+	// llamaRuntime holds the pinned per-server engine runtime keyed by
+	// trusted generated provider name. Request preparation and listing
+	// share this same-pin selector; caches stay route-only.
+	llamaRuntime map[string]capability.LocalRuntime
 }
 
 // New builds an immutable snapshot from validated config. It deep-copies
@@ -109,6 +115,7 @@ func New(cfg *config.Config) *Snapshot {
 		llamaAt:             map[string]Wall{},
 		catalogCaps:         map[string]capability.Contract{},
 		llamaCaps:           map[string]capability.Contract{},
+		llamaRuntime:        map[string]capability.LocalRuntime{},
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)
@@ -276,6 +283,19 @@ func (s *Snapshot) IsUnreachable(name string) bool {
 func (s *Snapshot) HasLlamaProvider(name string) bool {
 	_, ok := s.llamaProviders[name]
 	return ok
+}
+
+// LlamaRuntime returns the pinned engine runtime for a generated
+// provider. Unobserved means cache-only, restored or never-probed: no live
+// probe has established an engine. Non-local providers are Unobserved.
+func (s *Snapshot) LlamaRuntime(name string) capability.LocalRuntime {
+	if s == nil {
+		return capability.RuntimeUnobserved
+	}
+	if rt, ok := s.llamaRuntime[name]; ok {
+		return rt
+	}
+	return capability.RuntimeUnobserved
 }
 
 // ProviderEnabledRoutes counts effective named keys per provider,
