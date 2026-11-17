@@ -249,14 +249,14 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *prot
 	return data, nil
 }
 
-// resolveModel maps a public model name to its provider route through
-// the single pinned registry snapshot: explicit name/alias first
-// (disabled names stay reserved with no catalog or dynamic fallthrough),
-// then catalog hit, then catalog-unmapped fault, then dynamic
-// "provider/model-id" when enabled. It pins Current once per call, and
-// each request resolves once, so a generation never straddles a publish.
+// resolveModel pins the current registry snapshot and maps a public name
+// to its route. Handlers that also need capability facts keep their pin and
+// call resolveSnapshotModel so resolution and planning use the same state.
 func (s *Server) resolveModel(name string) (*config.Model, *config.Provider, *protocol.RouterError) {
-	snap := s.reg.Current()
+	return resolveSnapshotModel(s.reg.Current(), name)
+}
+
+func resolveSnapshotModel(snap *router.Snapshot, name string) (*config.Model, *config.Provider, *protocol.RouterError) {
 	m, p, fault := snap.Resolve(name)
 	switch fault {
 	case router.Found:
@@ -445,27 +445,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	data := []modelEntry{}
 	for _, lm := range snap.ListedModels() {
 		effDialect := lm.Model.EffectiveDialect(lm.Provider)
-		var base capability.Contract
-		switch lm.Source {
-		case "catalog":
-			if stored, ok := snap.CatalogBase(lm.Model.Name); ok {
-				base = stored
-			} else {
-				base = capability.Empty(effDialect)
-			}
-		case "llama":
-			// Observed llama base built at publication with the original
-			// per-server wall time; restored rows have no base (unknown
-			// until a fresh probe). Raw metadata.router stays overwritten
-			// by Render; no I/O on this path.
-			if stored, ok := snap.LlamaBase(lm.Model.Name); ok {
-				base = stored
-			} else {
-				base = capability.Empty(effDialect)
-			}
-		default:
-			base = capability.Empty(effDialect)
-		}
+		base := snap.CanonicalBase(lm.Model.Name, effDialect)
 		overrides := snap.CapabilityOverrides(lm.Model.Name)
 		var discovery capability.Discovery
 		switch lm.Source {
@@ -581,20 +561,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// One pinned snapshot supplies route, provider and canonical
 	// capability facts for the whole request; never repin afterwards.
 	snap := s.reg.Current()
-	rawModel, rawProvider, fault := snap.Resolve(modelName)
-	var model *config.Model
-	var provider *config.Provider
-	var resolveErr *protocol.RouterError
-	switch fault {
-	case router.Found:
-		model, provider = rawModel, rawProvider
-	case router.UnmappedCatalog:
-		resolveErr = &protocol.RouterError{Status: 404, Code: "model_endpoint_unknown",
-			Msg: fmt.Sprintf("Model %q is listed by the catalog but its endpoint compatibility is unknown. Configure catalog.model_providers or an explicit [[models]] route after reviewing the provider endpoint.", modelName)}
-	default:
-		resolveErr = &protocol.RouterError{Status: 404, Code: "model_not_found",
-			Msg: fmt.Sprintf("Model %q is not served by this router", modelName)}
-	}
+	model, provider, resolveErr := resolveSnapshotModel(snap, modelName)
 	if resolveErr != nil {
 		status = resolveErr.Status
 		s.writeChatError(w, *resolveErr)
