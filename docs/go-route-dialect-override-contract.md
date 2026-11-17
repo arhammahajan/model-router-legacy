@@ -1,6 +1,7 @@
 # Go Route Dialect Override Contract (M4 design slice)
 
-Status: design-only, no runtime change. Base SHA `194b3798ef58f4986b2164eaf50fc0d0a1702e08`
+Status: reviewed implementation contract; no override runtime change yet.
+Base SHA `194b3798ef58f4986b2164eaf50fc0d0a1702e08`
 (`currentmain194b379`: typed status/CLI/diagnostics + `64b74b7` scheduler busy ownership,
 `22e7135` auth-union + source counts, `194b379` Unicode redaction).
 Owns ONLY this file, `<=330` lines. No code/fixtures/tasks/README change.
@@ -35,7 +36,7 @@ This slice freezes the override semantic so an explicit route dialect means
   else `Bearer`. Key is always `provider.effective_api_key`.
 - `count_tokens` (`count_tokens.py:30-60`): refuses unless **both**
   `route.dialect == anthropic` AND `provider.count_tokens_enabled` (provider dialect
-  must be anthropic or explicit `count_tokens=true`; default only first-party host).
+  must be anthropic, and counting explicitly enabled or first-party by default).
   Pre-I/O `RouterError(400, count_tokens_unsupported)`. No estimation, no bridge.
 - Cache (`discovery.py:276-301`): fingerprint covers provider fields + per-route
   `[name, provider, upstream_model, dialect, enabled]`; digest-only on disk.
@@ -77,16 +78,18 @@ This slice freezes the override semantic so an explicit route dialect means
 
 ## 3. Root choice: two dialects, distinct roles
 
-- `Provider.Dialect` = **trusted configured credential/shape identity**: selects
-  `AuthHeaders`, session/lossy/retry/timeout ownership, adapter-expectation guard,
-  diagnostics `provider_details`. Only trusted config chooses it.
+- `Provider.Dialect` = **configured provider default**: selects default
+  `AuthHeaders`, provider count-token eligibility, adapter expectations, and
+  diagnostic provider dialect. Session/lossy/retry/timeout remain separate trusted
+  provider fields; the route does not override them.
 - `Route.EffectiveDest` = **actual egress protocol**: selects URL suffix dialect,
   native-vs-bridge classification, opt-in/legacy/framing tables, count_tokens route
   gate, parser/serializer path. Explicit route carries it; aliases inherit it;
   catalog/llama/dynamic fall back to provider default.
 - Do NOT implement override as `clone Provider + set Dialect = route.dialect`: that
   silently re-derives credential shape (`x-api-key` vs `Bearer` vs `x-goog-api-key`),
-  session/lossy/retry identity, and adapter guard from an untrusted route field.
+  count-token eligibility and adapter guards. Both provider and route declarations
+  are trusted configuration; client bodies cannot select a new dialect.
   Source proof: Python already splits them (`route.dialect` for dispatch vs
   `provider.dialect` for adapter/opt-ins); the bug to fix is making the split
   explicit and consistent, not collapsing it.
@@ -106,7 +109,7 @@ func (m *Model) EffectiveDialect(p *Provider) string {
 ```
 
 - Normalization (config admission only): accept omitted (store `""`), explicit equal
-  (store `""` or equal spelling; prefer `""` to keep snapshots canonical), explicit
+  (store `""` to keep snapshots canonical), explicit
   different (validate `in {openai-chat, openai-responses, anthropic, gemini}`,
   non-empty string; else startup error naming `models[i].dialect`). Malformed
   (non-string) = startup error. `enabled=false` + override still admitted (reserved,
@@ -123,17 +126,15 @@ func (m *Model) EffectiveDialect(p *Provider) string {
 
 ## 5. Credential / header shape: explicit, never silent adapt
 
-`AuthHeaders(p)` stays provider-owned. A route override from a Bearer-default
-provider to e.g. `anthropic` MUST NOT silently emit `x-api-key` with the same key
-material, nor silently keep `Bearer` against an Anthropic-shaped upstream. Both
-are credential-shape guesses. Freeze: startup admission requires the operator to
-state the wire credential explicitly when `dest != p.Dialect` and the default
-shapes differ. Recommended reversible form: require explicit per-provider
-`auth_header` (or per-dialect credential table in a later slice) covering all 4
-dests; fail closed at startup otherwise with a migration hint pointing at the
-provider block. Narrower alternative (document + justify): allow override only
-when `AuthHeaders(p)` is already correct for `dest` (explicit `auth_header` set);
-otherwise reject. Either way: no silent adapt, one stored endpoint/key set.
+`AuthHeaders(p)` stays provider-owned, including its configured default when
+`auth_header` is omitted. A Bearer-default provider therefore still emits Bearer
+for an Anthropic/Gemini route, and an Anthropic-default provider still emits its
+API-key header for a Chat route. This is an explicit provider configuration
+choice, not inference from the destination. Python preserves it too. Do not
+silently adapt it and do not add a startup requirement for explicit
+`auth_header`: compatible gateways may accept the same scheme across dialects.
+Operators can choose `auth_header` when needed; upstream auth rejection remains
+an upstream response. Existing single-credential scrubbing remains unchanged.
 
 ## 6. count_tokens honors BOTH sources
 
@@ -147,14 +148,17 @@ anthropic refuses even if the provider counts. Error shape stays ingress-native
 
 `litellm_kwargs.api_base` precedent stands: redundant-alias validated + discarded,
 never a second runtime endpoint. Extend the same rule to overrides: if a full
-Chat-alias base (e.g. `.../chat/completions`) is default-equivalent under
+Chat-alias base is default-equivalent under
 `GenerationEndpoint(base, providerDialect)` but NOT equivalent under
-`GenerationEndpoint(base, routeDest)`, startup rejects with a hint to fix
-`base_url` (bare origin/path) rather than guessing path normalization. If
-`base_url` is a full endpoint for another dialect such that no exact-suffix rule
-represents the requested dest, reject as unrepresentable — not as incapable.
-Python-native-accept vs translated-SDK-fail divergences are classified honestly
-as Go-strict-by-design in diagnostics notes; no capability guess.
+`GenerationEndpoint(base, routeDest)`, startup rejects the redundant alias with
+a hint to remove it or make it equivalent for every effective destination.
+Validate provider default plus all configured route dialects (including disabled
+routes); use temporary raw validation inputs, never a second runtime endpoint.
+The primary `base_url` itself always follows existing exact suffix rules, even
+when it contains another dialect's endpoint suffix. Do not guess whether a custom
+gateway implements that path, reject solely from its spelling, or normalize it
+across dialects. Cross-dialect alias rejection is a declared Go hardening; primary
+endpoint dispatch remains deterministic, native and translated alike.
 
 ## 8. Listing / diagnostics / cache / reservation (this slice)
 
@@ -186,6 +190,6 @@ as Go-strict-by-design in diagnostics notes; no capability guess.
 
 ## 10. Recommendation (reversible, no M4/production claim)
 
-Ship §4 + §5-strict + §6 + §7 as the next thin M4 slice; keep §8 honest-minimal.
-If §5-strict proves too narrow, relax only by adding an explicit per-dest
-credential statement — never by silent adaptation or provider cloning.
+Ship §4–§7 as the next thin M4 slice; keep §8 honest-minimal. Provider-owned
+authentication, actual wire-protocol selection, and all-route alias equivalence
+are the reviewed defaults. No further root approval is needed before coding.
