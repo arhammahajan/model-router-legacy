@@ -159,8 +159,10 @@ Architecture correction (priority before further feature expansion):
   dispatch, provider credentials, endpoint aliases, and token-count policy;
   effective destination is separate from provider-owned credential selection.
 - [ ] Implement per-route dialect overrides and independent wire contracts;
-  implementation and fixture workers are delegated. No runtime override or
-  full M4 claim yet.
+  implementation is delegated. Thirty independent fixtures are integrated:
+  eight baseline controls pass, and 22 override cases are red at config
+  admission pending implementation. Runner units remain 78/78 green. No runtime
+  override or full M4 claim yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

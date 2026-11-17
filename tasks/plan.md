@@ -244,11 +244,13 @@ groups, and seven readiness migrations are integrated. Independent review and
 root scheduling/authentication/source-count/UTF-8 corrections pass the full
 ten-package race suite and 311/311 external cases. The explicit per-route
 dialect override contract is reviewed: effective destination controls dispatch
-and codecs while credentials remain provider-owned. Implementation and
-independent wire contracts are delegated; runtime integration is pending.
+and codecs while credentials remain provider-owned. Implementation is delegated;
+thirty independent wire contracts are integrated (eight baseline controls pass,
+22 override cases are red at startup pending implementation).
 Full M4 parity remains incomplete.
-The current suite passes 311 external cases plus 78 runner units; the
-runner remains the source of truth for totals.
+The accepted baseline passes 311 external cases plus 78 runner units. The new
+override contracts are a separate pending partition; the runner remains the
+source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
