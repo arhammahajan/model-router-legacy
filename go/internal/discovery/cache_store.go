@@ -29,20 +29,19 @@ type CacheStore struct {
 	identity string
 	sanitize *cacheSanitizer
 
-	dirty   chan struct{}
-	stopCh  chan struct{}
-	stopped atomic.Bool
-	closed  atomic.Bool
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	status  CacheStatus
+	dirty     chan struct{}
+	stopCh    chan struct{}
+	closed    atomic.Bool
+	startOnce sync.Once
+	done      chan struct{}
+	closeCtx  context.Context // written before stopCh closes
+	mu        sync.Mutex
+	status    CacheStatus
 
 	// closeOnce makes Close idempotent: the background writer is
 	// stopped exactly once and post-close notifications stay rejected.
 	closeOnce sync.Once
 
-	// lastFlush serializes Close against one pending flush.
-	flushMu sync.Mutex
 	// Per-store I/O gates (defaults copied from the package vars at
 	// construction). Tests set these before Start; they are never
 	// mutated while the writer runs, so no shared-variable races.
@@ -60,6 +59,7 @@ func NewCacheStore(cfg *config.Config, reg *router.Registry) *CacheStore {
 		cfg: cfg, reg: reg,
 		dirty:  make(chan struct{}, 1),
 		stopCh: make(chan struct{}),
+		done:   make(chan struct{}),
 		status: CacheStatus{Load: CacheMissing},
 	}
 	s.mkdirAll = cacheMkdirAll
@@ -90,36 +90,63 @@ func (s *CacheStore) setStatus(st CacheStatus) {
 
 // Start begins the background single writer. No-op when disabled.
 func (s *CacheStore) Start() {
-	if s.cfg.DiscoveryCache == nil || s.stopped.Load() {
+	if s.cfg.DiscoveryCache == nil || s.closed.Load() {
 		return
 	}
-	s.wg.Add(1)
-	go s.run()
+	s.startWriter()
+}
+
+func (s *CacheStore) startWriter() {
+	s.startOnce.Do(func() { go s.run() })
 }
 
 func (s *CacheStore) run() {
-	defer s.wg.Done()
+	defer close(s.done)
 	for {
 		select {
 		case <-s.stopCh:
+			s.flushPending(false)
+			return
+		default:
+		}
+		select {
+		case <-s.stopCh:
+			s.flushPending(false)
 			return
 		case <-s.dirty:
-			s.saveOnce()
-			// Coalesced: if more notifications arrived during the save,
-			// loop immediately and capture the latest layers.
 			select {
-			case <-s.dirty:
-				s.saveOnce()
+			case <-s.stopCh:
+				s.flushPending(true)
+				return
 			default:
 			}
+			s.saveOnce()
 		}
+	}
+}
+
+// Only the owner may flush: shutdown never starts a second writer or
+// captures an older inventory in parallel with an in-flight transaction.
+func (s *CacheStore) flushPending(pending bool) {
+	if s.closeCtx.Err() != nil {
+		return
+	}
+	if !pending {
+		select {
+		case <-s.dirty:
+			pending = true
+		default:
+		}
+	}
+	if pending {
+		s.saveOnce()
 	}
 }
 
 // NotifyDirty coalesces one save request. It never blocks and never does
 // I/O: the single writer consumes it. Rejected after Close.
 func (s *CacheStore) NotifyDirty() {
-	if s.cfg.DiscoveryCache == nil || s.closed.Load() || s.stopped.Load() {
+	if s.cfg.DiscoveryCache == nil || s.closed.Load() {
 		return
 	}
 	select {

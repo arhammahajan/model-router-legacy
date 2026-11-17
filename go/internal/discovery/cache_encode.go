@@ -153,7 +153,7 @@ func (s *CacheStore) resolveLlama(routes []CachedRoute, provider string) ([]rout
 // saveOnce captures the latest export, encodes and atomically replaces.
 // No registry or worker lock is held across filesystem I/O.
 func (s *CacheStore) saveOnce() {
-	if s.cfg.DiscoveryCache == nil || s.closed.Load() {
+	if s.cfg.DiscoveryCache == nil {
 		return
 	}
 	inv := s.reg.ExportDiscovery()
@@ -349,55 +349,23 @@ func (s *CacheStore) Close(ctx context.Context) {
 	if s.cfg.DiscoveryCache == nil {
 		return
 	}
-	s.closed.Store(true)
-	s.flushMu.Lock()
-	defer s.flushMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	first := false
 	s.closeOnce.Do(func() {
-		s.doClose(ctx)
-	})
-}
-
-func (s *CacheStore) doClose(ctx context.Context) {
-	// Drain at most one coalesced notification synchronously.
-	select {
-	case <-s.dirty:
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			s.saveOnce()
-		}()
-		if ctx != nil {
-			select {
-			case <-done:
-			case <-ctx.Done():
-			}
-		} else {
-			<-done
-		}
-	default:
-	}
-	// Stop the background writer without unbounded join.
-	s.stopped.Store(true)
-	select {
-	case s.stopCh <- struct{}{}:
-	default:
-	}
-	func() {
-		defer func() { _ = recover() }()
+		first = true
+		s.closed.Store(true)
+		s.closeCtx = ctx
+		s.startWriter() // CLI may only have queued work, without Start.
 		close(s.stopCh)
-	}()
-	if ctx != nil {
-		done := make(chan struct{})
-		go func() {
-			s.wg.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-	} else {
-		s.wg.Wait()
+	})
+	if !first {
+		return // deferred cleanup must not start another post-drain wait
+	}
+	select {
+	case <-s.done:
+	case <-ctx.Done():
 	}
 }
 
