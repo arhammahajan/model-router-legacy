@@ -118,7 +118,11 @@ func NewLlamaWorker(cfg *config.LlamaConfig, reg *router.Registry) *LlamaWorker 
 }
 
 // LlamaFleetBound covers every wave of one fleet sweep: waves =
-// ceil(n/workers) whole-probe timeouts, capped against duration overflow.
+// ceil(n/workers) whole-probe timeouts plus one second for scheduling and
+// publication. An equal parent/child deadline would cancel the sweep as
+// its last timed-out server returns, discarding successful peers.
+// The bound saturates at the largest duration without shortening valid
+// per-server timeouts.
 // There is no separate shared bound that cancels later waves when the
 // first workers use one interval; explicit ctx cancellation still stops
 // everything promptly.
@@ -128,16 +132,16 @@ func LlamaFleetBound(cfg *config.LlamaConfig) time.Duration {
 		n = 1
 	}
 	workers := min(8, n)
-	waves := (n + workers - 1) / workers
+	waves := 1 + (n-1)/workers
 	sec := cfg.ProbeTimeout * float64(waves)
 	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec <= 0 {
 		sec = cfg.ProbeTimeout
 	}
-	const maxSec = 2e9
-	if sec > maxSec {
-		sec = maxSec
+	const maxBound = time.Duration(1<<63 - 1)
+	if sec >= float64(maxBound)/float64(time.Second)-1 {
+		return maxBound
 	}
-	return time.Duration(sec * float64(time.Second))
+	return time.Duration(sec*float64(time.Second)) + time.Second
 }
 
 // Failures reports consecutive failures (for tests and future status).

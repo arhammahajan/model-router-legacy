@@ -460,14 +460,14 @@ func TestLlamaFleetBoundWaves(t *testing.T) {
 		Servers:      []config.LlamaServer{{URL: "http://127.0.0.1:1", Name: "a"}},
 		ProbeTimeout: 2,
 	}
-	if got := LlamaFleetBound(one); got != 2*time.Second {
+	if got := LlamaFleetBound(one); got != 3*time.Second {
 		t.Fatalf("single server bound=%v", got)
 	}
 	many := &config.LlamaConfig{ProbeTimeout: 2}
 	for i := 0; i < 10; i++ {
 		many.Servers = append(many.Servers, config.LlamaServer{URL: "http://127.0.0.1:1", Name: "a"})
 	}
-	if got := LlamaFleetBound(many); got != 4*time.Second {
+	if got := LlamaFleetBound(many); got != 5*time.Second {
 		t.Fatalf("10 servers over 8 workers need 2 waves: %v", got)
 	}
 }
