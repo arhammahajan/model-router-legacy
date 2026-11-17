@@ -1,6 +1,7 @@
 # Go discovery persistence contract (M4 slice)
 
-Status: implemented; final lifecycle review in progress. No parity/production claim.
+Status: implemented; independent security and lifecycle reviews accepted.
+No full-parity/production claim.
 Revises and replaces the §3/§4/§6
 sketch held in `c419fae`; no contradictory appendix is kept.
 Scope: smallest useful optional `[discovery_cache]` slice grounded in

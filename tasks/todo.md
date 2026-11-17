@@ -139,13 +139,17 @@ Architecture correction (priority before further feature expansion):
   layers. Contract corrections are reviewed: route-only v2, one atomic restore,
   coherent original timestamps, single-writer saves, safe route strings, and
   bounded process handoff around uninterruptible filesystem calls.
-- [ ] Implement reviewed persistence and independent restart/CLI contracts;
+- [x] Implement reviewed persistence and independent restart/CLI contracts;
   implementation and eight independent CLI groups are integrated and passing.
   Root fixed writer/Close lifecycle, unified bounded restore, and normalized
   aliases in full public-name order. Independent security review regressions
   are integrated: strict UTF-8/UTF-16 and credential-pattern/encoded-secret
-  admission are corrected. Full race and external regression checks run;
-  final lifecycle review is in progress. No full M4 or production claim.
+  admission are corrected. Final independent lifecycle regressions are integrated
+  with no additional findings; full nine-package race suite, 298/298 external
+  cases, and 78 runner units pass. No full M4 or production claim.
+- [ ] Freeze operational diagnostics/readiness/CLI read-path parity contract;
+  design is delegated. Preserve the Python diagnostics schema and source-owned
+  status; model/capability enrichment remains a separate slice.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

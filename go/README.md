@@ -235,8 +235,8 @@ the prior inventory. Restored listing metadata is empty until a live refresh.
 coalesces saves, and startup reads have a 2s handoff deadline. Shutdown performs
 a best-effort flush within the existing drain budget; issued filesystem calls
 may finish during drain because kernel file I/O cannot be canceled. Hard exit
-can leave a private temporary file. Persistence is integrated; final lifecycle
-review is in progress.
+can leave a private temporary file. Persistence is integrated and independently
+reviewed, including concurrent starts, flush ordering, cancellation, and drain.
 
 ## Translation scope (Chat ↔ Anthropic)
 
