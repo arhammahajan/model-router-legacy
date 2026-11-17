@@ -106,6 +106,9 @@ Architecture correction (priority before further feature expansion):
   Full seven-package race suite, vet, 254/254 external cases, and 78 runner units pass.
 - [x] Independent endpoint-alias review accepted with no functional findings;
   conservative URL, timeout, token-count, and custom-prefix wire probes integrated.
+- [ ] Catalog-only refresh/publication contract: source-grounded design is
+  delegated before implementation. Preserve explicit-route precedence, atomic
+  snapshots, stale routes on failed refresh, and network-free read endpoints.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
@@ -283,5 +286,5 @@ integrated and independently accepted.
   precedence, duplicate/value validation, single upstream identity, and
   native-preserved/translated-consumed prompt-cache fallback. Bearer-session
   compatibility remains a separate deferred feature.
-- [ ] Resolve the remaining native-versus-translated endpoint/timeout override
-  semantics; the portable legacy header subset is implemented separately.
+- [x] Resolve portable endpoint/timeout alias semantics: accept equivalent values
+  only and reject divergent runtime overrides; header migration is separate.

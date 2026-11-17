@@ -215,7 +215,9 @@ single-credential/session isolation, and defensive snapshot copies. Independent
 boundary review is accepted with no findings. Redundant endpoint/timeout aliases
 are the next slice; equivalent values only, with divergence rejected at startup.
 Equivalent aliases are integrated and pass the seven-package race suite;
-independent boundary review is pending. The current accepted suite is
+independent boundary review is accepted with no functional findings. The next
+catalog-only refresh/publication contract is in source review before coding.
+The current accepted suite is
 254 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
