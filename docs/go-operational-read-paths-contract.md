@@ -1,7 +1,8 @@
 # Go Operational Read-Paths Contract (M4 next slice)
 
-Status: reviewed implementation contract. No runtime changes yet. The held
-root corrections and final ownership decisions are normative below.
+Status: implemented and reviewed. Root fixes cover busy-owner scheduling,
+credential unions/scheme casing, source counts, array shape, and UTF-8 text limits.
+The source facts and final ownership decisions below remain normative.
 
 Scope: authenticated `GET /diagnostics` with the existing Python schema,
 readiness/discovery summaries with truthful pre-success reporting, and CLI

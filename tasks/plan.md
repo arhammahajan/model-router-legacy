@@ -239,12 +239,13 @@ reviews are accepted, with full nine-package race tests and 298/298 external
 cases passing. The next design unit covers cached diagnostics, readiness, and
 CLI read-path parity. The revised contract is reviewed, including typed source
 attempts, one pinned snapshot/clock, shared pure redaction, and explicit payload/
-exit-code migration. Implementation is delegated; thirteen independent HTTP
-cases and ten CLI groups are integrated in their red phase. Seven existing
-`/readyz` fixtures are separately migrated; liveness/upstream-health are unchanged.
-Runner units remain 78/78 green. Full M4 parity remains incomplete.
-The current suite passes 298 external cases plus 78 runner units, including the
-independently reviewed llama slice; the
+exit-code migration. Implementation, thirteen independent HTTP cases, ten CLI
+groups, and seven readiness migrations are integrated. Independent review and
+root scheduling/authentication/source-count/UTF-8 corrections pass the full
+ten-package race suite and 311/311 external cases. The next source-grounded
+design unit is explicit per-route dialect overrides; it is delegated.
+Full M4 parity remains incomplete.
+The current suite passes 311 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;

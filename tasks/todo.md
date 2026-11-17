@@ -150,12 +150,14 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze operational diagnostics/readiness/CLI read-path parity contract:
   source corrections and final typed attempt/clock/redaction ownership reviewed.
   No frozen ages, duplicate status stores, or invented capability facts.
-- [ ] Implement operational read paths and independent HTTP/CLI contracts;
-  implementation is delegated. Thirteen independent HTTP cases and ten CLI
-  test groups are integrated in their red phase (eight CLI groups red, two
-  positive controls green). Seven `/readyz` fixtures are separately migrated
-  to `ready`/`not_ready`; no liveness/upstream-health assertions changed.
-  Runner units remain 78/78 green. No read-path runtime change yet.
+- [x] Implement operational read paths and independent HTTP/CLI contracts:
+  13 HTTP cases, ten CLI groups, and seven explicit readiness migrations pass.
+  Independent review regressions plus root busy-scheduler/source-count/UTF-8
+  regressions are integrated and fixed. Full ten-package race suite, 311/311
+  external cases, and 78 runner units pass. Liveness/upstream-health unchanged.
+- [ ] Freeze explicit per-route dialect override contract against source,
+  dispatch, provider credentials, endpoint aliases, and token-count policy;
+  design is delegated. No override implementation or full M4 claim yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

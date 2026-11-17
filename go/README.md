@@ -191,8 +191,8 @@ decoded bodies at 4 MiB. Catalog credentials never enter generation headers.
 
 Readiness and model listing read cached snapshots without network I/O. Catalog
 staleness does not remove usable routes. `--validate-config` remains offline;
-`--check-readiness` makes one bounded attempt when a catalog is configured and
-keeps the current 0/1 exit shapes. Shutdown closes admission, cancels/joins the
+`--check-readiness` makes one bounded attempt per configured discovery source.
+Shutdown closes admission, cancels/joins the
 worker, drains active requests within the existing bound, and closes idle pools.
 The catalog-only slice is integrated and independently reviewed.
 
@@ -237,6 +237,28 @@ a best-effort flush within the existing drain budget; issued filesystem calls
 may finish during drain because kernel file I/O cannot be canceled. Hard exit
 can leave a private temporary file. Persistence is integrated and independently
 reviewed, including concurrent starts, flush ordering, cancellation, and drain.
+
+`GET /diagnostics` reports readiness, providers, catalog/llama refresh state, and
+cache outcomes from one pinned snapshot and one clock sample. It performs no
+network or filesystem I/O. Without configured router keys it returns
+`403 diagnostics_disabled`; otherwise header authentication is required. Bearer
+scheme matching is case-insensitive, and any matching presented header credential
+authenticates. Query keys are not accepted on diagnostics or the Chat model list.
+Reports redact configured secrets and credential-shaped text; they contain no
+model metadata, request bodies, headers, or session IDs.
+
+`/readyz` now returns `ready` (200) or `not_ready` (503). Readiness counts effective
+named routes including aliases; diagnostic `models` counts public canonicals.
+Refresh deadlines are published once per attempt and the scheduler waits that
+same deadline; a busy manual attempt wakes its waiting scheduler on completion.
+
+CLI checks print JSON on their final stdout line. `--validate-config` exits 0
+without cache or network I/O; config/usage errors exit 2. Online
+`--check-readiness` (alias `--check`) exits 0 when ready or 3 when unready.
+`--offline --check` skips cache/discovery, reports indeterminate, and exits 4;
+`--offline --validate-config` is allowed, while offline serve is a usage error.
+Serve/runtime failures retain exit 1. Other CLI and model-list enrichment work
+remains deferred.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -747,11 +769,11 @@ parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
 and usable readiness rule are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
-Diagnostics stays deferred to preserve the Python schema. Catalog refresh and
-immutable publication and independently reviewed llama discovery are integrated.
+Authenticated diagnostics preserve the Python schema for the admitted subset.
+Catalog refresh, immutable publication, and reviewed llama discovery are integrated.
 Provider session affinity is integrated;
-all 22 independent affinity contracts pass. CLI readiness still uses
-the current exit codes 0/1 rather than Python's full 0/3/4 contract.
+All 22 independent affinity contracts pass. CLI validation/readiness/offline
+checks now use the reviewed 0/2/3/4 exit contract; remaining CLI flags are deferred.
 `count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; undeclared `count_tokens` on an Anthropic-compatible
 provider whose base is not exactly `https://api.anthropic.com` stays 400
@@ -771,11 +793,12 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 298 passing external cases and remains the source of the
+The runner reports 311 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
-legacy provider headers/aliases, catalog routing, and llama discovery. The llama
-slice's independent boundary review is accepted. It also passes 78 runner
+legacy provider headers/aliases, catalog routing, llama discovery, and diagnostics.
+Operational read-path review findings are corrected and regression-tested.
+It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage
