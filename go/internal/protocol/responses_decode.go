@@ -509,12 +509,12 @@ func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) 
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "reasoning."+k)}
 		}
 		if isNull(v) {
-			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
 		}
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil || s == "" {
-			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
 		}
 		switch k {
@@ -534,7 +534,7 @@ func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) 
 	if effort != nil {
 		intent, ok := NewResponsesEffort(*effort)
 		if !ok {
-			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: "'reasoning.effort' must be a string"}
 		}
 		*out = intent
