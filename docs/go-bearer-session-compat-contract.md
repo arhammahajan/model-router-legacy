@@ -1,10 +1,12 @@
 # Go bearer_session_compat Contract (M4 design freeze, source-grounded)
 
-Status: design only. No runtime implementation is claimed.
+Status: source mechanics reviewed; capability-first sequencing selected by root.
+No runtime implementation is claimed.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` only.
 Base: local main `3f224a6`. No working-tree `gemini.py`/`router.toml` reads,
 no live env/credentials/cache/log reads, no code/test/config edits here.
-`docs/rewrite-system-design.md` is absent (no such file); not used, not invented.
+The design worktree lacked `docs/rewrite-system-design.md`; root reviewed the
+user-owned root copy read-only when choosing the sequencing below.
 
 ## 1. Scope
 
@@ -107,7 +109,7 @@ startup-rejected) stays until this contract is implemented in a later slice.
   `fallback` argument (Gemini compat token) last, validated with the same
   grammar. A custom configured header means native headers are
   validated-but-losing unless also configured as header/sources. Explicit
-  `session_source_headers=[]` leaves only (a) enabled. Native routes with
+  `session_source_headers=[]` leaves only (a) enabled. Translated routes with
   `prompt_cache_key` affinity consume the field before protocol validation
   (`app.py:221-224`); native passthrough preserves body bytes.
 - Emission (`headers.py:_session_request_headers`): when
@@ -196,12 +198,10 @@ silent drops) unchanged.
 - Deliberate hardenings (keep): value-free errors, `?key=` Gemini-only,
   `Connection` skip, validate-losers, unknown-query rejection, count never
   translated/estimated, framing enforcement last.
-- Genuinely unresolved (needs root decision, no implementation until
-  reviewed): the sequencing in section 7 — whether the next bounded unit is
-  the session-mechanics slice (F1-F5,F7-F8, flag still startup-blocked) or
-  the canonical capability-contract slice (render + Generation-IR effort
-  support) that unblocks effort and full flag admission. Either way effort
-  is never silently dropped nor partially admitted under the same flag.
+- Source mechanics are reviewed. Root selected the capability-first sequence
+  in section 7. Exact capability admission/render and effort mappings require
+  their own bounded source contract before implementation; this document does
+  not authorize trusting raw metadata or inventing capabilities.
 
 ## 7. Trust-boundary note and minimal safe sequencing
 
@@ -211,15 +211,15 @@ than Python (Python allows `true` with zero keys). The effort source gap
 (section 2/3: no canonical capability render, no reasoning in the Generation
 IR, distrust of raw `metadata.router`) means the flag cannot be admitted
 with session mechanics alone without either dropping effort or faking
-capabilities — both forbidden. Minimal safe sequence: (i) session-mechanics
-slice implementing F1-F5,F7-F8 with the flag still startup-blocked (no
-admission change, fully testable); (ii) bounded capability-contract slice
-(render trusted capabilities + overrides, carry effort values into the
-Generation IR with `_prepare_gemini_translation` mapping and llama
-controls); (iii) effort (F6) plus flag admission (`true`+keyless boots,
-`true`+any-effective-key stays startup-fail). If the boundary review prefers
-fail-closed everywhere meanwhile, keep today's `config.go:781-791` string;
-either way no new restriction on `false` or on authenticated mode.
+capabilities — both forbidden. Root-selected sequence: (i) freeze a bounded
+canonical capability-contract design, including trusted facts/overrides,
+rendering, and separately verifiable effort mappings; (ii) implement useful
+capability read paths and the required typed effort path in verifiable units;
+(iii) implement session mechanics and effort (F1-F8) together with flag
+admission (`true`+keyless boots, `true`+any-effective-key stays startup-fail).
+Do not add an unused compatibility runtime behind an unconditionally rejected
+flag. Keep today's rejection until the full enabled path can be reviewed;
+no new restriction on `false` or on authenticated mode.
 
 ## 8. Proof inventory (later slices, not this doc)
 
@@ -246,6 +246,5 @@ enrichment/Muse/resources/YAML/tools scope.
   `ensure_ascii=True` goldens; effort needs the canonical contract + IR
   before admission; enabled-vs-disabled carrier handling split; byte
   identity only for untouched bodies.
-- Open: section 7 sequencing choice for root; no broader scope, no runtime
-  claim. Recommended next unit: session-mechanics slice (F1-F5,F7-F8)
-  with flag still blocked.
+- Next unit: bounded trusted capability-contract design per section 7;
+  no runtime compatibility claim.
