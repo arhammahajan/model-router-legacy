@@ -38,7 +38,9 @@ in `todo.md`; the current work is tracked here and in
 - [ ] Implement custom/freeform tool codecs with explicit grammar losses.
   Chat to Responses now carries native custom definitions, grammars, calls and
   results. Complete and streamed HTTP cases pass, including truncation before
-  a call is complete. Independent review and other bridge mappings are pending.
+  a call is complete. The reviewed path preserves mixed call order and rejects
+  mismatched or unsolicited custom calls using the request's tool bindings.
+  Responses ingress emulation for foreign backends is in progress.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
