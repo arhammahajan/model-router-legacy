@@ -1,6 +1,10 @@
 # Go remaining-reasoning contract (design freeze, request vertical only)
 
-Status: design only. Base `a83929e` (bearer compat 518 accepted).
+Status: first Anthropic disabled-to-Chat/Responses unit is implemented and
+independently reviewed. The integrated baseline passes 545 external cases,
+78 runner tests, full eleven-package race suite, vet and formatting.
+Other reasoning mappings below remain design, not runtime claims.
+Design base: `a83929e` (bearer compat 518 accepted).
 Source: stable `git show HEAD:model_router/{reasoning,protocol,adapters,
 constants,common,gemini}.py` + `HEAD:router_metadata/__init__.py` only.
 Never working `gemini.py`, `router.toml`, live env/creds/cache/logs.

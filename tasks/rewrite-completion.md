@@ -1,6 +1,6 @@
 # Finish the Go rewrite
 
-Current accepted runtime baseline: 518 external HTTP cases, 78 runner tests,
+Current accepted runtime baseline: 545 external HTTP cases, 78 runner tests,
 full eleven-package race suite, build, vet, formatting, and independent reviews.
 The user requested completion on 2026-11-18. Historical slice evidence remains
 in `todo.md`; the current work is tracked here and in
@@ -11,20 +11,26 @@ in `todo.md`; the current work is tracked here and in
 - [x] All four complete-response and streaming source rows use shared typed IR.
 - [x] Keyless bearer compatibility F1–F8 is independently accepted.
 - [x] Inventory remaining operational, tool and release requirements from source.
-- [ ] Finish cached Gemini model resources, Muse catalogs and listing aliases.
-  Implementation and independent HTTP contracts are in progress.
-- [ ] Carry Anthropic disabled thinking through the shared reasoning planner.
-  Implementation and independent HTTP contracts are in progress.
+- [x] Finish cached Gemini model resources, Muse catalogs and listing aliases.
+  Twelve independent HTTP cases plus root context/null and trailing-path fixes
+  pass; independent actual-HTTP review is integrated and race-clean.
+- [x] Carry Anthropic disabled thinking through the shared reasoning planner.
+  Fifteen independent HTTP cases and four-package review regressions pass;
+  malformed-input guards and other-destination policy remain explicit.
 - [ ] Complete the remaining reviewed request reasoning and media conversions;
   keep private state and unsupported wire semantics explicit.
-- [ ] Reconcile supported configuration and CLI migration with the source
-  inventory, including remaining discovery-limit and environment options.
+- [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
+  supplied-value validation and key overrides. Independent config/CLI review
+  found no reachable issues; regressions pass under race detection.
+- [ ] Reconcile remaining discovery-limit policy. Explicit llama fallback and
+  per-model override implementation is in progress with truthful provenance.
 
 ## Tool coverage
 
 - [x] Review a shared reversible tool-plan design with closed semantic types.
 - [ ] Implement namespace identity restoration across definitions, history,
-  choices, returned calls and streams.
+  choices, returned calls and streams. Implementation and independent fixtures
+  are in progress for Responses ingress to all three foreign backends.
 - [ ] Implement custom/freeform tool codecs with explicit grammar losses.
 - [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
   execute in the router, and unknown versions remain explicit refusals.
@@ -34,8 +40,10 @@ in `todo.md`; the current work is tracked here and in
 
 ## Release and acceptance
 
-- [ ] Commit reproducible Linux/macOS archives, checksums, a dummy config,
-  extracted-binary smoke checks and CI. Root is verifying this unit.
+- [x] Commit reproducible Linux/macOS archives, checksums, upstream notices,
+  a dummy config, extracted-binary CLI/HTTP/auth/shutdown smoke checks and CI.
+  All four targets cross-compile. Linux amd64 smoke and repeated-build byte
+  equality pass; other target runtime checks await CI. No live cutover claim.
 - [ ] Run the full offline protocol/harness contract and failure matrix after
   the remaining runtime changes, with independent reviews and race checks.
 - [ ] Complete config migration and rollback instructions for the final subset.

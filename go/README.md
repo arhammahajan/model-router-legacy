@@ -49,6 +49,21 @@ failure, 2 config or flag misuse, 3 not ready, 4 offline readiness indeterminate
 Never point this at a config holding real credentials for a quick test: use
 `config.example.toml`-shaped fixtures with dummy keys (see conformance).
 
+Configuration accepts TOML and JSON, with integer tokens preserved exactly.
+With no `--config`/`-c`, selection checks `router.toml`, `router.json`,
+`config.toml`, `config.json`, then YAML filenames. YAML is an explicit migration
+error; convert it to TOML/JSON. Unknown filename suffixes try JSON then TOML.
+The two config flags share last-value behavior. Explicit empty host/config,
+zero or out-of-range ports, and unexpected positional arguments exit 2.
+
+`--env-file` is repeatable and loads before optional default credential files;
+existing process values, including present-empty values, win, then the first
+file wins. `--no-default-env` disables automatic credential-file loading.
+`--api-key` overrides configured ingress keys after trim/dedup and still cannot
+be combined with keyless bearer compatibility. Help and version exit without
+loading configuration. `--verbose` adds bounded router configuration counts;
+it does not enable provider/dependency or request-body logging.
+
 ## Endpoints (this build)
 
 | Endpoint | Behavior |
@@ -58,7 +73,10 @@ Never point this at a config holding real credentials for a quick test: use
 | `POST /v1/messages` (+ `/messages`) | Anthropic ingress: native passthrough, or →Chat / →Responses / →Gemini; other `/v1/messages/*` → 404 Anthropic shape |
 | `POST /v1/messages/count_tokens` (+ `/messages/count_tokens`) | Anthropic token-count passthrough (no generation slot; 64 KiB `{input_tokens}` validation; 400 `count_tokens_unsupported` unless declared/first-party) |
 | `POST /v1beta/models/{name}:generateContent` / `:streamGenerateContent` (+ `/v1/`, version-less `/models/`, `tunedModels` forms) | Gemini passthrough or →Chat / →Responses / →Anthropic (see dispatch); model+method in the URL, `?alt=sse` only (+ auth-only `?key=`); body `model`/`stream` rejected; unknown methods 404, known-unsupported 501; downstream framing follows the requested `alt` (`text/event-stream` for `alt=sse`, incremental JSON array otherwise); JSON-array and SSE streams preserve upstream content type natively |
-| `GET /v1/models` | Header-authenticated list of enabled configured models in config order (`id`, `object`, `owned_by`, `metadata` — the retained `[[models]]` metadata table, `{}` when absent); query keys do not authenticate |
+| `GET /v1/models` (+ `/models`) | Header-authenticated canonical model list with trusted `metadata.router` and preserved unrelated metadata; aliases/disabled routes omitted; query keys do not authenticate |
+| `GET /muse-code/models` (+ `/v1/muse-code/models`) | Header-authenticated Muse projection with typed reasoning variants and display-limit defaults; cached reads only |
+| `GET /v1beta/models`, `GET /v1beta/models/{id}` | Gemini discovery: canonical resources, pagination and known limits; unknown limits omitted; headers or `?key=` authenticate |
+| `GET /` | Public Go executable name, build version and endpoint index |
 | `GET /livez` (+ `/health`, `/healthz`) | `{"status":"ok"}`, no networking |
 | `GET /readyz` | 200 when ≥1 enabled named route exists, else 503; dynamic-only routes do not make it ready |
 | anything else | 404 in the closest ingress shape (Gemini-like paths use the `google.rpc.Status` shape) |
@@ -338,8 +356,9 @@ without cache or network I/O; config/usage errors exit 2. Online
 `--check-readiness` (alias `--check`) exits 0 when ready or 3 when unready.
 `--offline --check` skips cache/discovery, reports indeterminate, and exits 4;
 `--offline --validate-config` is allowed, while offline serve is a usage error.
-Serve/runtime failures retain exit 1. Other CLI and model-list enrichment work
-remains deferred.
+Serve/runtime failures retain exit 1. Gemini/Muse model views and the supported
+TOML/JSON/env-file CLI paths are integrated; remaining protocol and enrichment
+work is tracked in the completion checklist.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -596,6 +615,14 @@ When `reasoning.supported=false`, requesting `none` removes the control exactly.
 Responses summaries and unknown-runtime generated providers retain their pre-I/O
 reasoning refusal in both modes. Other reasoning controls, destinations and
 private response-reasoning refusals retain their existing policies.
+
+Anthropic `thinking: {type: "disabled"}` now carries the same typed disable
+intent to Chat and Responses. Unknown capabilities emit literal `none`; an
+explicit unsupported reasoning capability strips it exactly, while an
+unsupported toggle or effort enum becomes a strict/lossy loss with origin
+`thinking`. Known llama.cpp Chat uses its disable toggle. Enabled/adaptive
+thinking, non-null display/summary controls, and Gemini destinations retain
+their existing refusal/loss behavior. Native Anthropic remains opaque.
 
 Gemini generation ingress now carries its reviewed thinking levels, disable
 request, and explicit budget through the same typed planner for Chat/Responses
@@ -874,7 +901,7 @@ Authenticated diagnostics preserve the Python schema for the admitted subset.
 Catalog refresh, immutable publication, and reviewed llama discovery are integrated.
 Provider session affinity is integrated;
 All 22 independent affinity contracts pass. CLI validation/readiness/offline
-checks now use the reviewed 0/2/3/4 exit contract; remaining CLI flags are deferred.
+checks use the reviewed 0/2/3/4 exit contract; supported CLI/env-file flags are documented above.
 `count_tokens = true` on non-Anthropic dialects stays a
 startup rejection; undeclared `count_tokens` on an Anthropic-compatible
 provider whose base is not exactly `https://api.anthropic.com` stays 400
@@ -912,7 +939,7 @@ locally. Windows is outside the current Unix-cache platform contract.
 See [installation and rollback](RELEASE.md) and the current
 [completion checklist](../tasks/rewrite-completion.md).
 
-The runner reports 518 passing external cases and remains the source of the
+The runner reports 545 passing external cases and remains the source of the
 count. This includes 41 keyless bearer-compatibility contracts. Root regressions
 cover marked-Chat shape/null boundaries, exact surrogate-preserving system
 merges, and streamed canonical session hashing. Independent compatibility
