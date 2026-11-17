@@ -40,7 +40,12 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 	}
 	contract := snap.RequestCapability(model, p)
 	caps := capability.ReasoningFor(contract)
-	planned, planLosses := protocol.PlanNamedEffort(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
+	// Chat ingress to a generated Chat provider never reaches this
+	// translated pair: handleChat routes same-protocol destinations to
+	// serveNative. An explicit route cannot name a generated provider
+	// (config rejects unknown providers), so the forward scope is always
+	// ordinary here; the reverse bridge owns local native controls.
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, protocol.OrdinaryRoute())
 	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {

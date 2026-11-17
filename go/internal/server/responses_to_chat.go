@@ -40,10 +40,13 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status
 	}
-	// Generated llama providers retain the current hard refusal: no mapper
-	// in this slice. Membership comes from the same pinned snapshot, never
-	// a name heuristic. Both strict and lossy refuse before any I/O.
-	if gen.Reasoning.IsPresent() && snap.HasLlamaProvider(p.Name) {
+	// Unobserved generated providers retain the pre-I/O hard refusal in
+	// both modes: no live probe has established an engine, so supplied
+	// effort is never silently treated as ordinary Chat. Membership comes
+	// from the same pinned snapshot, never a name heuristic. Known
+	// runtimes plan through the shared mapper below.
+	if gen.Reasoning.IsPresent() && snap.HasLlamaProvider(p.Name) &&
+		snap.LlamaRuntime(p.Name) == capability.RuntimeUnobserved {
 		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,
 			Code: protocol.CodeInvalidGeneration,
 			Msg:  "Responses reasoning requires a same-protocol route"})
@@ -51,7 +54,11 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 	}
 	contract := snap.RequestCapability(model, p)
 	caps := capability.ReasoningFor(contract)
-	planned, planLosses := protocol.PlanNamedEffort(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
+	scope := protocol.OrdinaryRoute()
+	if snap.HasLlamaProvider(p.Name) {
+		scope = protocol.LocalRoute(snap.LlamaRuntime(p.Name))
+	}
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, scope)
 	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {

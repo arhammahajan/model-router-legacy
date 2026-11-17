@@ -49,7 +49,7 @@ func (s *Server) serveGeminiToChat(w http.ResponseWriter, r *http.Request, p *co
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeChatRequest(gen, protocol.AbsentNamedEffort(), model.Upstream)
+	upstreamBody, rerr := protocol.EncodeChatRequest(gen, protocol.AbsentEffort(), model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status

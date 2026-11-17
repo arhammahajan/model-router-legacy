@@ -48,7 +48,7 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeChatRequest(gen, protocol.AbsentNamedEffort(), model.Upstream)
+	upstreamBody, rerr := protocol.EncodeChatRequest(gen, protocol.AbsentEffort(), model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status

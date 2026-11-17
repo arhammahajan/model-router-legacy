@@ -576,7 +576,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if dest == config.DialectOpenAIChat {
-		status = s.serveNative(w, r.WithContext(ctx), provider, model, effBody, sess)
+		status = s.serveNative(w, r.WithContext(ctx), provider, model, effBody, sess, snap)
 		return
 	}
 	if dest == config.DialectAnthropic {
@@ -598,9 +598,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 // serveNative forwards a Chat request to an openai-chat upstream, preserving
 // unknown native fields. The body is forwarded byte-identical unless the
-// public model alias differs from the upstream ID (documented rewrite).
+// public model alias differs from the upstream ID (documented rewrite) or
+// the pinned snapshot confirms a LlamaCpp runtime, which consumes the raw
+// reasoning_effort member into native thinking controls. Strata,
+// Unobserved and ordinary providers pass through raw and untouched.
 func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.Provider,
-	model *config.Model, body []byte, sess router.Session) int {
+	model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	upstreamBody := body
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(body, &probe); err != nil {
@@ -638,6 +641,14 @@ func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.P
 			return 500
 		}
 		upstreamBody = rewritten
+	}
+	// Confirmed LlamaCpp only: consume the native effort member into the
+	// exact thinking controls. Never a validation, capability gate, loss
+	// header or error; Strata/Unobserved/ordinary stay byte-identical.
+	// The same pinned snapshot supplies runtime, route and provider.
+	if snap.HasLlamaProvider(p.Name) &&
+		snap.LlamaRuntime(p.Name) == capability.RuntimeLlamaCpp {
+		upstreamBody, _ = protocol.ApplyLlamaNative(upstreamBody)
 	}
 	var wantStream bool
 	_ = json.Unmarshal(probe["stream"], &wantStream)
