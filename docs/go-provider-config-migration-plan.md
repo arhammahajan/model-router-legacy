@@ -426,3 +426,8 @@ config compares its outputs and discards redundant aliases, while transport keep
 its existing UpstreamURL signature. No additional Provider state was introduced.
 Full seven-package race tests, vet, 254/254 external cases, and 78 runner tests
 pass. Independent boundary review is pending.
+
+Independent endpoint-alias boundary review is accepted with no functional
+findings. Tests integrated as `d97495a` cover conservative equivalence, strict
+timeout admission, declared-base token-count capability, unsupported kwargs,
+and custom-prefix native/bridge routing through one endpoint.

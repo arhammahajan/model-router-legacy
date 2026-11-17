@@ -104,8 +104,8 @@ Architecture correction (priority before further feature expansion):
   integrated. One pure URL derivation serves config comparison and transport;
   aliases create no second runtime state. Divergent values fail startup.
   Full seven-package race suite, vet, 254/254 external cases, and 78 runner units pass.
-- [ ] Independent review of endpoint equivalence, timeout validation, and
-  unchanged token-count/native/retry behavior.
+- [x] Independent endpoint-alias review accepted with no functional findings;
+  conservative URL, timeout, token-count, and custom-prefix wire probes integrated.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
