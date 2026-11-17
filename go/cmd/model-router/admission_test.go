@@ -78,7 +78,7 @@ func TestServeUsesAdmissionListener(t *testing.T) {
 	}
 	stop := make(chan os.Signal, 1)
 	done := make(chan int, 1)
-	go func() { done <- serve(ln, srv, nil, 3*time.Second, stop) }()
+	go func() { done <- serve(ln, srv, nil, nil, 3*time.Second, stop) }()
 	defer func() {
 		stop <- os.Interrupt
 		select {

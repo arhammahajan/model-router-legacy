@@ -35,7 +35,7 @@ func TestCatalogReviewServeErrorStopsWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = listener.Close()
-	if code := serve(listener, srv, worker, time.Second, nil); code != 1 {
+	if code := serve(listener, srv, worker, nil, time.Second, nil); code != 1 {
 		t.Fatalf("closed listener must fail serving: %d", code)
 	}
 	worker.RefreshOnce(context.Background())

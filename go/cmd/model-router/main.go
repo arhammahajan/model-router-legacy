@@ -65,28 +65,38 @@ func run(args []string) int {
 		cfg.Server.Port = *portOverride
 	}
 	if *validate {
-		// Offline: no worker, no catalog attempt.
+		// Offline: no workers, no attempts.
 		fmt.Printf("config %s: OK (%d providers, %d models)\n", *cfgPath,
 			len(cfg.Providers), len(cfg.Models))
 		return 0
 	}
 	srv := server.New(cfg)
-	// The worker performs no I/O until the composition root below runs
-	// the first bounded refresh. Server construction stays I/O-free.
-	var worker *discovery.Worker
+	// Workers perform no I/O until the composition root below runs the
+	// first bounded refreshes. Server construction stays I/O-free.
+	var catWorker *discovery.Worker
 	if cfg.Catalog != nil {
-		worker = discovery.NewCatalogWorker(cfg.Catalog, cfg.Providers, srv.Registry())
-		// Covers readiness and startup/listen failures too. Stop is idempotent;
-		// serve also stops early enough to precede draining active requests.
-		defer worker.CloseIdleConnections()
-		defer worker.Stop()
+		catWorker = discovery.NewCatalogWorker(cfg.Catalog, cfg.Providers, srv.Registry())
+		// Covers readiness and startup/listen failures too.
+		defer catWorker.CloseIdleConnections()
+		defer catWorker.Stop()
+	}
+	var llamaWorker *discovery.LlamaWorker
+	if cfg.Llama != nil {
+		llamaWorker = discovery.NewLlamaWorker(cfg.Llama, srv.Registry())
+		defer llamaWorker.CloseIdleConnections()
+		defer llamaWorker.Stop()
 	}
 	if *checkReady {
-		// One bounded catalog attempt when configured, then the
-		// existing 0/1 exit/payload shapes.
-		if worker != nil {
+		// One bounded fleet attempt per configured source in order, then
+		// the existing 0/1 exit/payload shapes.
+		if catWorker != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), catalogBound(cfg))
-			worker.RefreshOnce(ctx)
+			catWorker.RefreshOnce(ctx)
+			cancel()
+		}
+		if llamaWorker != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), discovery.LlamaFleetBound(cfg.Llama))
+			llamaWorker.RefreshOnce(ctx)
 			cancel()
 		}
 		usable := srv.Registry().Current().UsableCount()
@@ -98,19 +108,26 @@ func run(args []string) int {
 		return 0
 	}
 	// Signal cancellation is installed BEFORE any startup I/O so a
-	// shutdown signal cancels the first probe too. Both the channel
+	// shutdown signal cancels the first probes too. Both the channel
 	// (serve/drain) and the context (startup/periodic probes) fire.
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(ch)
 	sigCtx, sigStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer sigStop()
-	if worker != nil {
+	if catWorker != nil {
 		// Startup inventory: exactly one attempt, even when
 		// refresh_seconds is 0. Failure retains (empty) routes and
 		// still serves; the error is logged with static reasons.
 		ctx, cancel := context.WithTimeout(sigCtx, catalogBound(cfg))
-		worker.RefreshOnce(ctx)
+		catWorker.RefreshOnce(ctx)
+		cancel()
+	}
+	if llamaWorker != nil {
+		// Separate fleet bound derived from the probe timeout: never one
+		// shared bound for both sources.
+		ctx, cancel := context.WithTimeout(sigCtx, discovery.LlamaFleetBound(cfg.Llama))
+		llamaWorker.RefreshOnce(ctx)
 		cancel()
 	}
 	if sigCtx.Err() != nil {
@@ -124,10 +141,13 @@ func run(args []string) int {
 	}
 	// Periodic refresh starts only after bind, and never when
 	// refresh_seconds is 0 (Start is itself a no-op then).
-	if worker != nil {
-		worker.Start(sigCtx)
+	if catWorker != nil {
+		catWorker.Start(sigCtx)
 	}
-	return serve(ln, srv, worker, drainTimeout, ch)
+	if llamaWorker != nil {
+		llamaWorker.Start(sigCtx)
+	}
+	return serve(ln, srv, catWorker, llamaWorker, drainTimeout, ch)
 }
 
 // catalogBound is the whole-attempt bound for startup/readiness probes:
@@ -136,17 +156,34 @@ func catalogBound(cfg *config.Config) time.Duration {
 	return time.Duration(cfg.Catalog.Timeout * float64(time.Second))
 }
 
-// serve blocks serving ln until stop fires, then stops the catalog
-// worker (canceling in-flight probes and joining before the drain
-// bound), drains bounded by timeout, and force-closes remaining
-// connections and idle upstream pools. A nil worker means no catalog.
-// It returns the process exit code.
-func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeout time.Duration, stop <-chan os.Signal) int {
-	defer srv.CloseIdleConnections()
-	if worker != nil {
-		defer worker.CloseIdleConnections()
-		defer worker.Stop()
+// stopWorkers cancels in-flight probes and joins both workers before the
+// drain bound. Either worker may be nil (source unconfigured).
+func stopWorkers(catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker) {
+	if catWorker != nil {
+		catWorker.Stop()
 	}
+	if llamaWorker != nil {
+		llamaWorker.Stop()
+	}
+}
+
+// serve blocks serving ln until stop fires, then closes listener admission
+// and stops both workers (canceling in-flight probes and joining before
+// the drain bound), drains bounded by timeout, and force-closes remaining
+// connections and idle upstream pools. A nil worker means its source is
+// unconfigured. It returns the process exit code.
+func serve(ln net.Listener, srv *server.Server, catWorker *discovery.Worker, llamaWorker *discovery.LlamaWorker, timeout time.Duration, stop <-chan os.Signal) int {
+	defer srv.CloseIdleConnections()
+	if catWorker != nil {
+		defer catWorker.CloseIdleConnections()
+	}
+	if llamaWorker != nil {
+		defer llamaWorker.CloseIdleConnections()
+	}
+	// Admission and worker lifetimes end before draining on every exit:
+	// stop the workers (cancel + join) on serve errors too, not just on
+	// signals, so no probe outlives the listener.
+	defer stopWorkers(catWorker, llamaWorker)
 	ln = srv.LimitListener(ln)
 	httpSrv := srv.HTTPServer(ln.Addr().String())
 	defer httpSrv.Close()
@@ -170,9 +207,7 @@ func serve(ln net.Listener, srv *server.Server, worker *discovery.Worker, timeou
 	// Stop admission before waiting for refresh cancellation. Shutdown below
 	// still drains accepted connections under the same absolute bound.
 	_ = ln.Close()
-	if worker != nil {
-		worker.Stop()
-	}
+	stopWorkers(catWorker, llamaWorker)
 	_ = httpSrv.Shutdown(ctx)
 	// Forced bound: close anything still open and idle upstream pools.
 	_ = httpSrv.Close()
