@@ -223,8 +223,10 @@ full nine-package race tests pass. Independent catalog review is accepted with
 its one dynamic-ID whitespace finding corrected. The llama contract is now
 reviewed, including trusted generated providers, typed per-server activation and
 reachability, and transactional publication preserving concurrent source layers.
-Implementation and independent external contracts are delegated in isolated
-worktrees; no llama runtime support is claimed yet. Persistence remains separate.
+Implementation is delegated in an isolated worktree; 23 independent llama
+contracts are integrated in their red phase, blocked at current Go startup
+rejection of `[llama_cpp]`. No llama runtime support is claimed yet. Persistence
+remains separate.
 The current accepted suite is
 275 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
