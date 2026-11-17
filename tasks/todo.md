@@ -155,9 +155,12 @@ Architecture correction (priority before further feature expansion):
   Independent review regressions plus root busy-scheduler/source-count/UTF-8
   regressions are integrated and fixed. Full ten-package race suite, 311/311
   external cases, and 78 runner units pass. Liveness/upstream-health unchanged.
-- [ ] Freeze explicit per-route dialect override contract against source,
+- [x] Freeze explicit per-route dialect override contract against source,
   dispatch, provider credentials, endpoint aliases, and token-count policy;
-  design is delegated. No override implementation or full M4 claim yet.
+  effective destination is separate from provider-owned credential selection.
+- [ ] Implement per-route dialect overrides and independent wire contracts;
+  implementation and fixture workers are delegated. No runtime override or
+  full M4 claim yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

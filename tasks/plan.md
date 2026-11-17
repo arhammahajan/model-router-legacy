@@ -242,8 +242,10 @@ attempts, one pinned snapshot/clock, shared pure redaction, and explicit payload
 exit-code migration. Implementation, thirteen independent HTTP cases, ten CLI
 groups, and seven readiness migrations are integrated. Independent review and
 root scheduling/authentication/source-count/UTF-8 corrections pass the full
-ten-package race suite and 311/311 external cases. The next source-grounded
-design unit is explicit per-route dialect overrides; it is delegated.
+ten-package race suite and 311/311 external cases. The explicit per-route
+dialect override contract is reviewed: effective destination controls dispatch
+and codecs while credentials remain provider-owned. Implementation and
+independent wire contracts are delegated; runtime integration is pending.
 Full M4 parity remains incomplete.
 The current suite passes 311 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
