@@ -321,6 +321,14 @@ func OutboundHeaders(inbound http.Header, p *config.Provider, ingress, sessionID
 	if _, ok := out["User-Agent"]; !ok {
 		out["User-Agent"] = "litellm-model-router/" + Version
 	}
+	// Legacy translation headers apply to translated traffic only, before
+	// provider.headers so provider.headers wins case-insensitively.
+	// Native behavior is unchanged.
+	if !native {
+		for name, value := range p.TranslatedHeaders {
+			out[http.CanonicalHeaderKey(name)] = value
+		}
+	}
 	for name, value := range p.Headers {
 		out[http.CanonicalHeaderKey(name)] = value
 	}

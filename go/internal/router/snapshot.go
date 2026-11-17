@@ -80,6 +80,12 @@ func copyProvider(p *config.Provider) *config.Provider {
 			out.Headers[k] = v
 		}
 	}
+	if p.TranslatedHeaders != nil {
+		out.TranslatedHeaders = make(map[string]string, len(p.TranslatedHeaders))
+		for k, v := range p.TranslatedHeaders {
+			out.TranslatedHeaders[k] = v
+		}
+	}
 	if p.SessionSourceHeaders != nil {
 		out.SessionSourceHeaders = append([]string{}, p.SessionSourceHeaders...)
 	}

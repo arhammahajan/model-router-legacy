@@ -97,16 +97,21 @@ type Retry struct {
 
 // Provider holds one [providers.<name>] table.
 type Provider struct {
-	Name          string
-	Dialect       string
-	BaseURL       string
-	APIKey        string // resolved, stripped; "" means unauthenticated
-	Headers       map[string]string
-	Timeout       float64
-	Lossy         bool // compatibility = "lossy" (or legacy drop_params = true)
-	AuthHeader    string
-	CountTokens   *bool
-	SessionHeader string // dedicated upstream identity header ("": affinity off)
+	Name            string
+	Dialect         string
+	BaseURL         string
+	APIKey          string // resolved, stripped; "" means unauthenticated
+	Headers         map[string]string
+	Timeout         float64
+	Lossy           bool // compatibility = "lossy" (or legacy drop_params = true)
+	AuthHeader      string
+	CountTokens     *bool
+	LitellmProvider string // validated default adapter spelling (openai/anthropic/gemini)
+	// TranslatedHeaders is the merged legacy litellm_kwargs.headers <
+	// extra_headers subset, applied to translated traffic only. Nil when
+	// unconfigured; programmatic literals keep nil and prior behavior.
+	TranslatedHeaders map[string]string
+	SessionHeader     string // dedicated upstream identity header ("": affinity off)
 	// Session affinity routing: SessionHeader plus an ordered subset of the
 	// reviewed native source headers, an optional prompt_cache_key fallback
 	// and omit|reject missing policy. Nil SessionSourceHeaders with a header
@@ -801,6 +806,7 @@ var providerKeys = map[string]bool{
 	"dialect": true, "base_url": true, "api_key": true, "api_key_env": true,
 	"api_key_file": true, "headers": true, "timeout": true, "compatibility": true,
 	"drop_params": true, "auth_header": true, "count_tokens": true,
+	"litellm_provider": true, "litellm_kwargs": true,
 	"session_header": true, "session_source_headers": true,
 	"session_prompt_cache_key": true, "session_missing": true,
 }
@@ -911,10 +917,139 @@ func fillProvider(name string, t map[string]any) (*Provider, error) {
 		}
 		p.CountTokens = &b
 	}
+	if err := fillLitellmProvider(p, t, where); err != nil {
+		return nil, err
+	}
+	if err := fillLitellmKwargs(p, t, where); err != nil {
+		return nil, err
+	}
 	if err := fillSessionPolicy(p, t, where); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// defaultLitellmProvider mirrors the Python baseline dialect defaults
+// (config.py default_litellm_provider): openai-chat/openai-responses ->
+// "openai", anthropic -> "anthropic", gemini -> "gemini".
+func defaultLitellmProvider(dialect string) string {
+	switch dialect {
+	case DialectAnthropic:
+		return "anthropic"
+	case DialectGemini:
+		return "gemini"
+	default:
+		return "openai"
+	}
+}
+
+func fillLitellmProvider(p *Provider, t map[string]any, where string) error {
+	want := defaultLitellmProvider(p.Dialect)
+	v, ok := t["litellm_provider"]
+	if !ok {
+		p.LitellmProvider = want
+		return nil
+	}
+	s, ok := asString(v)
+	if !ok || s != want {
+		return fmt.Errorf("%s.litellm_provider: unsupported in this build; use a native route instead", where)
+	}
+	p.LitellmProvider = s
+	return nil
+}
+
+var litellmKwargsAllowed = map[string]bool{"headers": true, "extra_headers": true}
+
+func litellmKwargsHint(where, key string) string {
+	path := where + ".litellm_kwargs." + key
+	switch key {
+	case "api_base":
+		return fmt.Sprintf("%s: unsupported in this build; use base_url instead", path)
+	case "timeout":
+		return fmt.Sprintf("%s: unsupported in this build; use timeout instead", path)
+	case "api_key", "api_key_env", "api_key_file":
+		return fmt.Sprintf("%s: unsupported in this build; use api_key/api_key_env/api_key_file instead", path)
+	case "custom_llm_provider":
+		return fmt.Sprintf("%s: unsupported in this build; use a native route instead", path)
+	case "num_retries", "max_retries", "retry_policy", "fallbacks", "context_window_fallback_dict":
+		return fmt.Sprintf("%s: unsupported in this build; use [retry] instead", path)
+	case "additional_drop_params", "drop_params":
+		return fmt.Sprintf("%s: unsupported in this build; use compatibility instead", path)
+	case "_skip_mcp_handler":
+		return fmt.Sprintf("%s: unsupported in this build; router never executes tools", path)
+	default:
+		return fmt.Sprintf("%s: unsupported in this build (supported: headers, extra_headers)", path)
+	}
+}
+
+func fillLitellmKwargs(p *Provider, t map[string]any, where string) error {
+	v, ok := t["litellm_kwargs"]
+	if !ok {
+		return nil
+	}
+	tab, ok := asTable(v)
+	if !ok {
+		return fmt.Errorf("%s.litellm_kwargs: must be a table", where)
+	}
+	keys := make([]string, 0, len(tab))
+	for k := range tab {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !litellmKwargsAllowed[k] {
+			return fmt.Errorf("%s", litellmKwargsHint(where, k))
+		}
+	}
+	var kh, keh map[string]string
+	if raw, ok := tab["headers"]; ok {
+		m, err := checkHeaders(raw, where+".litellm_kwargs.headers", "")
+		if err != nil {
+			return err
+		}
+		kh = m
+	}
+	if raw, ok := tab["extra_headers"]; ok {
+		m, err := checkHeaders(raw, where+".litellm_kwargs.extra_headers", "")
+		if err != nil {
+			return err
+		}
+		keh = m
+	}
+	merged := mergeLegacyHeaders(kh, keh)
+	if len(merged) > 0 {
+		p.TranslatedHeaders = merged
+	}
+	return nil
+}
+
+// mergeLegacyHeaders merges kwargs.headers < kwargs.extra_headers
+// case-insensitively (last-wins), preserving the winner's original
+// spelling. Sorted keys make the merge deterministic.
+func mergeLegacyHeaders(kh, keh map[string]string) map[string]string {
+	if len(kh) == 0 && len(keh) == 0 {
+		return nil
+	}
+	lowerToKey := map[string]string{}
+	out := map[string]string{}
+	apply := func(m map[string]string) {
+		names := make([]string, 0, len(m))
+		for k := range m {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			lower := strings.ToLower(k)
+			if prev, exists := lowerToKey[lower]; exists {
+				delete(out, prev)
+			}
+			lowerToKey[lower] = k
+			out[k] = m[k]
+		}
+	}
+	apply(kh)
+	apply(keh)
+	return out
 }
 
 // normalizeBaseURL enforces an http(s) URL with no userinfo, query or
@@ -947,8 +1082,16 @@ func fillSessionPolicy(p *Provider, t map[string]any, where string) error {
 				"separate from credentials, protocol and transport headers", where)
 		}
 		// Static headers must not carry conversation identity, even when a
-		// session header is configured.
+		// session header is configured. Covers provider headers and the
+		// merged legacy translation headers (union of all configured
+		// legacy names; token/ASCII/hardcoded checks already ran per
+		// source in checkHeaders).
 		for name := range p.Headers {
+			if isReservedSessionHeader(name, sessionHeader) {
+				return fmt.Errorf("%s: static session headers are forbidden; supply a conversation identity on each request", where)
+			}
+		}
+		for name := range p.TranslatedHeaders {
 			if isReservedSessionHeader(name, sessionHeader) {
 				return fmt.Errorf("%s: static session headers are forbidden; supply a conversation identity on each request", where)
 			}
