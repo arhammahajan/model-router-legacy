@@ -186,10 +186,15 @@ Architecture correction (priority before further feature expansion):
   independent review TTL, original availability timestamps, route-only cache.
 - [ ] Implement reviewed catalog acquisition and independent HTTP contracts;
   implementation and 16 independent fixtures are integrated provisionally.
-  Full eleven-package race suite, vet/formatting, and 78 runner units pass;
-  376-case conformance is running. Independent provenance/TTL/restore review is delegated. Review
+  Initial full eleven-package race suite, 376/376 external cases, and 78 runner
+  units pass. Independent review regressions are integrated; root fixed its
+  latent null-limit finding by preserving unknown provenance. Final checks run.
+  Review
   timestamps use Go epoch seconds rather than Python's bundled ISO string,
   preserving the instant/TTL. Llama acquisition and effort admission remain separate.
+- [ ] Freeze truthful llama capability observations and effort prerequisites;
+  design is delegated. Router-configured effort maps cannot be advertised
+  before Go implements them; upstream reports remain distinct evidence.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

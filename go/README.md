@@ -208,7 +208,7 @@ use the fixed bundled observation time, independently of catalog refreshes.
 Availability carries its own source and original catalog success timestamp,
 including after cache restore. Other non-null source values reject at startup.
 Review timestamps render as epoch seconds in Go. This acquisition slice is
-pending independent review; it does not enable effort controls.
+reviewed, with final acceptance checks running; it does not enable effort controls.
 
 One bounded catalog GET runs before listening; `refresh_seconds = 0` performs
 that attempt only. Periodic refresh publishes immutable complete snapshots;

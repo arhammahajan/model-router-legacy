@@ -266,8 +266,11 @@ Reviewed catalog acquisition and provenance contract is frozen: exact-ID and
 dialect gates, config-owned offline asset validation, immutable source evidence,
 review TTL independent of availability refresh, and route-only cache identity.
 Implementation and 16 independent HTTP contracts are integrated provisionally.
-Full eleven-package race suite, vet/formatting, and 78 runner units pass;
-376-case conformance is running. Independent provenance/TTL/restore review is delegated.
+Initial full eleven-package race suite, 376/376 external cases, and 78 runner
+units pass. Independent provenance/TTL/restore regressions are integrated; root
+fixed latent null limits by skipping them with unknown provenance. Final checks
+are running. Truthful llama observation acquisition and effort prerequisites are
+the next delegated design unit.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
 Catalog/llama capability acquisition and typed

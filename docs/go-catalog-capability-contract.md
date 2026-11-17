@@ -1,8 +1,9 @@
 # Go catalog capability contract (M4 design freeze: catalog acquisition only)
 
 Status: implementation and independent fixtures integrated provisionally;
-Full eleven-package race suite passes; 376-case conformance is running and
-independent review is pending.
+Initial full eleven-package race suite and 376 external cases pass.
+Independent review regressions are integrated; root fixed null-limit admission
+by skipping nulls without inventing reviewed provenance. Final checks are running.
 Design base: local `1ebfbf2`.
 First-slice U1-U4 (typed facts, overrides, snapshot ownership, canonical
 listing with `effectiveDialect` + operator-override precedence) is integrated;
@@ -141,7 +142,8 @@ config construction when the review source is selected. Store the validated
 immutable value with the admitted catalog config; registry construction copies
 it into snapshot-owned seed state. No package-global mutable fact cache or
 lazy parsing on GET. Malformed embedded schema/revision/dtype/provenance or
-non-positive limits fail startup with static diagnostics. Limit rejection is
+non-positive non-null limits fail startup with static diagnostics. Null limits
+are skipped and retain unknown provenance, matching Python. Limit rejection is
 deliberate hardening for broken bundled assets, unlike Python's skip; the
 exact frozen asset has no such rows. No new deps, external fetch, or mutable
 global facts (clone on publish, copy on read, same as U3).
