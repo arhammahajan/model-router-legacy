@@ -165,11 +165,15 @@ Architecture correction (priority before further feature expansion):
   usage and alias assertions preserved. Independent review found no issues;
   its dispatch/auth/session/count/alias/digest/snapshot regressions are
   integrated and race-clean. No full M4 claim yet.
-- [ ] Freeze bearer session compatibility against source authentication,
+- [x] Freeze bearer session compatibility against source authentication,
   session identity, body consumption, and effort-forwarding semantics;
-  initial proposal is recorded but not frozen. Source review found endpoint,
-  token-case, key admission, hash-encoding, precedence, and capability-provenance
-  corrections; revision is delegated. Runtime support remains rejected.
+  source endpoint/token-case/key/hash/precedence corrections are reviewed.
+  Root selected capability-first sequencing: raw metadata cannot authorize
+  effort; no unused compatibility runtime behind a rejected flag.
+- [ ] Freeze trusted capability facts, sparse overrides, and canonical model
+  contract read paths, with a separate typed effort mapping unit. Design is
+  delegated; bearer compatibility remains startup-rejected until its full
+  enabled path is supported and reviewed.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

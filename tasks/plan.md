@@ -251,9 +251,12 @@ review found no implementation issues; its adversarial regression tests are
 integrated and race-clean. Fixture usage and native alias inconsistencies are
 corrected. The next source-grounded design unit is bearer session compatibility,
 including auth, affinity, body consumption, and effort forwarding. Its initial
-proposal is recorded but not frozen: source corrections and the trusted
-capability-contract prerequisite for effort forwarding require revision.
-Revision is delegated; no compatibility flag admission is implemented.
+source mechanics are reviewed, including exact Unicode hash bytes, token
+grammar, endpoint scope, key admission, and identity precedence. Root selected
+capability-first sequencing: freeze and implement useful trusted capability
+read paths and typed effort support before enabling the complete compatibility
+path. The bounded capability contract design is delegated; no compatibility
+flag admission is implemented.
 Full M4 parity remains incomplete.
 The current suite passes 341 external cases plus 78 runner units; the runner
 remains the source of truth for totals. Route override acceptance is complete.
