@@ -47,11 +47,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mode == "anthropic_to_chat" {
-		status = s.serveAnthropicTranslated(w, r, p.provider, p.model, effBody, sess)
+		status = s.serveAnthropicTranslated(w, r, p.provider, p.model, effBody, sess, p.snap)
 		return
 	}
 	if mode == "anthropic_to_responses" {
-		status = s.serveAnthropicToResponses(w, r, p.provider, p.model, effBody, sess)
+		status = s.serveAnthropicToResponses(w, r, p.provider, p.model, effBody, sess, p.snap)
 		return
 	}
 	if mode == "anthropic_to_gemini" {

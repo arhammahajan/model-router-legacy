@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -26,19 +27,31 @@ import (
 // ordinary Anthropic HTTP 502. After commitment the status is kept, an
 // Anthropic error event is emitted once, and the stream terminates without
 // a synthetic message_stop.
-func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeAnthropicForResponses(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
+	// Same pinned snapshot plans the closed Anthropic disabled intent
+	// through the shared planner for the Responses destination; the
+	// Responses-ingress hard refusal for unobserved runtimes is not copied
+	// here (the planner diagnoses it).
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	scope := protocol.OrdinaryResponsesRoute()
+	if snap.HasLlamaProvider(p.Name) {
+		scope = protocol.LocalResponsesRoute(snap.LlamaRuntime(p.Name))
+	}
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, scope)
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, protocol.AbsentEffort(), model.Upstream)
+	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, planned, model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status

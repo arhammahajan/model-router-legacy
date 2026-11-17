@@ -112,10 +112,12 @@ func decodeAnthropicSource(raw []byte, lim Limits, dest anthropicDestination) (*
 			"stream", "tools", "tool_choice":
 			// handled below
 		case "thinking":
-			// Validated separately: explicit opt-out is carried as a
-			// diagnosed loss (strict refuses, lossy reports); any
-			// reasoning configuration has no bridge mapping.
-			if rerr := validateAnthropicThinking(top[key], loseDrop); rerr != nil {
+			// Disabled decodes to the closed Off intent for the Chat and
+			// Responses destinations (planned downstream); Gemini keeps the
+			// existing diagnosed loss. Enabled/adaptive/between_tools keep
+			// the existing hard same-protocol refusal. Malformed shapes
+			// stay 400 before any loss in both modes.
+			if rerr := validateAnthropicThinking(top[key], dest, g, loseDrop); rerr != nil {
 				return nil, nil, rerr
 			}
 		default:
@@ -415,18 +417,21 @@ func knownAnthropicField(key string) bool {
 	return false
 }
 
-// validateAnthropicThinking enforces the reasoning boundary: an explicit
-// opt-out is carried as a diagnosed loss (strict refuses via EnforcePolicy,
-// lossy drops and reports), never silently dropped and never inferred as
-// model capability. Any reasoning configuration requires a same-protocol
-// route. Provider-private thinking state must never be silently dropped.
+// validateAnthropicThinking enforces the reasoning boundary: for the Gemini
+// destination an explicit opt-out is carried as a diagnosed loss (strict
+// refuses via EnforcePolicy, lossy drops and reports), never silently
+// dropped and never inferred as model capability. For the Chat and
+// Responses destinations the same well-formed disabled shape decodes to the
+// closed Off intent (origin "thinking") for the shared planner. Any
+// reasoning configuration requires a same-protocol route.
+// Provider-private thinking state must never be silently dropped.
 //
 // Reviewed contract (https://docs.anthropic.com/en/api/messages):
 // thinking = {"type":"disabled"} | {"type":"enabled","budget_tokens":N[,display]}
 // | {"type":"adaptive"[,display]} | {"type":"between_tools"}.
 // budget_tokens/display are not allowed on disabled: a present non-null
 // value there is malformed (400), including wrong types.
-func validateAnthropicThinking(raw json.RawMessage, lose func(string, string)) *RouterError {
+func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, gen *Generation, lose func(string, string)) *RouterError {
 	if isNull(raw) {
 		return nil
 	}
@@ -462,7 +467,11 @@ func validateAnthropicThinking(raw json.RawMessage, lose func(string, string)) *
 					Msg: "'thinking." + k + "' must be absent when type is 'disabled'"}
 			}
 		}
-		lose("thinking", "no reviewed bridge mapping")
+		if dest == anthropicDestGemini {
+			lose("thinking", "no reviewed bridge mapping")
+			return nil
+		}
+		gen.Reasoning = NewAnthropicDisabled()
 		return nil
 	case "enabled", "adaptive", "between_tools":
 		return &RouterError{Status: 400, Code: CodeInvalidGeneration,

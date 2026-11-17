@@ -21,6 +21,8 @@ const (
 	GeminiLevelOrigin
 	// CompatEffortOrigin is the bearer-compat "x-model-router-reasoning-effort" source path.
 	CompatEffortOrigin
+	// AnthropicThinkingOrigin is the Anthropic "thinking" disabled source path.
+	AnthropicThinkingOrigin
 )
 
 // Path returns the static source path for diagnostics and loss fields.
@@ -36,6 +38,8 @@ func (o EffortOrigin) Path() string {
 		return "generationConfig.thinkingConfig.thinkingLevel"
 	case CompatEffortOrigin:
 		return "x-model-router-reasoning-effort"
+	case AnthropicThinkingOrigin:
+		return "thinking"
 	default:
 		return ""
 	}
@@ -134,6 +138,14 @@ func NewCompatEffort(level string) (ReasoningIntent, bool) {
 		return ReasoningIntent{kind: KindOff, level: "none", origin: CompatEffortOrigin}, true
 	}
 	return ReasoningIntent{kind: KindNamed, level: level, origin: CompatEffortOrigin}, true
+}
+
+// NewAnthropicDisabled validates the closed Anthropic thinking disabled
+// control into the existing Off variant ("none") with the thinking origin.
+// Disabled takes no other members; malformed shapes are rejected at the
+// decode boundary before this constructor runs.
+func NewAnthropicDisabled() ReasoningIntent {
+	return ReasoningIntent{kind: KindOff, level: "none", origin: AnthropicThinkingOrigin}
 }
 
 // IsPresent reports whether an effort was supplied.

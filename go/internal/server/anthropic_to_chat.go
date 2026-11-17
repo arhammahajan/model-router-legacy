@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -34,21 +35,33 @@ import (
 )
 
 // serveAnthropicTranslated bridges POST /v1/messages to an openai-chat
-// upstream. The caller owns the preamble (deadline, generation slot) and
-// passes its context via r.
-func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+// upstream. The caller passes the same pinned snapshot from the preamble so
+// route, provider and capability facts stay on one state; the handler never
+// repins.
+func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeAnthropicRequest(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
+	// Same pinned snapshot plans the closed Anthropic disabled intent
+	// through the shared planner; the Responses-ingress hard refusal for
+	// unobserved runtimes is not copied here (the planner diagnoses it).
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	scope := protocol.OrdinaryRoute()
+	if snap.HasLlamaProvider(p.Name) {
+		scope = protocol.LocalRoute(snap.LlamaRuntime(p.Name))
+	}
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, scope)
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeChatRequest(gen, protocol.AbsentEffort(), model.Upstream)
+	upstreamBody, rerr := protocol.EncodeChatRequest(gen, planned, model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
