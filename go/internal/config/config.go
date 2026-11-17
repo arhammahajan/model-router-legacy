@@ -130,6 +130,11 @@ type Model struct {
 	Provider string
 	Upstream string // upstream model id ("model" key in TOML)
 	Aliases  []string
+	// Dialect is the effective egress destination override; "" means inherit
+	// the provider default (omitted and explicit-equal are both canonicalized
+	// to ""). An explicit different value is one of the four accepted
+	// dialects and selects the actual wire protocol.
+	Dialect string `json:",omitempty"`
 	// Disabled marks a reserved-but-unroutable route (TOML enabled = false).
 	// The zero value keeps existing programmatic Model literals enabled.
 	Disabled bool
@@ -137,6 +142,20 @@ type Model struct {
 	// (nil when the table is absent or empty). It is kept so a future
 	// listing endpoint can serve it; it is never logged or echoed in errors.
 	Metadata json.RawMessage
+}
+
+// EffectiveDialect returns the actual egress destination: the explicit route
+// override when present, otherwise the provider default. Aliases carry the
+// same Model, so they inherit the same destination. Catalog/llama/dynamic
+// routes use a zero Model and inherit the provider default.
+func (m *Model) EffectiveDialect(p *Provider) string {
+	if m != nil && m.Dialect != "" {
+		return m.Dialect
+	}
+	if p != nil {
+		return p.Dialect
+	}
+	return ""
 }
 
 // Config is the validated router configuration.
@@ -610,6 +629,9 @@ func buildConfig(doc map[string]any) (*Config, error) {
 			}
 			cfg.modelIndex[a] = m
 		}
+	}
+	if err := validateRouteDialectAliases(doc, cfg); err != nil {
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -1089,6 +1111,71 @@ func checkLegacyAPIBase(p *Provider, raw any, where string) error {
 	return nil
 }
 
+// validateRouteDialectAliases extends the redundant-alias rule to overrides:
+// a full alias base that is default-equivalent but NOT equivalent for some
+// effective configured route destination is a startup error. It validates the
+// provider default plus every effective configured route dialect (including
+// disabled routes) using temporary raw validation inputs; no second runtime
+// endpoint is stored. The primary base_url itself always follows the exact
+// existing suffix rules, even when it contains another dialect's endpoint.
+func validateRouteDialectAliases(doc map[string]any, cfg *Config) error {
+	rawProviders, ok := doc["providers"]
+	if !ok {
+		return nil
+	}
+	provTab, ok := asTable(rawProviders)
+	if !ok {
+		return nil
+	}
+	for name, p := range cfg.Providers {
+		sub, ok := provTab[name]
+		if !ok {
+			continue
+		}
+		subTab, ok := asTable(sub)
+		if !ok {
+			continue
+		}
+		rawKwargs, ok := subTab["litellm_kwargs"]
+		if !ok {
+			continue
+		}
+		kwargsTab, ok := asTable(rawKwargs)
+		if !ok {
+			continue
+		}
+		rawAlias, ok := kwargsTab["api_base"]
+		if !ok {
+			continue
+		}
+		s, ok := asString(rawAlias)
+		if !ok || strings.TrimSpace(s) == "" {
+			continue // already rejected in fillProvider
+		}
+		aliasNormalized, err := normalizeBaseURL(strings.TrimSpace(s))
+		if err != nil {
+			continue // already rejected in fillProvider
+		}
+		dests := map[string]bool{p.Dialect: true}
+		for i := range cfg.Models {
+			m := &cfg.Models[i]
+			if m.Provider != name {
+				continue
+			}
+			dests[m.EffectiveDialect(p)] = true
+		}
+		for dest := range dests {
+			want, err1 := endpoint.GenerationEndpoint(p.BaseURL, dest)
+			got, err2 := endpoint.GenerationEndpoint(aliasNormalized, dest)
+			if err1 != nil || err2 != nil || want != got {
+				where := "providers." + name
+				return fmt.Errorf("%s.litellm_kwargs.api_base: redundant alias must match base_url for every effective route destination; remove the alias or make it equivalent for all actual destinations", where)
+			}
+		}
+	}
+	return nil
+}
+
 // checkLegacyTimeout admits litellm_kwargs.timeout only as a redundant alias:
 // it must be a finite positive strict number equal to the effective provider
 // timeout (including the default). No second timeout is stored and retry
@@ -1367,13 +1454,22 @@ func fillModel(i int, m map[string]any, providers map[string]*Provider) (*Model,
 	if v, ok := m["dialect"]; ok {
 		s, ok := asString(v)
 		if !ok {
-			return nil, fmt.Errorf("%s: 'dialect' must be a string", where)
+			return nil, fmt.Errorf("models[%d].dialect: 'dialect' must be a string", i)
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, fmt.Errorf("models[%d].dialect: 'dialect' must be one of openai-chat, openai-responses, anthropic, gemini", i)
 		}
 		if s != providers[provider].Dialect {
-			return nil, fmt.Errorf("%s: per-route dialect overrides are not implemented in this build "+
-				"(milestone 4+); declare the route under a provider with dialect %q", where, s)
+			switch s {
+			case DialectOpenAIChat, DialectOpenAIResponses, DialectAnthropic, DialectGemini:
+				model.Dialect = s
+			default:
+				return nil, fmt.Errorf("models[%d].dialect: 'dialect' must be one of openai-chat, openai-responses, anthropic, gemini", i)
+			}
 		}
-		// An explicit dialect equal to the provider's is a harmless no-op.
+		// An explicit dialect equal to the provider's is a harmless no-op:
+		// canonicalize to "" so omitted == equal in snapshots and digests.
 	}
 	if v, ok := m["enabled"]; ok {
 		b, ok := asBool(v)

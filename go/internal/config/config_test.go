@@ -730,8 +730,19 @@ provider = "up"
 model = "x"
 dialect = "gemini"
 `
-	if _, err := Load(writeCfg(t, dialect)); err == nil {
-		t.Fatalf("per-route dialect override must be rejected until routed")
+	cfg, err := Load(writeCfg(t, dialect))
+	if err != nil {
+		t.Fatalf("per-route dialect override must now be admitted: %v", err)
+	}
+	m, p, ok := cfg.LookupModel("m")
+	if !ok {
+		t.Fatalf("override route must resolve")
+	}
+	if got := m.EffectiveDialect(p); got != "gemini" {
+		t.Fatalf("effective dest = %q, want gemini", got)
+	}
+	if p.Dialect != "anthropic" {
+		t.Fatalf("provider identity must stay anthropic, got %q", p.Dialect)
 	}
 }
 

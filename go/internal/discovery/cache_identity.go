@@ -149,6 +149,7 @@ func cacheIdentity(cfg *config.Config) string {
 	type modelView struct {
 		Provider string   `json:"provider"`
 		Upstream string   `json:"upstream"`
+		Dialect  string   `json:"dialect,omitempty"`
 		Aliases  []string `json:"aliases,omitempty"`
 		Disabled bool     `json:"disabled,omitempty"`
 	}
@@ -171,7 +172,7 @@ func cacheIdentity(cfg *config.Config) string {
 	}
 	models := map[string]modelView{}
 	for _, m := range cfg.Models {
-		models[m.Name] = modelView{Provider: m.Provider, Upstream: m.Upstream, Aliases: append([]string(nil), m.Aliases...), Disabled: m.Disabled}
+		models[m.Name] = modelView{Provider: m.Provider, Upstream: m.Upstream, Dialect: m.Dialect, Aliases: append([]string(nil), m.Aliases...), Disabled: m.Disabled}
 	}
 	type catalogView struct {
 		URL            string            `json:"url"`
