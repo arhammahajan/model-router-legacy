@@ -248,8 +248,14 @@ Architecture correction (priority before further feature expansion):
   canonical ACP hash goldens, carrier origin/alias rules, fallback precedence, and
   preserved Go no-policy header isolation. Anthropic effort is an explicit
   unsupported dropped loss, not adapter-conversion parity.
-- [ ] Implement complete keyless bearer compatibility and independent contracts
-  in one flag-admission unit, preserving existing behavior when disabled.
+- [x] Implement complete keyless bearer compatibility and 41 independent
+  contracts in one flag-admission unit. Keyed ingress still rejects the flag;
+  disabled behavior, provider credentials, and session emission stay unchanged.
+  Root regressions fix null-system merging and marked content-shape validation;
+  ACP canonical hashing streams through bounded storage; marked system merges
+  preserve surrogate code units and exact unrelated numbers. Full 518-case
+  external suite, 78 runner units, full eleven-package race suite, vet, and
+  formatting pass. Independent runtime review is pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

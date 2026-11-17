@@ -1,23 +1,25 @@
 # Go bearer_session_compat Contract (M4 design freeze, rev 2)
 
-Status: design-only freeze. No runtime implementation is claimed.
+Status: F1-F8 runtime and 41 independent external contracts are integrated.
+Root regression fixes preserve null message boundaries and validate marked
+Chat content blocks; canonical hashing streams into SHA256 with bounded storage.
+Full 518-case external suite, 78 runner units, eleven-package race suite, vet,
+and formatting pass. Independent runtime review is pending.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` +
 HEAD:router_metadata/__init__.py only (HEAD:gemini.py stable git-show only,
 never working-tree gemini). No live env/creds/cache/log reads.
 Base: local main `183ec16` (root-accepted 477 external + 78 runner + full 11
 race + independent Gemini-source / canonical-capability / catalog / llama /
 local-runtime-mapper / ordinary-chat-responses-named / Gemini-source-off-budget
-reviews). Own only this document. Root must review this freeze BEFORE any
-implementation. No full-M4/parity/production claim.
+reviews). This records the reviewed design and its implementation boundaries.
+No full-M4/parity/production claim.
 
 ## 1. Scope
 
 Freeze `server.bearer_session_compat` as the smallest USEFUL complete F1-F8
-flag-admission unit. Provisional Go rejection
-(`go/internal/config/config.go:789-799`: `=true` always startup-rejected)
-stays until this contract is implemented in one later slice. No unused
-compatibility runtime behind a permanently rejected flag, no partial effort-ignore admitted as
-"complete".
+flag-admission unit. The blanket `=true` startup rejection is replaced by the
+effective-key admission rule below. All enabled behavior ships together;
+there is no unused runtime behind a rejected flag.
 
 ## 2. Source facts (Python HEAD, stable only)
 
@@ -259,7 +261,7 @@ model-name fallback is inferred from partial native facts.
 No other prior unit (canonical-capability render + `PlanEffort` + decode
 scopes already reviewed: 477/78/11 + independent reviews) blocks F1-F8.
 
-## 9. Proof inventory (later slices, hermetic, no live/browsing)
+## 9. Proof inventory (hermetic, no live/browsing)
 
 Config: effective-keys order/env/`none`/`required`/compat-true+keys fail +
 bool-type unit (no env leakage in test). Router: strict regex/case
@@ -287,5 +289,4 @@ sessions keep affinity, no shared state.
   (terminal Go policy, §6); disabled effort header still stripped;
   byte-identity only for untouched bodies; STALE claims (no capabilities /
   no generation / no Go map) removed by this revision.
-- Open choices (genuine facts only): none — next step is root review of
-  THIS freeze before any implementation slice.
+- Open choices: none. Independent runtime review is pending.

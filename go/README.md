@@ -43,8 +43,8 @@ go build -o model-router-go ./cmd/model-router
 Flags `--host`/`--port` override `server.host`/`server.port` (used by the
 conformance runner for ephemeral ports). Shutdown: SIGINT/SIGTERM stops new
 work, allows a bounded drain (10s), then force-closes remaining connections
-and idle upstream pools before exit. Exit codes: 0 ok, 1 config/runtime
-error, 2 flag misuse.
+and idle upstream pools before exit. Exit codes: 0 success, 1 runtime/bind
+failure, 2 config or flag misuse, 3 not ready, 4 offline readiness indeterminate.
 
 Never point this at a config holding real credentials for a quick test: use
 `config.example.toml`-shaped fixtures with dummy keys (see conformance).
@@ -121,9 +121,10 @@ Ingress dispatch on the resolved route:
 `[server]`: `host`, `port`, `auth_mode` (`none`|`required`), `api_keys`,
 `allow_dynamic_routes`, `max_body_bytes`, `max_connections`,
 `max_generations`, `header_read_timeout`, `body_read_timeout`,
-`write_timeout`, `bearer_session_compat` (setting `true` is a **startup rejection**: session
-compatibility helpers remain deferred — see below). `MODEL_ROUTER_API_KEY(S)` env
-fallback mirrors Python.
+`write_timeout`, `bearer_session_compat` (default `false`; `true` requires no
+effective ingress API keys). `MODEL_ROUTER_API_KEY(S)` env fallback mirrors Python.
+`auth_mode = "none"` ignores those environment keys; configured keys still
+conflict with that mode. `auth_mode = "required"` still requires a key.
 
 `[retry]`: `max_attempts` (1–20), `statuses` (only 429/5xx), `connect_errors`,
 `backoff_base`, `backoff_max`, `deadline` (absolute, covering preparation,
@@ -146,8 +147,33 @@ is emitted upstream. With no policy, Go continues to strip native session
 headers (Python currently forwards them on native routes).
 Native bodies retain `prompt_cache_key`; translated bodies consume it only
 when fallback is enabled. Token counting does not perform affinity selection.
-No session store or generated identities are introduced; bearer compatibility
-remains separate and rejected when enabled.
+Affinity has no session store. With `server.bearer_session_compat = true`, Gemini
+generation requests consume `sessionId` and collect exact lowercase UUID4
+`router-session-*` tokens from the reviewed key headers or `?key=`. A nonempty
+`sessionId` becomes an `agy-acp-*` identity using SHA256 over Python-compatible
+`ensure_ascii` JSON string bytes, including lone surrogates. That identity or
+token is the final affinity fallback, after the configured header, native
+sources, and body fallback. Conflicting distinct tokens return 400 even when
+another identity would win. Only the selected identity is emitted, under the
+provider's configured session header.
+
+On Chat generation ingress, an exact marked `Authorization: Bearer router-session-*`
+is consumed and supplies an `x-session-id` candidate only when no reviewed native
+session header is present. Leading plain system messages merge with a blank line;
+null, structured, or named content stops merging. Marked bodies validate minimal
+message shapes. Unmarked bodies retain the existing native behavior.
+
+On Gemini generation ingress only, the compatibility flag also enables
+`x-model-router-reasoning-effort`. The literal must appear in the canonical
+model's normalized, trusted `effort.values`; raw `metadata.router` cannot admit it.
+Native Gemini maps `none` to budget zero and `minimal|low|medium|high` to uppercase
+levels. Other literals or existing body controls return 400. Bridges use the
+shared typed planner and provider strict/lossy policy. Anthropic effort has no
+reviewed Go wire mapping: strict rejects, lossy drops with the loss header.
+Compatibility does not run on reads, token counting, or Responses/Anthropic
+ingress. The effort header is always stripped, including when compatibility is
+disabled. Provider credentials remain the only upstream credential. See the
+[bearer compatibility contract](../docs/go-bearer-session-compat-contract.md).
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
 table, served on `GET /v1/models`), `enabled` (boolean, defaults true), and
@@ -799,9 +825,7 @@ override inbound opt-ins and auth wins last.
   before the endpoint is known, so it carries no ingress envelope; the
   handler-level 503 selects the Anthropic / Gemini / OpenAI envelope by path.
   The synchronous 500ms bounded write is the documented limitation (best
-  effort, not a full non-blocking contract). Bearer
-  `bearer_session_compat=true` is rejected until its harness helpers are implemented
-  (milestone 4).
+  effort, not a full non-blocking contract).
 - Usage accounting is implemented: ordinary tool JSON numbers stay exact (no
   float64 round-trip); standard Anthropic `usage` input/output/cache scalars
   are validated with cumulative accounting (terminal `message_delta` output
@@ -834,16 +858,15 @@ Anthropic↔Responses / Chat↔Gemini / Responses↔Gemini / Anthropic↔Gemini
 matrix are routed for the claimed ordinary text/function-tools scope;
 count_tokens passthrough and raw-listener admission are implemented.
 Remaining: milestones 4–6 (operational parity, tool expansion, cutover).
-Python remains the production baseline: all bridges cover ordinary
-JSON-schema function tools only (no media/reasoning variants,
-no provider-opaque ids or signatures beyond exact preservation of supplied
-call ids, no thought controls), translated responses carry the public model
-name as the downstream model identifier (not native ids), and only the
-reviewed harness paths are covered — no full-feature-matrix or production
-validation is claimed. Also deferred: discovery enrichment;
-bearer-session harness compatibility; reasoning and media/tool variants beyond ordinary function
-tools; search replacement and the harness-native tool matrix; full CLI
-parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
+Python remains the production baseline. Bridges cover ordinary JSON-schema
+function tools; private reasoning output, media variants, and provider-opaque
+signatures remain outside the translated response scope. Supplied call IDs
+are preserved, and translated responses carry the public model name as the
+downstream model identifier. Only the reviewed paths are covered; no full
+feature-matrix or production validation is claimed. Reviewed request effort controls and keyless bearer
+session compatibility are integrated. Further discovery enrichment, reasoning
+and media/tool variants, search replacement, the harness-native tool matrix,
+and full CLI parity remain deferred. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
 and usable readiness rule are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
@@ -871,8 +894,11 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 477 passing external cases and remains the source of the
-count. The suite includes native
+The runner reports 518 passing external cases and remains the source of the
+count. This includes 41 keyless bearer-compatibility contracts. Root regressions
+cover marked-Chat shape/null boundaries, exact surrogate-preserving system
+merges, and streamed canonical session hashing. Independent compatibility
+runtime review is pending. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,
 explicit route dialect overrides, and canonical capability listing/overrides.
