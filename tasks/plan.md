@@ -260,8 +260,10 @@ listing with unknown upstream facts, validated sparse overrides, conflict
 evidence, and snapshot-derived freshness. Initial implementation and 18
 independent HTTP contracts are integrated; the first external run is 359/359,
 with 78 runner units green. Root fixed caller-owned config overrides escaping
-the pinned snapshot; the full eleven-package race suite passes. Acceptance
-is held for closed semantic types and independent review. Reviewed catalog/llama
+the pinned snapshot; the full eleven-package race suite passes. Closed semantic
+types are integrated and independent review is running. Root fixed explicit
+empty lists rendering null; its unit/race and new HTTP regression pass, bringing
+the external inventory to 360. Acceptance remains pending review. Catalog/llama
 capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.

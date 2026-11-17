@@ -178,8 +178,10 @@ Architecture correction (priority before further feature expansion):
   initial implementation and 18 independent fixtures are integrated; the first
   external run passes 359/359 and 78 runner units pass. Root reproduced and
   fixed config overrides escaping pinned snapshot ownership; the full
-  eleven-package race suite passes. Acceptance is held for closed semantic
-  types and independent review. Conflict regressions pin displaced evidence.
+  eleven-package race suite passes. Closed semantic types are integrated;
+  independent review is running. Root also fixed explicit empty lists rendering
+  null; unit/race and a new HTTP regression pass (360 external cases total).
+  Conflict regressions pin displaced evidence. Acceptance remains pending review.
   Source acquisition
   and typed effort mapping are separate followups; bearer compatibility stays
   startup-rejected until its full enabled path is supported and reviewed.
