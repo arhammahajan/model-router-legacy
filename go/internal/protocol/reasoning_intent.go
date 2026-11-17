@@ -2,9 +2,8 @@ package protocol
 
 // ReasoningIntent is the closed validated effort control shared by the
 // OpenAI targets and the Gemini thinking ingress. Absent means no effort
-// was supplied. Named carries the literal effort string (including "none"
-// only via the Chat/Responses constructors for backward compatibility;
-// new Gemini levels never use "none"). Off disables thinking (Gemini
+// was supplied. Named carries a literal effort string; Gemini levels use
+// the reviewed minimal/low/medium/high vocabulary. Off disables thinking (Gemini
 // budget 0, or Chat/Responses "none"). Budget carries an explicit positive
 // thinking budget (Gemini thinkingBudget > 0 only). Private fields prevent
 // forging invalid controls outside the validated constructors.
@@ -24,6 +23,8 @@ const (
 // Path returns the static source path for diagnostics and loss fields.
 func (o EffortOrigin) Path() string {
 	switch o {
+	case ChatEffortOrigin:
+		return "reasoning_effort"
 	case ResponsesEffortOrigin:
 		return "reasoning.effort"
 	case GeminiBudgetOrigin:
@@ -31,7 +32,7 @@ func (o EffortOrigin) Path() string {
 	case GeminiLevelOrigin:
 		return "generationConfig.thinkingConfig.thinkingLevel"
 	default:
-		return "reasoning_effort"
+		return ""
 	}
 }
 
@@ -102,18 +103,16 @@ func NewGeminiBudget(budget int64) (ReasoningIntent, bool) {
 	return ReasoningIntent{}, false
 }
 
-// NewGeminiLevel validates one lowercased Gemini thinking level name and
-// returns the closed Named control with the Gemini level origin. Empty
-// strings are rejected; "none" maps to Off for safety (unreachable from
-// the decoder, which only admits minimal/low/medium/high).
+// NewGeminiLevel accepts the canonical lowercase spellings of the reviewed
+// Gemini level vocabulary. Disable is represented by NewGeminiBudget(0),
+// not a level named "none".
 func NewGeminiLevel(level string) (ReasoningIntent, bool) {
-	if level == "" {
+	switch level {
+	case "minimal", "low", "medium", "high":
+		return ReasoningIntent{kind: KindNamed, level: level, origin: GeminiLevelOrigin}, true
+	default:
 		return ReasoningIntent{}, false
 	}
-	if level == "none" {
-		return ReasoningIntent{kind: KindOff, level: "none", origin: GeminiLevelOrigin}, true
-	}
-	return ReasoningIntent{kind: KindNamed, level: level, origin: GeminiLevelOrigin}, true
 }
 
 // IsPresent reports whether an effort was supplied.
