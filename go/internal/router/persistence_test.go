@@ -15,10 +15,10 @@ func restoreCfg() *config.Config {
 
 func TestRestoreBadSecondLayerLeavesAllUnchanged(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 200); err != nil {
@@ -55,7 +55,7 @@ func TestRestoreBadSecondLayerLeavesAllUnchanged(t *testing.T) {
 
 func TestExportRoundTripsHiddenRows(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "pre-hidden", Upstream: "hidden", Aliases: []string{"pre-alias"}}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
@@ -95,8 +95,8 @@ func TestRestoreStaleSeedUnreadyButResolves(t *testing.T) {
 	if fault != Found || m.Upstream != "m1" {
 		t.Fatalf("restored stale must resolve: %+v %v", m, fault)
 	}
-	if reg.Current().UsableCount() != 1 {
-		// explicit "a" plus restored stale? stale llama never counts.
+	if reg.Current().UsableCount() != 2 {
+		// explicit "a" plus its alias; restored stale never counts.
 		// catalogCfg has explicit a; llama stale adds 0 usable.
 		t.Fatalf("stale must not count: %d", reg.Current().UsableCount())
 	}
@@ -108,14 +108,14 @@ func TestRestoreStaleSeedUnreadyButResolves(t *testing.T) {
 
 func TestLiveFailureRetainsOriginalTime(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 800); err != nil {
 		t.Fatal(err)
 	}
 	// Later failure retains stale with the original time.
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaUnreachableStale, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 900); err != nil {
@@ -128,7 +128,7 @@ func TestLiveFailureRetainsOriginalTime(t *testing.T) {
 
 func TestRestoreRejectsAfterLivePublish(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
 		t.Fatal(err)
 	}
 	err := reg.RestoreCached(DiscoveryInventory{

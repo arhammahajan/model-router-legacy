@@ -20,7 +20,7 @@ func TestLlamaReviewFailedPublishPreservesCachedLayer(t *testing.T) {
 
 	// Failed llama publish (unknown provider) changes neither pointer nor
 	// cached layer: a later catalog publish must still see llama routes.
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"nope": llamaLayer(LlamaReachable, LlamaEntry{Name: "x", Upstream: "x"}),
 	}}, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
@@ -39,7 +39,7 @@ func TestLlamaReviewFailedPublishPreservesCachedLayer(t *testing.T) {
 
 	// Failed llama publish (never-succeeded with entries) also preserves.
 	before = reg.Current()
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaNeverSucceeded, LlamaEntry{Name: "x", Upstream: "x"}),
 	}}, 1000); err == nil {
 		t.Fatal("never-succeeded with entries must fail")
@@ -62,7 +62,7 @@ func TestLlamaReviewFailedCatalogPreservesLlama(t *testing.T) {
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 1000)
 	before := reg.Current()
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "bad", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "bad", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
 		t.Fatal("unknown catalog provider must fail")
 	}
 	if reg.Current() != before {

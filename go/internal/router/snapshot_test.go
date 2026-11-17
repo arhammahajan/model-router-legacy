@@ -61,8 +61,8 @@ func TestDisabledProviderShapedAliasNoDynamicBypass(t *testing.T) {
 
 func TestOmittedEnabledStaysUsable(t *testing.T) {
 	s := New(testConfig())
-	if got := s.UsableCount(); got != 1 {
-		t.Fatalf("usable=%d want 1", got)
+	if got := s.UsableCount(); got != 2 { // enabled a plus its alias
+		t.Fatalf("usable=%d want 2", got)
 	}
 	if !s.Ready() {
 		t.Fatalf("one enabled named route must be ready")

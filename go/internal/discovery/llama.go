@@ -327,7 +327,17 @@ func (w *LlamaWorker) RefreshOnce(ctx context.Context) {
 		Aggregate: agg,
 		Servers:   servers,
 	}); perr != nil {
-		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, total, priorAgg.Failures+1)
+		// Invalid layer: record the failure status while keeping prior
+		// routes, times and facts.
+		failures := priorAgg.Failures + 1
+		w.reg.NoteLlamaFailure(router.SourceEvent{
+			LastSuccess: priorAgg.LastSuccess,
+			LastAttempt: monoPtr(start.Mono),
+			NextAttempt: nextAfter(end.Mono, interval, w.jitter(BackoffCeiling(failures))),
+			Failures:    failures,
+			Err:         w.sanitize(perr.Error()),
+		}, priorEv)
+		log.Printf("llama refresh failed: %v (models=%d failures=%d)", perr, total, failures)
 		w.signalWake()
 		return
 	}

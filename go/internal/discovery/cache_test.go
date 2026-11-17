@@ -80,7 +80,7 @@ func cacheDoc(ident string, cat any, llama map[string]any) map[string]any {
 func TestLoadMissingIncompatibleShapes(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cacheTestConfig(t, dir)
-	_, st, err := LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, wallNow())
+	_, st, err := LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, float64(wallNow()))
 	if err != nil || st.Load != CacheMissing {
 		t.Fatalf("missing: %+v %v", st, err)
 	}
@@ -88,13 +88,13 @@ func TestLoadMissingIncompatibleShapes(t *testing.T) {
 	writeFile(t, cfg.DiscoveryCache.Path, map[string]any{
 		"schema_version": 1, "identity": "x", "catalog": nil, "llama": map[string]any{},
 	})
-	_, st, _ = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, wallNow())
+	_, st, _ = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, float64(wallNow()))
 	if st.Load != CacheIncompatible {
 		t.Fatalf("v1 must be incompatible: %+v", st)
 	}
 	// Trailing data rejects.
 	os.WriteFile(cfg.DiscoveryCache.Path, []byte(`{"schema_version":2,"identity":"i","catalog":null,"llama":{}} trailing`), 0o600)
-	_, st, err = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, wallNow())
+	_, st, err = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, float64(wallNow()))
 	if err == nil || st.Load != CacheInvalid {
 		t.Fatalf("trailing must be invalid: %+v %v", st, err)
 	}
@@ -102,12 +102,12 @@ func TestLoadMissingIncompatibleShapes(t *testing.T) {
 	writeFile(t, cfg.DiscoveryCache.Path, map[string]any{
 		"schema_version": 2, "identity": "i", "catalog": nil, "llama": map[string]any{}, "extra": 1,
 	})
-	_, st, _ = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, wallNow())
+	_, st, _ = LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, float64(wallNow()))
 	if st.Load != CacheIncompatible {
 		t.Fatalf("unknown top key must be incompatible: %+v", st)
 	}
 	// Unknown unit/row/index shapes reject.
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc("i",
 		map[string]any{"succeeded_at": now, "models": []any{}, "extra": 1}, map[string]any{}))
 	if _, st, _ := LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, now); st.Load != CacheInvalid {
@@ -150,7 +150,7 @@ func TestLoadMissingIncompatibleShapes(t *testing.T) {
 func TestFileBoundaryBits(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cacheTestConfig(t, dir)
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc("i", nil, map[string]any{}))
 	// Symlink rejects via O_NOFOLLOW.
 	linkDir := t.TempDir()
@@ -187,7 +187,7 @@ func TestSecretEchoOmittedOnSaveRejectedOnLoad(t *testing.T) {
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
 	// Live publish accepts the secret echo as a route; save must omit it.
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "secret-key-1", Provider: "up", Upstream: "secret-key-1"}}, nil, wallNow()); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "secret-key-1", Provider: "up", Upstream: "secret-key-1"}}, nil, float64(wallNow())); err != nil {
 		// Unknown? "secret-key-1" provider is up, fine.
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestSecretEchoOmittedOnSaveRejectedOnLoad(t *testing.T) {
 		t.Fatalf("unsafe row must be omitted, never rewritten: %v", cat)
 	}
 	// Hand-crafted secret file rejects on restore.
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "secret-key-1", "aliases": []any{}}}}, map[string]any{}))
 	st := store.Restore(context.Background(), nil)
@@ -239,7 +239,7 @@ func TestRoundTripPrefixLocalAliasHidden(t *testing.T) {
 			{Name: "pre-hidden", Upstream: "m1", Aliases: []string{"pre-h2"}},
 		}},
 	}}
-	if err := reg.PublishLlama(layer, wallNow()); err != nil {
+	if err := commitLlamaShim(reg, layer, float64(wallNow())); err != nil {
 		t.Fatal(err)
 	}
 	store := NewCacheStore(cfg, reg)
@@ -280,12 +280,12 @@ func TestRestoreAtomicBadSecondLayer(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
 	before := reg.Current()
 	store := NewCacheStore(cfg, reg)
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "m1", "aliases": []any{}}}},
 		map[string]any{"99": map[string]any{"succeeded_at": now, "models": []any{}}}))
@@ -306,7 +306,7 @@ func TestCanceledStartupNeverPublishes(t *testing.T) {
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "m1", "aliases": []any{}}}},
 		map[string]any{}))
@@ -339,11 +339,11 @@ func TestSingleWriterOrderingAndClose(t *testing.T) {
 	store.beforeReplace = func() {
 		once.Do(func() { <-release })
 	}
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
 	store.NotifyDirty()
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 200); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 200); err != nil {
 		t.Fatal(err)
 	}
 	store.NotifyDirty()
@@ -389,7 +389,7 @@ func TestStalledWriteCloseBounded(t *testing.T) {
 		<-block
 		return createTemp0600(dir, pattern)
 	}
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
 	store.NotifyDirty()
@@ -422,7 +422,7 @@ func TestSeedThenFailureRetains(t *testing.T) {
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity, nil,
 		map[string]any{"0": map[string]any{"succeeded_at": now, "models": []any{
 			map[string]any{"id": "m1", "aliases": []any{}},
@@ -462,7 +462,7 @@ func TestExportCopiesIsolate(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 42); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, 42); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -489,7 +489,7 @@ func TestRotationInvalidates(t *testing.T) {
 	cfg := cacheTestConfig(t, dir)
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "m1", "aliases": []any{}}}}, map[string]any{}))
 	// Flip one credential: rotation must invalidate.

@@ -41,7 +41,7 @@ func finalCatalogAt(t *testing.T, path string) float64 {
 
 func finalPublishCatalog(t *testing.T, reg *router.Registry, at float64) {
 	t.Helper()
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, at); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -270,7 +270,7 @@ func TestFinalReviewNotifyCoalescedAndPostCloseRejected(t *testing.T) {
 func TestFinalReviewRestoreCanceledNeverPublishesLate(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
 	reg := router.NewRegistry(cfg)
-	now := wallNow()
+	now := float64(wallNow())
 	store := NewCacheStore(cfg, reg)
 	before := reg.Current()
 	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(store.identity,
@@ -381,7 +381,7 @@ func TestFinalReviewRestoreHandoffBoundsStalledRead(t *testing.T) {
 // file must not activate any provider in the source worker.
 func TestFinalReviewSeedRetainedOnlyOnAcceptedRestore(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
-	now := wallNow()
+	now := float64(wallNow())
 	reg := router.NewRegistry(cfg)
 	store := NewCacheStore(cfg, reg)
 	lw := NewLlamaWorker(cfg.Llama, reg)
@@ -448,7 +448,7 @@ func TestFinalReviewAliasUTF8CredentialCrossGuards(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cacheTestConfig(t, dir)
 	p := cfg.Llama.Prefix
-	now := wallNow()
+	now := float64(wallNow())
 
 	// File level is prefix-agnostic: raw ids a/b with alias pre-b decode.
 	fwd := map[string]any{"succeeded_at": now, "models": []any{

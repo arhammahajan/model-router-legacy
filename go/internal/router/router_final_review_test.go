@@ -12,10 +12,10 @@ import (
 
 func TestFinalReviewRestoreAtomicLeavesAllUnchanged(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 200); err != nil {
@@ -54,7 +54,7 @@ func TestFinalReviewRestoreAtomicLeavesAllUnchanged(t *testing.T) {
 
 func TestFinalReviewRestoreStartupOnlyRejectsAfterLivePublish(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
 		t.Fatal(err)
 	}
 	before := reg.Current()
@@ -75,7 +75,7 @@ func TestFinalReviewRestoreStartupOnlyRejectsAfterLivePublish(t *testing.T) {
 
 func TestFinalReviewExportCoherentAndIsolated(t *testing.T) {
 	reg := NewRegistry(restoreCfg())
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "pre-hidden", Upstream: "hidden", Aliases: []string{"pre-alias"}}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),

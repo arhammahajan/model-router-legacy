@@ -26,7 +26,7 @@ func llamaCfg() *config.Config {
 
 func publishLlama(t *testing.T, reg *Registry, layer LlamaLayer, at float64) {
 	t.Helper()
-	if err := reg.PublishLlama(layer, at); err != nil {
+	if err := commitLlamaShim(reg, layer, at); err != nil {
 		t.Fatalf("publish llama: %v", err)
 	}
 }
@@ -207,7 +207,7 @@ func TestLlamaModelsOrder(t *testing.T) {
 func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	reg := NewRegistry(llamaCfg())
 	before := reg.Current()
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"nope": llamaLayer(LlamaReachable, LlamaEntry{Name: "x", Upstream: "x"}),
 	}}, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
@@ -215,7 +215,7 @@ func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	if reg.Current() != before {
 		t.Fatal("failed llama publish must not swap the pointer")
 	}
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": {State: LlamaState(9)},
 	}}, 1000); err == nil {
 		t.Fatal("unknown state must fail")
@@ -223,7 +223,7 @@ func TestLlamaPublishRejectsUnknown(t *testing.T) {
 	if reg.Current() != before {
 		t.Fatal("failed llama publish must not swap the pointer")
 	}
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaNeverSucceeded, LlamaEntry{Name: "x", Upstream: "x"}),
 	}}, 1000); err == nil {
 		t.Fatal("never-succeeded with entries must fail")
@@ -271,8 +271,8 @@ func TestCatalogAndLlamaNoLostUpdate(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
-			_ = reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+			_ = commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
+			_ = commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 				"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 				"llama-b": llamaLayer(LlamaNeverSucceeded),
 			}}, 1000)
@@ -298,8 +298,8 @@ func TestCatalogAndLlamaNoLostUpdate(t *testing.T) {
 	if _, _, fault := snap.Resolve("lm"); fault != Found {
 		t.Fatal("llama layer lost")
 	}
-	if got := snap.UsableCount(); got != 3 { // explicit a + lm + cat-1
-		t.Fatalf("usable=%d want 3", got)
+	if got := snap.UsableCount(); got != 4 { // explicit a + a-alias + lm + cat-1
+		t.Fatalf("usable=%d want 4", got)
 	}
 	names := map[string]bool{}
 	for _, m := range snap.Models() {

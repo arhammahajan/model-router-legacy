@@ -19,10 +19,10 @@ func reviewRestoreCfg() *config.Config {
 
 func TestReviewRestoreAtomicBothLayersRollback(t *testing.T) {
 	reg := NewRegistry(reviewRestoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "lm", Upstream: "lm"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 200); err != nil {
@@ -79,7 +79,7 @@ func TestReviewRestoreAtomicBothLayersRollback(t *testing.T) {
 
 func TestReviewRestoreStartupOnlyNoOverwrite(t *testing.T) {
 	reg := NewRegistry(reviewRestoreCfg())
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "c", Provider: "up", Upstream: "c"}}, nil, 10); err != nil {
 		t.Fatal(err)
 	}
 	before := reg.Current()
@@ -101,7 +101,7 @@ func TestReviewTwoPassCanonicalBeforeAlias(t *testing.T) {
 	reg := NewRegistry(reviewRestoreCfg())
 	// Within one server, an alias claimed by an earlier row must lose to a
 	// later canonical: canonicals publish in the first pass.
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "pre-c1", Upstream: "c1", Aliases: []string{"pre-x"}},
 			LlamaEntry{Name: "pre-x", Upstream: "x"},
@@ -117,7 +117,7 @@ func TestReviewTwoPassCanonicalBeforeAlias(t *testing.T) {
 	// A filtered canonical publishes no aliases: an explicit collision on
 	// the canonical suppresses that row's aliases entirely.
 	reg2 := NewRegistry(reviewRestoreCfg())
-	if err := reg2.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg2, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "a", Upstream: "shadowed", Aliases: []string{"pre-leak"}},
 		),
@@ -130,13 +130,13 @@ func TestReviewTwoPassCanonicalBeforeAlias(t *testing.T) {
 	}
 	// Explicit names reserve against both sources; llama wins over catalog.
 	reg3 := NewRegistry(reviewRestoreCfg())
-	if err := reg3.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg3, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "shared", Upstream: "llama-s"}),
 		"llama-b": llamaLayer(LlamaNeverSucceeded),
 	}}, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg3.PublishCatalog([]CatalogEntry{
+	if err := commitCatalogShim(reg3, []CatalogEntry{
 		{Name: "shared", Provider: "up", Upstream: "catalog-s"},
 		{Name: "a", Provider: "up", Upstream: "catalog-shadow"},
 	}, nil, 100); err != nil {
@@ -156,7 +156,7 @@ func TestReviewHiddenRowsStayPerServer(t *testing.T) {
 	reg := NewRegistry(reviewRestoreCfg())
 	// The same upstream on two servers stays hidden per server: the public
 	// list shows one row, but export keeps both server layers.
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable,
 			LlamaEntry{Name: "pre-one", Upstream: "shared", Aliases: []string{"pre-a1"}}),
 		"llama-b": llamaLayer(LlamaReachable,
@@ -180,14 +180,14 @@ func TestReviewHiddenRowsStayPerServer(t *testing.T) {
 
 func TestReviewFreshSuccessOnlyUnitAt(t *testing.T) {
 	reg := NewRegistry(reviewRestoreCfg())
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaReachable, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaReachable, LlamaEntry{Name: "m2", Upstream: "m2"}),
 	}}, 800); err != nil {
 		t.Fatal(err)
 	}
 	// Later: server A fails (stale, retains 800), server B succeeds anew.
-	if err := reg.PublishLlama(LlamaLayer{Servers: map[string]LlamaServerSnapshot{
+	if err := commitLlamaShim(reg, LlamaLayer{Servers: map[string]LlamaServerSnapshot{
 		"llama-a": llamaLayer(LlamaUnreachableStale, LlamaEntry{Name: "m1", Upstream: "m1"}),
 		"llama-b": llamaLayer(LlamaReachable, LlamaEntry{Name: "m2", Upstream: "m2"}),
 	}}, 900); err != nil {
@@ -201,10 +201,10 @@ func TestReviewFreshSuccessOnlyUnitAt(t *testing.T) {
 		t.Fatalf("fresh success must advance only its unit, got %v", got)
 	}
 	// Catalog success replaces (even empty); failure retains by publishing nothing.
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000); err != nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.PublishCatalog(nil, nil, 1100); err != nil {
+	if err := commitCatalogShim(reg, nil, nil, 1100); err != nil {
 		t.Fatal(err)
 	}
 	inv2 := reg.ExportDiscovery()

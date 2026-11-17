@@ -12,7 +12,7 @@ func TestCacheEncoderReservesAllCanonicalNamesBeforeAliases(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
 	s := NewCacheStore(cfg, router.NewRegistry(cfg))
 	inv := router.DiscoveryInventory{Llama: map[string]router.LlamaInventory{
-		cfg.Llama.Servers[0].Name: {SucceededAt: wallNow(), Entries: []router.LlamaEntry{
+		cfg.Llama.Servers[0].Name: {SucceededAt: router.Wall(wallNow()), Entries: []router.LlamaEntry{
 			{Name: "pre-m1", Upstream: "m1", Aliases: []string{"pre-m2", "pre-m1"}},
 			{Name: "pre-m2", Upstream: "m2", Aliases: []string{"pre-free"}},
 		}},
@@ -38,7 +38,7 @@ func TestCachePrefixSeparatesRawIDAndAliasNamespaces(t *testing.T) {
 	reg := router.NewRegistry(cfg)
 	s := NewCacheStore(cfg, reg)
 	inv := router.DiscoveryInventory{Llama: map[string]router.LlamaInventory{
-		cfg.Llama.Servers[0].Name: {SucceededAt: wallNow(), Entries: []router.LlamaEntry{
+		cfg.Llama.Servers[0].Name: {SucceededAt: router.Wall(wallNow()), Entries: []router.LlamaEntry{
 			{Name: "pre-pre-next", Upstream: "pre-next"},
 			{Name: "pre-raw", Upstream: "raw", Aliases: []string{"pre-next"}},
 		}},
@@ -66,7 +66,7 @@ func TestCacheRestoreRejectsForwardFullNameAliasCollision(t *testing.T) {
 	reg := router.NewRegistry(cfg)
 	before := reg.Current()
 	s := NewCacheStore(cfg, reg)
-	unit := map[string]any{"succeeded_at": wallNow(), "models": []any{
+	unit := map[string]any{"succeeded_at": float64(wallNow()), "models": []any{
 		map[string]any{"id": "m1", "aliases": []any{"pre-m2"}},
 		map[string]any{"id": "m2", "aliases": []any{}},
 	}}

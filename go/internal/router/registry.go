@@ -729,6 +729,24 @@ func (r *Registry) NoteCacheWriteErr(err *string) {
 	r.ptr.Store(r.buildSeedLocked())
 }
 
+// NoteLlamaFailure records a rejected fleet publication without touching
+// routes or wall times: the attempted layer was invalid, so only the
+// aggregate status and per-server facts update. Current layers always
+// rebuild, so this never fails.
+func (r *Registry) NoteLlamaFailure(agg SourceEvent, servers map[string]ServerEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	snap, err := buildSnapshot(r.static, r.trustedLlama, r.llamaOrder, r.catE, r.catU, r.llama,
+		r.catEv, agg, servers, r.cacheEv, r.catAt, r.catOK, r.llamaAt)
+	if err != nil {
+		return
+	}
+	r.llamaAggEv = copySourceEvent(agg)
+	r.llamaEv = copyServerEvents(servers)
+	r.livePublished = true
+	r.ptr.Store(snap)
+}
+
 // CatalogEvent returns a copy of the staged catalog source event.
 func (r *Registry) CatalogEvent() SourceEvent {
 	return copySourceEvent(r.Current().cat)

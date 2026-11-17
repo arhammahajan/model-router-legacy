@@ -13,7 +13,7 @@ import (
 func TestCacheCloseFlushesUnstartedOwner(t *testing.T) {
 	cfg := cacheTestConfig(t, t.TempDir())
 	reg := router.NewRegistry(cfg)
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Upstream: "m1", Provider: "up"}}, nil, wallNow()); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Upstream: "m1", Provider: "up"}}, nil, float64(wallNow())); err != nil {
 		t.Fatal(err)
 	}
 	s := NewCacheStore(cfg, reg)

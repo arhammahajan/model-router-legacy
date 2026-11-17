@@ -58,6 +58,18 @@ type LlamaAttempt struct {
 }
 
 // copySourceEvent deep-copies optional mono times.
+// MonoPtr boxes a mono timestamp for event construction.
+func MonoPtr(m Mono) *Mono {
+	v := m
+	return &v
+}
+
+// WallPtr boxes a wall timestamp for event construction.
+func WallPtr(w Wall) *Wall {
+	v := w
+	return &v
+}
+
 func copySourceEvent(e SourceEvent) SourceEvent {
 	out := e
 	if e.LastSuccess != nil {

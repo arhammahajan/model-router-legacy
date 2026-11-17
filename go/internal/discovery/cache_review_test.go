@@ -29,7 +29,7 @@ func TestReviewCacheClosedShapes(t *testing.T) {
 	t.Setenv("MODEL_ROUTER_API_KEYS", "")
 	t.Setenv("MODEL_ROUTER_API_KEY", "")
 	cfg := cacheTestConfig(t, dir)
-	now := wallNow()
+	now := float64(wallNow())
 
 	// Float 2.0 is not the integer 2: Python requires type int. Note:
 	// json.Marshal(2.0) emits "2", so hand-write the document bytes.
@@ -87,7 +87,7 @@ func TestReviewCacheTimeAndIDShapes(t *testing.T) {
 	t.Setenv("MODEL_ROUTER_API_KEYS", "")
 	t.Setenv("MODEL_ROUTER_API_KEY", "")
 	cfg := cacheTestConfig(t, dir)
-	now := wallNow()
+	now := float64(wallNow())
 
 	// Negative times reject (NaN/Inf cannot appear in strict JSON, so
 	// negative stands in for the invalid-time class).
@@ -189,8 +189,8 @@ func TestReviewCacheWrittenFileRestores(t *testing.T) {
 	if len(names) < 2 {
 		t.Fatal("need two llama servers")
 	}
-	now := wallNow()
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, now); err != nil {
+	now := float64(wallNow())
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	layer := router.LlamaLayer{Servers: map[string]router.LlamaServerSnapshot{
@@ -202,7 +202,7 @@ func TestReviewCacheWrittenFileRestores(t *testing.T) {
 			{Name: cfg.Llama.Prefix + "hidden", Upstream: "m1", Aliases: []string{cfg.Llama.Prefix + "h2"}},
 		}},
 	}}
-	if err := reg.PublishLlama(layer, now); err != nil {
+	if err := commitLlamaShim(reg, layer, now); err != nil {
 		t.Fatal(err)
 	}
 	store := NewCacheStore(cfg, reg)
@@ -287,7 +287,7 @@ func TestReviewCacheEncodeSuppressesForwardCollisions(t *testing.T) {
 			{Name: p + "x", Upstream: "x"},
 		}},
 	}}
-	if err := reg.PublishLlama(layer, wallNow()); err != nil {
+	if err := commitLlamaShim(reg, layer, float64(wallNow())); err != nil {
 		t.Fatal(err)
 	}
 	if m, _, fault := reg.Current().Resolve(p + "x"); fault != router.Found || m.Upstream != "x" {
@@ -299,7 +299,7 @@ func TestReviewCacheEncodeSuppressesForwardCollisions(t *testing.T) {
 		t.Fatal("encode must succeed")
 	}
 	// The written file must self-validate: reload it strictly.
-	if _, _, err := validateEncoded(payload, 86400, wallNow(), store.sanitize, cfg); err != nil {
+	if _, _, err := validateEncoded(payload, 86400, float64(wallNow()), store.sanitize, cfg); err != nil {
 		t.Fatalf("encoder wrote a file the reader rejects: %v", err)
 	}
 	if err := os.WriteFile(cfg.DiscoveryCache.Path, payload, 0o600); err != nil {
@@ -321,7 +321,7 @@ func TestReviewCacheEncodeSuppressesForwardCollisions(t *testing.T) {
 			{Name: p + "ok", Upstream: "ok", Aliases: []string{p + "leak2"}},
 		}},
 	}}
-	_ = reg3.PublishLlama(bad, wallNow())
+	_ = commitLlamaShim(reg3, bad, float64(wallNow()))
 	store3 := NewCacheStore(cfg, reg3)
 	payload3, ok := store3.encode(reg3.ExportDiscovery())
 	if !ok {
@@ -475,7 +475,7 @@ func TestReviewCacheFailWriteOmitVsReadReject(t *testing.T) {
 	dir := t.TempDir()
 	store := reviewSanitizerStore(t, dir, "secret-key-1")
 	reg := router.NewRegistry(store.cfg)
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "secret-key-1", Provider: "up", Upstream: "secret-key-1"}}, nil, wallNow()); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "secret-key-1", Provider: "up", Upstream: "secret-key-1"}}, nil, float64(wallNow())); err != nil {
 		t.Fatal(err)
 	}
 	payload, ok := store.encode(reg.ExportDiscovery())
@@ -492,7 +492,7 @@ func TestReviewCacheFailWriteOmitVsReadReject(t *testing.T) {
 	if strings.Contains(string(payload), "secret-key-1") {
 		t.Fatal("payload must not carry the secret in any form")
 	}
-	now := wallNow()
+	now := float64(wallNow())
 	writeFile(t, store.cfg.DiscoveryCache.Path, cacheDoc(store.identity,
 		map[string]any{"succeeded_at": now, "models": []any{map[string]any{"id": "secret-key-1", "aliases": []any{}}}}, map[string]any{}))
 	if st := store.Restore(context.Background(), nil); st.Load != CacheInvalid {
@@ -581,7 +581,7 @@ func TestReviewCacheDigestOnlyNoEnv(t *testing.T) {
 	dir := t.TempDir()
 	store := reviewSanitizerStore(t, dir, "secret-key-1")
 	reg := router.NewRegistry(store.cfg)
-	if err := reg.PublishCatalog([]router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, wallNow()); err != nil {
+	if err := commitCatalogShim(reg, []router.CatalogEntry{{Name: "m1", Provider: "up", Upstream: "m1"}}, nil, float64(wallNow())); err != nil {
 		t.Fatal(err)
 	}
 	payload, ok := store.encode(reg.ExportDiscovery())
@@ -612,7 +612,7 @@ func TestReviewCacheFilesystemReader(t *testing.T) {
 	t.Setenv("MODEL_ROUTER_API_KEYS", "")
 	t.Setenv("MODEL_ROUTER_API_KEY", "")
 	cfg := cacheTestConfig(t, dir)
-	now := wallNow()
+	now := float64(wallNow())
 	// Gzip magic is not JSON: invalid, never sniffed as an archive.
 	os.WriteFile(cfg.DiscoveryCache.Path, []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00}, 0o600)
 	if _, st, _ := LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, now); st.Load != CacheInvalid {

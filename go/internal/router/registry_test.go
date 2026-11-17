@@ -31,7 +31,7 @@ func mustRuleT(match, provider string) config.CatalogRule {
 
 func publish(t *testing.T, reg *Registry, entries []CatalogEntry, unmapped []string, at float64) {
 	t.Helper()
-	if err := reg.PublishCatalog(entries, unmapped, at); err != nil {
+	if err := commitCatalogShim(reg, entries, unmapped, at); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 }
@@ -142,7 +142,7 @@ func TestCatalogUsableAndReady(t *testing.T) {
 func TestPublishRejectsUnknownProvider(t *testing.T) {
 	reg := NewRegistry(catalogCfg())
 	before := reg.Current()
-	if err := reg.PublishCatalog([]CatalogEntry{{Name: "x", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
+	if err := commitCatalogShim(reg, []CatalogEntry{{Name: "x", Provider: "nope", Upstream: "x"}}, nil, 1000); err == nil {
 		t.Fatal("unknown provider must fail")
 	}
 	if reg.Current() != before {
@@ -188,7 +188,7 @@ func TestCurrentNeverNilAndConcurrentPublish(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_ = reg.PublishCatalog([]CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
+			_ = commitCatalogShim(reg, []CatalogEntry{{Name: "cat-1", Provider: "up", Upstream: "cat-1"}}, nil, 1000)
 			snap := reg.Current()
 			if snap == nil {
 				t.Error("Current nil under publication")
