@@ -50,7 +50,8 @@ in `todo.md`; the current work is tracked here and in
   `bash_20250124`, Responses `web_search_preview`, and Gemini `googleSearch`.
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
-  The SearXNG client is in development against a fake service.
+  The standalone SearXNG client passes fake-service tests. Route binding,
+  continuation, and client-facing search events are still open.
 
 ## Release and acceptance
 
