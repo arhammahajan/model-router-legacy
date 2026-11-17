@@ -520,6 +520,11 @@ opaque resource ids.
 Request direction notes: Gemini ingress decodes closed camelCase/snake_case
 spellings with collision refusal; unknown nested members and router-held
 state (`cachedContent`, `continuationToken`) are refused pre-I/O.
+User `inlineData` images in PNG, JPEG, WebP, or GIF translate to Chat image
+data URLs in their original order among text parts. The URL contains the
+original image bytes in standard padded base64. A supplied display name
+produces a loss because Chat has no corresponding field. Image bytes are
+bounded and no URLs are fetched.
 `FunctionResponse.response` is a required object; Chat tool results map to it
 as the exact string form `response.output` (never parsed into structured
 fields). `FunctionResponsePart` accepts only `inlineData`
