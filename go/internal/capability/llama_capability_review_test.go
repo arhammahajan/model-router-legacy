@@ -245,8 +245,8 @@ func TestLlamaCapRevPredictFinalInvalid(t *testing.T) {
 func TestLlamaCapRevNormalizeToolsFalse(t *testing.T) {
 	obs := ExtractLlamaObs(nil, map[string]any{
 		"chat_template_caps": map[string]any{
-			"supports_tools":                true,
-			"supports_tool_calls":           false,
+			"supports_tools":               true,
+			"supports_tool_calls":          false,
 			"supports_parallel_tool_calls": true,
 		},
 	}, "single")
