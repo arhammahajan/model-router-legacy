@@ -45,6 +45,7 @@ type ToolBinding struct {
 type ToolPlan struct {
 	bindings     []ToolBinding
 	byAlias      map[string]ToolIdentity
+	bySource     map[ToolIdentity]string
 	origins      map[string]string
 	declarations []ToolDeclaration
 }
@@ -69,12 +70,8 @@ func (p *ToolPlan) AliasFor(namespace, name string) (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	for _, b := range p.bindings {
-		if b.Source.Namespace == namespace && b.Source.Name == name {
-			return b.Alias, true
-		}
-	}
-	return "", false
+	alias, ok := p.bySource[ToolIdentity{Namespace: namespace, Name: name}]
+	return alias, ok
 }
 
 // SourceFor returns the source identity for a flattened alias.
@@ -178,15 +175,17 @@ func (b *ToolPlanBuilder) SetOrigin(flatPath, origin string) {
 // mutation cannot affect the plan.
 func (b *ToolPlanBuilder) Build() *ToolPlan {
 	bindings := append([]ToolBinding(nil), b.bindings...)
-	byAlias := map[string]ToolIdentity{}
+	byAlias := make(map[string]ToolIdentity, len(bindings))
+	bySource := make(map[ToolIdentity]string, len(bindings))
 	for _, bd := range bindings {
 		byAlias[bd.Alias] = bd.Source
+		bySource[bd.Source] = bd.Alias
 	}
 	origins := map[string]string{}
 	for k, v := range b.origins {
 		origins[k] = v
 	}
-	return &ToolPlan{bindings: bindings, byAlias: byAlias, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...)}
+	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...)}
 }
 
 // RestoreResponse maps flattened upstream tool identities back onto source
