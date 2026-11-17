@@ -313,7 +313,7 @@ func TestCompatChatMergeEdges(t *testing.T) {
 		want int
 	}{
 		{"named stops", `{"messages":[{"role":"system","content":"a","name":"n"},{"role":"system","content":"b"}]}`, 2},
-		{"structured stops", `{"messages":[{"role":"system","content":"a"},{"role":"system","content":["x"]}]}`, 2},
+		{"structured stops", `{"messages":[{"role":"system","content":"a"},{"role":"system","content":[{"type":"text","text":"x"}]}]}`, 2},
 		{"single stays", `{"messages":[{"role":"system","content":"a"},{"role":"user","content":"hi"}]}`, 2},
 		{"nonleading stops", `{"messages":[{"role":"user","content":"q"},{"role":"system","content":"a"},{"role":"system","content":"b"}]}`, 3},
 	} {

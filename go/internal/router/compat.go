@@ -10,8 +10,6 @@ package router
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -64,10 +62,6 @@ var nativeCompatHeaders = []string{
 // bytes. Distinct tokens >1 reject, even against a native winner.
 func PrepareGeminiCompat(hdr http.Header, queryKeys []string, body []byte,
 	published capability.OptionalStringList, target string) (out []byte, fb CompatFallback, effort protocol.ReasoningIntent, rerr *protocol.RouterError) {
-	badSession := func() *protocol.RouterError {
-		return &protocol.RouterError{Status: 400, Code: "invalid_session_id", Msg: "Conflicting public session tokens"}
-	}
-	_ = badSession
 	tokens := map[string]bool{}
 	for name, values := range hdr {
 		if strings.EqualFold(name, "authorization") {
@@ -212,12 +206,6 @@ func finishGeminiEffort(hdr http.Header, effBody []byte, top map[string]json.Raw
 			return nil, CompatFallback{}, protocol.AbsentReasoning(),
 				&protocol.RouterError{Status: 400, Code: protocol.CodeInvalidGeneration, Msg: "Router effort cannot be combined with Gemini thinking controls"}
 		}
-	} else {
-		genObj = map[string]json.RawMessage{}
-		thinkObj := map[string]json.RawMessage{}
-		_ = thinkObj
-		// No generationConfig at all: no controls can be present.
-		_ = genKey
 	}
 	if target == config.DialectGemini {
 		mutated, rerr := mutateNativeThinking(top, genKey, genPresent, level)
@@ -239,8 +227,6 @@ func finishGeminiEffort(hdr http.Header, effBody []byte, top map[string]json.Raw
 // none -> thinkingBudget 0; minimal/low/medium/high -> thinkingLevel UPPER;
 // any other published literal -> 400 with no invented budget.
 func mutateNativeThinking(top map[string]json.RawMessage, genKey string, genPresent bool, level string) ([]byte, *protocol.RouterError) {
-	badGen := &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidGeneration, Msg: "'generationConfig' must be an object"}
-	_ = badGen
 	container := "generationConfig"
 	if genPresent {
 		container = genKey
@@ -364,7 +350,7 @@ func PrepareChatCompat(hdr http.Header, body []byte) (out []byte, hdrOut http.He
 	}
 	rawMsgs, ok := top["messages"]
 	if !ok || string(bytes.TrimSpace(rawMsgs)) == "null" {
-		return body, cloned, nil
+		return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
 	}
 	var msgs []map[string]json.RawMessage
 	dec2 := json.NewDecoder(bytes.NewReader(rawMsgs))
@@ -372,7 +358,7 @@ func PrepareChatCompat(hdr http.Header, body []byte) (out []byte, hdrOut http.He
 	if err := dec2.Decode(&msgs); err != nil || msgs == nil {
 		return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
 	}
-	for i, m := range msgs {
+	for _, m := range msgs {
 		if m == nil {
 			return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
 		}
@@ -382,17 +368,20 @@ func PrepareChatCompat(hdr http.Header, body []byte) (out []byte, hdrOut http.He
 			return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
 		}
 		if err := json.Unmarshal(rawRole, &role); err != nil {
-			_ = i
 			return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
 		}
 		if rawContent, hasContent := m["content"]; hasContent && string(bytes.TrimSpace(rawContent)) != "null" {
 			var s string
 			if err := json.Unmarshal(rawContent, &s); err != nil {
 				// Structured content stops the merge but stays valid.
-				var arr []json.RawMessage
-				var obj map[string]json.RawMessage
-				if json.Unmarshal(rawContent, &arr) != nil && json.Unmarshal(rawContent, &obj) != nil {
-					return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' must be an array of objects"}
+				var arr []map[string]json.RawMessage
+				if json.Unmarshal(rawContent, &arr) != nil {
+					return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' content blocks must be objects"}
+				}
+				for _, block := range arr {
+					if block == nil {
+						return nil, nil, &protocol.RouterError{Status: 400, Code: protocol.CodeInvalidRequest, Msg: "'messages' content blocks must be objects"}
+					}
 				}
 			}
 		}
@@ -407,7 +396,7 @@ func PrepareChatCompat(hdr http.Header, body []byte) (out []byte, hdrOut http.He
 			break
 		}
 		rawContent, ok := m["content"]
-		if !ok {
+		if !ok || string(bytes.TrimSpace(rawContent)) == "null" {
 			break
 		}
 		var s string
@@ -474,219 +463,4 @@ func containsPublished(list []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// canonicalSessionHash parses one raw JSON string value and returns the
-// agy-acp-sha256 identity over the canonical ensure_ascii bytes. empty
-// reports a decoded empty string (select fallback). Malformed JSON strings
-// and invalid UTF8 reject value-free.
-func canonicalSessionHash(raw json.RawMessage) (id string, empty bool, rerr *protocol.RouterError) {
-	bad := func() *protocol.RouterError {
-		return &protocol.RouterError{Status: 400, Code: "invalid_session_id", Msg: "'sessionId' must be a string or null"}
-	}
-	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
-		return "", false, bad()
-	}
-	if !utf8.Valid(raw) {
-		return "", false, bad()
-	}
-	var canon bytes.Buffer
-	canon.WriteByte('"')
-	n := 0
-	i := 1
-	end := len(raw) - 1
-	for i < end {
-		c := raw[i]
-		if c == '"' {
-			return "", false, bad()
-		}
-		if c == '\\' {
-			i++
-			if i >= end {
-				return "", false, bad()
-			}
-			e := raw[i]
-			switch e {
-			case '"':
-				canon.WriteString(`\"`)
-				n++
-			case '\\':
-				canon.WriteString(`\\`)
-				n++
-			case '/':
-				canon.WriteByte('/')
-				n++
-			case 'b':
-				canon.WriteString(`\b`)
-				n++
-			case 'f':
-				canon.WriteString(`\f`)
-				n++
-			case 'n':
-				canon.WriteString(`\n`)
-				n++
-			case 'r':
-				canon.WriteString(`\r`)
-				n++
-			case 't':
-				canon.WriteString(`\t`)
-				n++
-			case 'u':
-				if i+4 >= len(raw) {
-					return "", false, bad()
-				}
-				hexDigits := string(raw[i+1 : i+5])
-				v, ok := parseHex4(hexDigits)
-				if !ok {
-					return "", false, bad()
-				}
-				i += 4
-				if v >= 0xD800 && v <= 0xDBFF {
-					// Possible surrogate pair: look for a following \uXXXX low surrogate.
-					if i+1 < end && raw[i+1] == '\\' && i+2 < end && raw[i+2] == 'u' {
-						if i+6 < len(raw) {
-							lowHex := string(raw[i+3 : i+7])
-							if low, ok := parseHex4(lowHex); ok && low >= 0xDC00 && low <= 0xDFFF {
-								cp := 0x10000 + (v-0xD800)*0x400 + (low - 0xDC00)
-								writeEscaped(&canon, cp)
-								n++
-								i += 6
-								break
-							}
-						}
-					}
-					writeEscaped(&canon, int(v))
-					n++
-				} else {
-					writeEscaped(&canon, int(v))
-					n++
-				}
-			default:
-				return "", false, bad()
-			}
-			i++
-			continue
-		}
-		if c < 0x20 {
-			return "", false, bad()
-		}
-		if c < 0x80 {
-			switch c {
-			case '"':
-				return "", false, bad()
-			case '\\':
-				return "", false, bad()
-			default:
-				if c == 0x7F {
-					canon.WriteString(`\u007f`)
-				} else {
-					canon.WriteByte(c)
-				}
-				n++
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRune(raw[i:end])
-		if r == utf8.RuneError && size <= 1 {
-			return "", false, bad()
-		}
-		writeEscaped(&canon, int(r))
-		n++
-		i += size
-	}
-	canon.WriteByte('"')
-	if n == 0 {
-		return "", true, nil
-	}
-	sum := sha256.Sum256(canon.Bytes())
-	return "agy-acp-" + hex.EncodeToString(sum[:]), false, nil
-}
-
-func parseHex4(s string) (int, bool) {
-	if len(s) != 4 {
-		return 0, false
-	}
-	var v int
-	for i := 0; i < 4; i++ {
-		c := s[i]
-		var d int
-		switch {
-		case c >= '0' && c <= '9':
-			d = int(c - '0')
-		case c >= 'a' && c <= 'f':
-			d = int(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			d = int(c-'A') + 10
-		default:
-			return 0, false
-		}
-		v = v*16 + d
-	}
-	return v, true
-}
-
-// writeEscaped appends one code point in Python json ensure_ascii style:
-// short escapes, \u00xx for other controls and DEL, literals for printable
-// ASCII, \uXXXX for BMP (lowercase hex, lone surrogates preserved) and
-// surrogate pairs for astral planes.
-func writeEscaped(buf *bytes.Buffer, cp int) {
-	switch cp {
-	case 0x08:
-		buf.WriteString(`\b`)
-		return
-	case 0x09:
-		buf.WriteString(`\t`)
-		return
-	case 0x0A:
-		buf.WriteString(`\n`)
-		return
-	case 0x0C:
-		buf.WriteString(`\f`)
-		return
-	case 0x0D:
-		buf.WriteString(`\r`)
-		return
-	case 0x22:
-		buf.WriteString(`\"`)
-		return
-	case 0x5C:
-		buf.WriteString(`\\`)
-		return
-	}
-	if cp < 0x20 || cp == 0x7F {
-		const hexd = "0123456789abcdef"
-		buf.WriteString(`\u00`)
-		buf.WriteByte(hexd[(cp>>4)&0xF])
-		buf.WriteByte(hexd[cp&0xF])
-		return
-	}
-	if cp < 0x80 {
-		buf.WriteByte(byte(cp))
-		return
-	}
-	if cp < 0x10000 {
-		const hexd = "0123456789abcdef"
-		buf.WriteString(`\u`)
-		buf.WriteByte(hexd[(cp>>12)&0xF])
-		buf.WriteByte(hexd[(cp>>8)&0xF])
-		buf.WriteByte(hexd[(cp>>4)&0xF])
-		buf.WriteByte(hexd[cp&0xF])
-		return
-	}
-	// Astral: surrogate pair, lowercase.
-	v := cp - 0x10000
-	hi := 0xD800 + (v >> 10)
-	lo := 0xDC00 + (v & 0x3FF)
-	const hexd = "0123456789abcdef"
-	buf.WriteString(`\u`)
-	buf.WriteByte(hexd[(hi>>12)&0xF])
-	buf.WriteByte(hexd[(hi>>8)&0xF])
-	buf.WriteByte(hexd[(hi>>4)&0xF])
-	buf.WriteByte(hexd[hi&0xF])
-	buf.WriteString(`\u`)
-	buf.WriteByte(hexd[(lo>>12)&0xF])
-	buf.WriteByte(hexd[(lo>>8)&0xF])
-	buf.WriteByte(hexd[(lo>>4)&0xF])
-	buf.WriteByte(hexd[lo&0xF])
 }
