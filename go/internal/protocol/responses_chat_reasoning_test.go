@@ -1,0 +1,286 @@
+package protocol
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/model-router/model-router-go/internal/capability"
+)
+
+// Reverse named-effort: Responses reasoning.effort -> Chat reasoning_effort.
+// Stable source: git show HEAD:model_router/{reasoning,protocol}.py,
+// HEAD:router_metadata/__init__.py (closed reasoning object, effort origin
+// reasoning.effort, summary/generate_summary Responses-only). Hermetic.
+
+func rcCap(t *testing.T, fn func(c *capability.Contract)) capability.Contract {
+	t.Helper()
+	c := capability.Empty("openai-chat")
+	if fn != nil {
+		fn(&c)
+	}
+	c.Normalize()
+	return c
+}
+
+func rcCaps(t *testing.T, fn func(c *capability.Contract)) capability.ReasoningCapabilities {
+	t.Helper()
+	return capability.ReasoningFor(rcCap(t, fn))
+}
+
+func rcPut(t *testing.T, c *capability.Contract, path string, v capability.Value) {
+	t.Helper()
+	s := "review-test"
+	if err := c.Put(path, v, &s, capability.KindOverride); err != nil {
+		t.Fatalf("put %s: %v", path, err)
+	}
+}
+
+func TestRCDecodeEffortExactNoLoss(t *testing.T) {
+	g, losses, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium"}}`), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("decode: %v", rerr)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("exact effort must emit no decode loss: %v", losses)
+	}
+	lvl, ok := g.Reasoning.Level()
+	if !ok || lvl != "medium" {
+		t.Fatalf("intent literal lost: %+v", g.Reasoning)
+	}
+	if got := g.Reasoning.Origin(); got != "reasoning.effort" {
+		t.Fatalf("origin must be source path: %q", got)
+	}
+}
+
+func TestRCDecodeNullEmptyNoControl(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","reasoning":null}`,
+		`{"model":"m","input":"Hi"}`,
+		`{"model":"m","input":"Hi","reasoning":{}}`,
+	} {
+		g, losses, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("null/empty must be absent %s: %v", raw, rerr)
+		}
+		if g.Reasoning.IsPresent() {
+			t.Fatalf("null/empty must be absent: %s %+v", raw, g.Reasoning)
+		}
+		if len(losses) != 0 {
+			t.Fatalf("null/empty must emit no loss: %s %v", raw, losses)
+		}
+	}
+}
+
+func TestRCDecodeMalformedBothModesPreIO(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","reasoning":123}`,
+		`{"model":"m","input":"Hi","reasoning":"medium"}`,
+		`{"model":"m","input":"Hi","reasoning":[1]}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":123}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":true}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":null}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":""}}`,
+		`{"model":"m","input":"Hi","reasoning":{"summary":null}}`,
+		`{"model":"m","input":"Hi","reasoning":{"generate_summary":123}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":"medium","bogus":1}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":"medium","summary":null}}`,
+	} {
+		g, losses, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil || rerr.Status != 400 {
+			t.Fatalf("malformed must 400 pre-IO: %s got gen=%v losses=%v err=%v", raw, g, losses, rerr)
+		}
+		if len(losses) != 0 {
+			t.Fatalf("malformed must not produce losses: %s %v", raw, losses)
+		}
+	}
+}
+
+func TestRCDecodeSummariesRetainRefusalBothModes(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","reasoning":{"summary":"detailed"}}`,
+		`{"model":"m","input":"Hi","reasoning":{"generate_summary":"auto"}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":"medium","summary":"detailed"}}`,
+		`{"model":"m","input":"Hi","reasoning":{"effort":"medium","generate_summary":"auto"}}`,
+	} {
+		_, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits())
+		if rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidGeneration {
+			t.Fatalf("summary must retain hard refusal: %s got %v", raw, rerr)
+		}
+		// Other destinations retain the same hard refusal for effort.
+		for _, dec := range []func([]byte, Limits) (*Generation, []Loss, *RouterError){
+			DecodeResponsesForAnthropic, DecodeResponsesForGemini,
+		} {
+			_, _, rerr2 := dec([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium"}}`), DefaultLimits())
+			if rerr2 == nil || rerr2.Status != 400 || rerr2.Code != CodeInvalidGeneration {
+				t.Fatalf("other dest must retain refusal: %s got %v", raw, rerr2)
+			}
+		}
+	}
+}
+
+func TestRCPlannerSupportedFalseNoneExact(t *testing.T) {
+	c := capability.Empty("openai-chat")
+	rcPut(t, &c, "reasoning.supported", capability.BoolValue(false))
+	c.Normalize()
+	caps := capability.ReasoningFor(c)
+	none, _ := NewResponsesEffort("none")
+	planned, losses := PlanNamedEffort(none, caps, false)
+	if len(losses) != 0 || planned.IsPresent() {
+		t.Fatalf("supported=false+none must strip exactly: %+v %v", planned, losses)
+	}
+	named, _ := NewResponsesEffort("medium")
+	_, losses = PlanNamedEffort(named, caps, false)
+	if len(losses) != 1 || losses[0].Field != "reasoning.effort" || losses[0].Action != "dropped" {
+		t.Fatalf("supported=false named must drop with origin: %v", losses)
+	}
+	if strings.Contains(losses[0].Reason, "medium") {
+		t.Fatalf("diagnostic must be value-free: %v", losses[0])
+	}
+}
+
+func TestRCPlannerNoneGatingToggleEffortEnum(t *testing.T) {
+	none, _ := NewResponsesEffort("none")
+	unknown := capability.ReasoningFor(capability.Empty("openai-chat"))
+	planned, losses := PlanNamedEffort(none, unknown, false)
+	if len(losses) != 0 {
+		t.Fatalf("unknown none must be neutral: %v", losses)
+	}
+	if eff, ok := planned.Effort(); !ok || eff != "none" {
+		t.Fatalf("unknown none must emit literal none: %+v", planned)
+	}
+	cT := capability.Empty("openai-chat")
+	rcPut(t, &cT, "reasoning.toggle.supported", capability.BoolValue(false))
+	cT.Normalize()
+	if _, losses := PlanNamedEffort(none, capability.ReasoningFor(cT), false); len(losses) != 1 {
+		t.Fatalf("toggle=false none must drop: %v", losses)
+	}
+	cE := capability.Empty("openai-chat")
+	rcPut(t, &cE, "reasoning.effort.supported", capability.BoolValue(false))
+	cE.Normalize()
+	_, losses = PlanNamedEffort(none, capability.ReasoningFor(cE), false)
+	if len(losses) != 1 || !strings.Contains(losses[0].Reason, "cannot express") {
+		t.Fatalf("effort=false none must drop as inexpressible: %v", losses)
+	}
+	vals, _ := capability.StringListValue([]string{"low", "medium"})
+	cN := capability.Empty("openai-chat")
+	rcPut(t, &cN, "reasoning.effort.values", vals)
+	cN.Normalize()
+	if _, losses := PlanNamedEffort(none, capability.ReasoningFor(cN), false); len(losses) != 1 {
+		t.Fatalf("enum-without-none must drop: %v", losses)
+	}
+	vals2, _ := capability.StringListValue([]string{"low", "none"})
+	cY := capability.Empty("openai-chat")
+	rcPut(t, &cY, "reasoning.effort.values", vals2)
+	cY.Normalize()
+	if planned, losses := PlanNamedEffort(none, capability.ReasoningFor(cY), false); len(losses) != 0 || !planned.IsPresent() {
+		t.Fatalf("enum-with-none must be exact: %+v %v", planned, losses)
+	}
+}
+
+func TestRCPlannerNamedGatesNoClamp(t *testing.T) {
+	intent, _ := NewResponsesEffort("medium")
+	unknown := capability.ReasoningFor(capability.Empty("openai-chat"))
+	planned, losses := PlanNamedEffort(intent, unknown, false)
+	if len(losses) != 0 {
+		t.Fatalf("unknown must pass neutral: %v", losses)
+	}
+	if eff, _ := planned.Effort(); eff != "medium" {
+		t.Fatalf("literal must be preserved: %+v", planned)
+	}
+	cE := capability.Empty("openai-chat")
+	rcPut(t, &cE, "reasoning.effort.supported", capability.BoolValue(false))
+	cE.Normalize()
+	if _, losses := PlanNamedEffort(intent, capability.ReasoningFor(cE), false); len(losses) != 1 {
+		t.Fatalf("effort=false must drop: %v", losses)
+	}
+	emptyVals, _ := capability.StringListValue([]string{})
+	cK := capability.Empty("openai-chat")
+	rcPut(t, &cK, "reasoning.effort.values", emptyVals)
+	cK.Normalize()
+	emptyCaps := capability.ReasoningFor(cK)
+	if !emptyCaps.EffortValues.Set {
+		t.Fatalf("known-empty must stay set")
+	}
+	if _, losses := PlanNamedEffort(intent, emptyCaps, false); len(losses) != 1 {
+		t.Fatalf("known-empty must drop: %v", losses)
+	}
+	vals, _ := capability.StringListValue([]string{"low", "medium"})
+	cM := capability.Empty("openai-chat")
+	rcPut(t, &cM, "reasoning.effort.values", vals)
+	cM.Normalize()
+	caps := capability.ReasoningFor(cM)
+	good, _ := NewResponsesEffort("medium")
+	if _, losses := PlanNamedEffort(good, caps, false); len(losses) != 0 {
+		t.Fatalf("known value must be exact: %v", losses)
+	}
+	bad, _ := NewResponsesEffort("high")
+	_, losses = PlanNamedEffort(bad, caps, false)
+	if len(losses) != 1 {
+		t.Fatalf("unknown value must drop: %v", losses)
+	}
+	minimal, _ := NewResponsesEffort("minimal")
+	pMin, losses := PlanNamedEffort(minimal, caps, false)
+	if len(losses) != 1 || pMin.IsPresent() {
+		t.Fatalf("minimal must drop, never become low: %+v %v", pMin, losses)
+	}
+	if strings.Contains(losses[0].Reason, "minimal") {
+		t.Fatalf("diagnostic must be value-free: %v", losses[0])
+	}
+}
+
+func TestRCEncoderEmitsChatWire(t *testing.T) {
+	for _, lvl := range []string{"minimal", "low", "medium", "high", "none"} {
+		g, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"`+lvl+`"}}`), DefaultLimits())
+		if rerr != nil {
+			t.Fatalf("decode %s: %v", lvl, rerr)
+		}
+		caps := capability.ReasoningFor(capability.Empty("openai-chat"))
+		planned, losses := PlanNamedEffort(g.Reasoning, caps, false)
+		if len(losses) != 0 {
+			t.Fatalf("unknown must be exact for %s: %v", lvl, losses)
+		}
+		out, rerr := EncodeChatRequest(g, planned, "up")
+		if rerr != nil {
+			t.Fatalf("encode %s: %v", lvl, rerr)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(out, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["reasoning_effort"] != lvl {
+			t.Fatalf("wire must carry reasoning_effort %q: %s", lvl, out)
+		}
+		if _, has := body["reasoning"]; has {
+			t.Fatalf("must not emit Responses field on Chat wire: %s", out)
+		}
+	}
+}
+
+func TestRCPlannerLlamaRetainsLoss(t *testing.T) {
+	intent, _ := NewResponsesEffort("medium")
+	caps := capability.ReasoningFor(capability.Empty("openai-chat"))
+	planned, losses := PlanNamedEffort(intent, caps, true)
+	if len(losses) != 1 || losses[0].Field != "reasoning.effort" || planned.IsPresent() {
+		t.Fatalf("llama named must retain diagnosed loss: %+v %v", planned, losses)
+	}
+	none, _ := NewResponsesEffort("none")
+	pNone, lNone := PlanNamedEffort(none, caps, true)
+	if len(lNone) != 0 || !pNone.IsPresent() {
+		t.Fatalf("llama none currently emits (unreachable via inventory): %+v %v", pNone, lNone)
+	}
+}
+
+func TestRCOriginClosed(t *testing.T) {
+	chat, _ := NewChatEffort("medium")
+	if chat.Origin() != "reasoning_effort" {
+		t.Fatalf("chat origin: %q", chat.Origin())
+	}
+	resp, _ := NewResponsesEffort("medium")
+	if resp.Origin() != "reasoning.effort" {
+		t.Fatalf("responses origin: %q", resp.Origin())
+	}
+	if ChatEffortOrigin.Path() != "reasoning_effort" || ResponsesEffortOrigin.Path() != "reasoning.effort" {
+		t.Fatalf("origin paths must be static closed values")
+	}
+}

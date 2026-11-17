@@ -58,7 +58,7 @@ func TestResponsesDecodeArrayInputWithHistory(t *testing.T) {
 	if g.Messages[2].Results[0].Content != "4" {
 		t.Fatalf("bad result: %+v", g.Messages[2].Results)
 	}
-	out, rerr := EncodeChatRequest(g, "upstream-model")
+	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -88,7 +88,7 @@ func TestResponsesDecodeForcedChoiceWire(t *testing.T) {
 		"parameters":{"type":"object","properties":{"city":{"type":"string"}}}}],
 		"tool_choice":{"type":"function","name":"get_weather"},
 		"parallel_tool_calls":false}`)
-	out, rerr := EncodeChatRequest(g, "upstream")
+	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -128,7 +128,7 @@ func TestResponsesDecodeEmptyArgsPreserved(t *testing.T) {
 	if string(g.Messages[0].ToolCalls[0].Arguments) != "{}" {
 		t.Fatalf("empty args vanished: %s", g.Messages[0].ToolCalls[0].Arguments)
 	}
-	out, rerr := EncodeChatRequest(g, "upstream")
+	out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
 	if rerr != nil {
 		t.Fatalf("encode failed: %v", rerr)
 	}
@@ -182,13 +182,19 @@ func TestResponsesDecodeImageLossAndFileRefusal(t *testing.T) {
 }
 
 func TestResponsesStatelessRefusals(t *testing.T) {
+	// Note (reverse named-effort vertical): reasoning.effort for the Chat
+	// destination is no longer a stateless refusal; it decodes into the
+	// closed Responses-origin intent and is planned like the forward unit.
+	// Source: reasoning.py emit_effort + effort branch (Chat<->Responses same
+	// enum exact) and protocol.py closed reasoning{effort,summary,
+	// generate_summary}. Summaries and other-destination effort still refuse
+	// (see TestRCDecodeSummariesRetainRefusalBothModes).
 	cases := []string{
 		`{"model":"m","input":"Hi","previous_response_id":"resp_1"}`,
 		`{"model":"m","input":"Hi","conversation":"conv_1"}`,
 		`{"model":"m","input":"Hi","conversation":{"id":"conv_1"}}`,
 		`{"model":"m","input":"Hi","prompt":{"id":"pmpt_1"}}`,
 		`{"model":"m","input":"Hi","background":true}`,
-		`{"model":"m","input":"Hi","reasoning":{"effort":"high"}}`,
 		`{"model":"m","input":"Hi","metadata":{"k":"v"}}`,
 	}
 	for _, raw := range cases {
@@ -442,7 +448,7 @@ func TestResponsesDecodeStrictExplicitRetained(t *testing.T) {
 		if g.Tools[0].Strict == nil || *g.Tools[0].Strict != tc.want {
 			t.Fatalf("explicit strict not retained for %s: %+v", tc.raw, g.Tools[0])
 		}
-		out, rerr := EncodeChatRequest(g, "upstream")
+		out, rerr := EncodeChatRequest(g, AbsentNamedEffort(), "upstream")
 		if rerr != nil {
 			t.Fatalf("encode failed: %v", rerr)
 		}
