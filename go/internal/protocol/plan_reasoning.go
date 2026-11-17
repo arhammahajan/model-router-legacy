@@ -6,7 +6,7 @@ import (
 
 // PlannedEffort is the closed typed target shared by both OpenAI effort
 // bridges. Absent means nothing is emitted. Named carries the literal
-// effort string for ordinary/Strata rendering as reasoning_effort
+// effort string for ordinary/Strata rendering as reasoning.effort
 // (Responses) or reasoning_effort (Chat). Off renders the llama native
 // chat_template_kwargs toggle; Budget renders the exact llama thinking
 // budget. Encoders alone choose the wire members: the Chat encoder renders
@@ -127,7 +127,7 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model cannot disable thinking")}
 		}
 		if llama {
-			return OffEffortTarget(), nil
+			return planLlamaEffort(intent)
 		}
 		if caps.EffortSupported != nil && !*caps.EffortSupported {
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model's known effort values cannot express 'none'")}
@@ -145,12 +145,23 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "effort is outside the model's known values")}
 	}
 	if llama {
-		if budget, ok := capability.LlamaBudget(level); ok {
-			return BudgetEffortTarget(budget), nil
-		}
-		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "llama.cpp has no control for this effort level")}
+		return planLlamaEffort(intent)
 	}
 	return NamedEffortTarget(level), nil
+}
+
+func planLlamaEffort(intent ReasoningIntent) (PlannedEffort, []Loss) {
+	level, _ := intent.Level()
+	mapped, ok := capability.MapLlamaEffort(level)
+	if ok {
+		switch mapped.Kind {
+		case capability.LlamaMapDisable:
+			return OffEffortTarget(), nil
+		case capability.LlamaMapBudget:
+			return BudgetEffortTarget(mapped.Budget), nil
+		}
+	}
+	return AbsentEffort(), []Loss{droppedEffortLoss(intent.Origin(), "llama.cpp has no control for this effort level")}
 }
 
 func containsEffort(list []string, want string) bool {

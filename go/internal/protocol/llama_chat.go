@@ -45,32 +45,28 @@ func ApplyLlamaNative(body []byte) ([]byte, bool) {
 		// Null, non-string, empty or malformed: consumed, no control.
 		return remarshalNative(top, body)
 	}
-	if _, ok := mapNativeLevel(level, top); !ok {
-		// Unknown or max: consumed, no control, no loss.
-		return remarshalNative(top, body)
-	}
+	applyNativeLevel(level, top)
 	return remarshalNative(top, body)
 }
 
-// mapNativeLevel applies one recognized literal level to the body members.
-func mapNativeLevel(level string, top map[string]json.RawMessage) (bool, bool) {
-	// Recognized levels only; unknown names report false.
-	if level == "none" {
-		applyNativeNone(top)
-		return true, true
-	}
-	budget, ok := capability.LlamaBudget(level)
+// applyNativeLevel renders the shared literal mapper result. Native policy
+// consumes unknown names without a diagnostic; translated policy reports them.
+func applyNativeLevel(level string, top map[string]json.RawMessage) {
+	mapped, ok := capability.MapLlamaEffort(level)
 	if !ok {
-		return false, false
+		return
 	}
-	if _, has := top["thinking_budget_tokens"]; !has {
-		raw, err := json.Marshal(budget)
-		if err != nil {
-			return false, false
+	switch mapped.Kind {
+	case capability.LlamaMapDisable:
+		applyNativeNone(top)
+	case capability.LlamaMapBudget:
+		if _, has := top["thinking_budget_tokens"]; !has {
+			raw, err := json.Marshal(mapped.Budget)
+			if err == nil {
+				top["thinking_budget_tokens"] = raw
+			}
 		}
-		top["thinking_budget_tokens"] = raw
 	}
-	return true, true
 }
 
 // applyNativeNone merges the disable-thinking default into

@@ -18,7 +18,10 @@
 // max, non-string and null efforts are consumed without adding controls.
 package capability
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // LocalRuntime is the closed server engine kind. Unobserved means no live
 // probe (or restore) has established an engine; it never becomes non-local.
@@ -49,7 +52,10 @@ func LocalEngine(props map[string]any) LocalRuntime {
 		build, _ = props["build_info"].(string)
 	}
 	first := ""
-	if fields := strings.Fields(build); len(fields) > 0 {
+	if fields := strings.FieldsFunc(build, func(r rune) bool {
+		// Python str.split also treats the four information separators as whitespace.
+		return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
+	}); len(fields) > 0 {
 		first = strings.ToLower(fields[0])
 	}
 	if first == "strata" || first == "polystrata" {
