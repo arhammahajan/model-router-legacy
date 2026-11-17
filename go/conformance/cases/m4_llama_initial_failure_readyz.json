@@ -18,7 +18,7 @@
   },
   "client_body": {
    "paths": {
-    "status": "not ready"
+    "status": "not_ready"
    }
   }
  },
