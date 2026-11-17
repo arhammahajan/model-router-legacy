@@ -79,3 +79,11 @@ func TestNamespaceDescriptionHasExplicitLoss(t *testing.T) {
 		t.Fatalf("group description must surface as a loss: %v %v", err, losses)
 	}
 }
+
+func TestNamespaceChildValidationUsesSourcePath(t *testing.T) {
+	body := []byte(`{"model":"m","input":"Hi","tools":[{"type":"namespace","name":"n","tools":[{"type":"function","name":"f","parameters":[]}]}]}`)
+	_, _, err := DecodeResponsesRequest(body, DefaultLimits())
+	if err == nil || err.Msg != "'tools[0].tools[0].parameters' must be a JSON object" {
+		t.Fatalf("child schema errors must point to the original field: %v", err)
+	}
+}

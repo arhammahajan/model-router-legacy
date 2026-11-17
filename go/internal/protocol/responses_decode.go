@@ -312,19 +312,7 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 			if !hasOrigin {
 				origin = flatPath
 			}
-			// Route losses through the static source path so
-			// namespace children report tools[i].tools[j].
-			originLose := func(field, reason string, approx bool) {
-				if field == flatPath {
-					field = origin
-				} else if strings.HasPrefix(field, flatPath+".") {
-					field = origin + strings.TrimPrefix(field, flatPath)
-				} else if strings.HasPrefix(field, flatPath+"[") {
-					field = origin + strings.TrimPrefix(field, flatPath)
-				}
-				lose(field, reason, approx)
-			}
-			def, rerr := decodeResponsesToolForDest(i, item, originLose, lim, dest)
+			def, rerr := decodeResponsesToolForDest(origin, item, lose, lim, dest)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
@@ -1272,12 +1260,6 @@ func decodeResponsesArguments(prefix string, raw json.RawMessage, lim Limits) (j
 	return json.RawMessage(compact.Bytes()), nil
 }
 
-// decodeResponsesTool validates one ordinary function tool definition for
-// the Chat destination. Any other tool type has no Chat bridge mapping.
-func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolDef, *RouterError) {
-	return decodeResponsesToolForDest(i, item, lose, lim, responsesDestChat)
-}
-
 // decodeResponsesToolForDest validates the shared ordinary-function-tool
 // shape once and applies only the small destination strict policy: omitted
 // or null strict is a diagnosed loss for all three destinations, explicit
@@ -1285,8 +1267,7 @@ func decodeResponsesTool(i int, item map[string]json.RawMessage, lose func(strin
 // for Anthropic where strict guarantees are not reviewed, and diagnosed as
 // a loss for Gemini where FunctionDeclarations carry no strict guarantee.
 // Strictness is never silently weakened.
-func decodeResponsesToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest responsesDestination) (*ToolDef, *RouterError) {
-	prefix := fmt.Sprintf("tools[%d]", i)
+func decodeResponsesToolForDest(prefix string, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest responsesDestination) (*ToolDef, *RouterError) {
 	for k := range item {
 		switch k {
 		case "type", "name", "description", "parameters", "strict":
