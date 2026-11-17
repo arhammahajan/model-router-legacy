@@ -1,6 +1,6 @@
 # Go Operational Read-Paths Contract (M4 next slice)
 
-Status: design only. Freezes the smallest coherent read-path slice after
+Status: held for root corrections below. Proposes the next read-path slice after
 reviewed catalog/llama/persistence (`919bbc4`). No code changed here.
 
 Scope: authenticated `GET /diagnostics` with the **existing Python schema**,
@@ -215,3 +215,29 @@ times retained map keyed by URL vs generated provider name -> follow Go
 `llamaOrder` (provider) with URL in `ServerStatus.URL`; CLI online-check
 bound per source -> reuse startup bounds (`catalogBound`,
 `LlamaFleetBound`), no shared bound.
+
+## 8. Root review — required corrections before implementation
+
+- Python `_load_discovery_cache` does publish `expired_sources` in cache status
+  (`discovery.py:613-614`). Keep the count there; it is never a llama `cached` flag.
+  Cache load/write status must join the pinned registry report; do not read the
+  mutable store piecemeal or leave write failures log-only.
+- `_llama_mode` is exactly `single|legacy|router|llama-swap` (`:104-113`);
+  `strata` is an engine, not a mode. Per-server `stale` is retained-on-failure,
+  false on initial failure; aggregate refresh stale is computed differently.
+- Readiness/provider `enabled_routes` count effective named map keys, including
+  aliases (`:1449-1458,1496-1499`); diagnostic `models` counts public canonicals.
+  Preserve reservations/precedence without using `Models()` as the route count.
+- Store events/times/provenance only; derive age/stale at one captured read-time
+  monotonic sample, never freeze ages in a snapshot. Brand wall/mono values and
+  model absent times explicitly. Draw jitter once per attempt; publish and
+  schedule that exact deadline, including manual-refresh wakeup semantics.
+- Remove duplicate mutable worker counters rather than deprecating mirrors;
+  existing accessor methods may become thin snapshot selectors. Cache status
+  is also registry-owned, with no worker/store locks held by read handlers.
+- A mixed-result llama fleet advances successful server times, but aggregate
+  refresh is failed when any server fails. Restored llama aggregate refresh has
+  no last-success even when per-server restored times exist. Do not synthesize it.
+- Freeze typed source-publication/status APIs, cache-writer status events, and
+  restore-status seeding as one coherent model, not a parallel reporting store.
+  Keep cache writes off network Stop/drain paths and no metadata/enrichment creep.
