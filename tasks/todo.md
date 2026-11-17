@@ -100,6 +100,9 @@ Architecture correction (priority before further feature expansion):
 - [x] Independent review of the legacy header config/transport/snapshot boundary
   accepted with no findings; adversarial config and transport probes integrated
   and verified with race detection.
+- [ ] Redundant legacy endpoint/timeout alias slice: implementation and
+  independent external contracts delegated. Accept equivalence only; divergent
+  routes/timeouts remain startup errors and provider runtime state stays single.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

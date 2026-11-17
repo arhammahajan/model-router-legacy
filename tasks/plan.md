@@ -212,7 +212,9 @@ Endpoint overrides, SDK controls, YAML, and per-route dialect remain separate.
 The header-only legacy provider slice is integrated: translated-only header
 precedence, default adapter spelling, explicit unsupported-kwargs rejections,
 single-credential/session isolation, and defensive snapshot copies. Independent
-boundary review is pending. The current accepted suite is 245 external cases plus 78 runner units; the
+boundary review is accepted with no findings. Redundant endpoint/timeout aliases
+are the next slice; equivalent values only, with divergence rejected at startup.
+The current accepted suite is 245 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
