@@ -227,6 +227,7 @@ func TestResponsesCustomMalformedWrapper(t *testing.T) {
 	gen, _ := mustDecodeResponsesCustom(t, respCustomTextReq, responsesDestChat)
 	for name, args := range map[string]string{
 		"extra key":      `{"content":"hi","extra":1}`,
+		"duplicate key":  `{"content":"first","\u0063ontent":"second"}`,
 		"non-string":     `{"content":17}`,
 		"empty object":   `{}`,
 		"array":          `[1]`,
@@ -278,9 +279,9 @@ func TestResponsesCustomStreamRestoreOrderTruncation(t *testing.T) {
 	args0, _ := json.Marshal(map[string]string{"content": "first"})
 	args1 := `{"q":"second"}`
 	chunks := []string{
-		nsChatChunk(`{"tool_calls":[{"index":0,"id":"call_c","type":"function","function":{"name":"patch","arguments":` + respCustomQuote(string(args0[:5])) + `}}]}`, ""),
+		nsChatChunk(`{"tool_calls":[{"index":0,"id":"call_c","type":"function","function":{"name":"patch","arguments":`+respCustomQuote(string(args0[:5]))+`}}]}`, ""),
 		nsChatChunk(`{"tool_calls":[{"index":1,"id":"call_f","type":"function","function":{"name":"ghost","arguments":"{}"}}]}`, ""),
-		nsChatChunk(`{"tool_calls":[{"index":0,"function":{"arguments":` + respCustomQuote(string(args0[5:])) + `}}]}`, ""),
+		nsChatChunk(`{"tool_calls":[{"index":0,"function":{"arguments":`+respCustomQuote(string(args0[5:]))+`}}]}`, ""),
 		nsChatChunk(`{}`, "tool_calls"),
 		nsChatUsage(),
 		"[DONE]",
@@ -295,9 +296,9 @@ func TestResponsesCustomStreamRestoreOrderTruncation(t *testing.T) {
 	lookupArgs := `{"q":"hi"}`
 	patchArgs, _ := json.Marshal(map[string]string{"content": "xyz"})
 	mixed := []string{
-		nsChatChunk(`{"tool_calls":[{"index":0,"id":"call_f","type":"function","function":{"name":"lookup","arguments":"` + strings.ReplaceAll(lookupArgs, `"`, `\"`) + `"}}]}`, ""),
-		nsChatChunk(`{"tool_calls":[{"index":1,"id":"call_c","type":"function","function":{"name":"patch","arguments":` + respCustomQuote(string(patchArgs[:8])) + `}}]}`, ""),
-		nsChatChunk(`{"tool_calls":[{"index":1,"function":{"arguments":` + respCustomQuote(string(patchArgs[8:])) + `}}]}`, ""),
+		nsChatChunk(`{"tool_calls":[{"index":0,"id":"call_f","type":"function","function":{"name":"lookup","arguments":"`+strings.ReplaceAll(lookupArgs, `"`, `\"`)+`"}}]}`, ""),
+		nsChatChunk(`{"tool_calls":[{"index":1,"id":"call_c","type":"function","function":{"name":"patch","arguments":`+respCustomQuote(string(patchArgs[:8]))+`}}]}`, ""),
+		nsChatChunk(`{"tool_calls":[{"index":1,"function":{"arguments":`+respCustomQuote(string(patchArgs[8:]))+`}}]}`, ""),
 		nsChatChunk(`{}`, "tool_calls"),
 		nsChatUsage(),
 		"[DONE]",
@@ -549,5 +550,26 @@ func TestResponsesCustomNativePathUnchanged(t *testing.T) {
 	}
 	if gen.ToolPlan.HasEmulatedCustom() {
 		t.Fatalf("native plan must not emulate")
+	}
+}
+
+func TestResponsesCustomCompleteKeepsMixedChatCallOrder(t *testing.T) {
+	gen, _ := mustDecodeResponsesCustom(t, respCustomTextReq, responsesDestChat)
+	raw := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"custom_first","type":"function","function":{"name":"patch","arguments":"{\"content\":\"one\"}"}},{"id":"function_second","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	out, err := TranslateChatJSONToResponsesWithPlan([]byte(raw), "public", DefaultLimits(), gen.ToolPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Output []struct {
+			Type   string `json:"type"`
+			CallID string `json:"call_id"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Output) != 2 || body.Output[0].Type != "custom_tool_call" || body.Output[0].CallID != "custom_first" || body.Output[1].CallID != "function_second" {
+		t.Fatalf("output must preserve the source call order: %s", out)
 	}
 }

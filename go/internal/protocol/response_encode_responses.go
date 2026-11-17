@@ -47,8 +47,7 @@ func EncodeResponsesResponse(resp Response, publicModel string) ([]byte, *Router
 func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterError) {
 	if resp.Source == DialectChat {
 		var texts, refusals []string
-		var calls []ToolCallItem
-		var customs []CustomCallItem
+		var calls []any
 		for _, it := range resp.Items {
 			switch v := it.(type) {
 			case TextItem:
@@ -56,14 +55,14 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 			case RefusalItem:
 				refusals = append(refusals, v.Text)
 			case ToolCallItem:
-				calls = append(calls, v)
+				calls = append(calls, responsesFunctionOutput(v, itemStatus))
 			case CustomCallItem:
-				customs = append(customs, v)
+				calls = append(calls, responsesCustomOutput(v, itemStatus))
 			default:
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 			}
 		}
-		output := make([]any, 0, 1+len(calls)+len(customs))
+		output := make([]any, 0, 1+len(calls))
 		var content []any
 		joinedText := joinTexts(texts)
 		if joinedText != "" {
@@ -78,7 +77,7 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 			}
 			content = append(content, map[string]any{"type": "refusal", "refusal": r})
 		}
-		if len(content) > 0 || len(calls)+len(customs) == 0 {
+		if len(content) > 0 || len(calls) == 0 {
 			if content == nil {
 				content = []any{}
 			}
@@ -87,29 +86,7 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				"status": itemStatus, "role": "assistant", "content": content,
 			})
 		}
-		for _, c := range calls {
-			item := map[string]any{
-				"type": "function_call", "id": newResponsesID("fc"),
-				"call_id": string(c.CallID), "name": c.Name,
-				"arguments": string(c.Arguments), "status": itemStatus,
-			}
-			if c.Namespace != "" {
-				item["namespace"] = c.Namespace
-			}
-			output = append(output, item)
-		}
-		for _, c := range customs {
-			item := map[string]any{
-				"type": "custom_tool_call", "id": newResponsesID("ctc"),
-				"call_id": string(c.CallID), "name": c.Name,
-				"input": c.Input, "status": itemStatus,
-			}
-			if c.Namespace != "" {
-				item["namespace"] = c.Namespace
-			}
-			output = append(output, item)
-		}
-		return output, nil
+		return append(output, calls...), nil
 	}
 	output := make([]any, 0, len(resp.Items))
 	for _, it := range resp.Items {
@@ -138,25 +115,9 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				"content": []any{map[string]any{"type": "refusal", "refusal": v.Text}},
 			})
 		case ToolCallItem:
-			item := map[string]any{
-				"type": "function_call", "id": newResponsesID("fc"),
-				"call_id": string(v.CallID), "name": v.Name,
-				"arguments": string(v.Arguments), "status": itemStatus,
-			}
-			if v.Namespace != "" {
-				item["namespace"] = v.Namespace
-			}
-			output = append(output, item)
+			output = append(output, responsesFunctionOutput(v, itemStatus))
 		case CustomCallItem:
-			item := map[string]any{
-				"type": "custom_tool_call", "id": newResponsesID("ctc"),
-				"call_id": string(v.CallID), "name": v.Name,
-				"input": v.Input, "status": itemStatus,
-			}
-			if v.Namespace != "" {
-				item["namespace"] = v.Namespace
-			}
-			output = append(output, item)
+			output = append(output, responsesCustomOutput(v, itemStatus))
 		default:
 			return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 		}
@@ -168,6 +129,30 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 		})
 	}
 	return output, nil
+}
+
+func responsesFunctionOutput(call ToolCallItem, status string) map[string]any {
+	item := map[string]any{
+		"type": "function_call", "id": newResponsesID("fc"),
+		"call_id": string(call.CallID), "name": call.Name,
+		"arguments": string(call.Arguments), "status": status,
+	}
+	if call.Namespace != "" {
+		item["namespace"] = call.Namespace
+	}
+	return item
+}
+
+func responsesCustomOutput(call CustomCallItem, status string) map[string]any {
+	item := map[string]any{
+		"type": "custom_tool_call", "id": newResponsesID("ctc"),
+		"call_id": string(call.CallID), "name": call.Name,
+		"input": call.Input, "status": status,
+	}
+	if call.Namespace != "" {
+		item["namespace"] = call.Namespace
+	}
+	return item
 }
 
 // responsesResponseStatus maps the canonical finish onto the Responses

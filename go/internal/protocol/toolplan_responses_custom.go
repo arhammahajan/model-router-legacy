@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -57,19 +58,23 @@ func decodeCustomArgs(raw json.RawMessage, lim Limits) (string, *RouterError) {
 	if len(raw) == 0 || len(raw) > lim.MaxArgsChars {
 		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return "", bad
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+	if key, err := dec.Token(); err != nil || key != "content" {
 		return "", bad
 	}
-	if len(obj) != 1 {
+	var rawContent json.RawMessage
+	if err := dec.Decode(&rawContent); err != nil {
 		return "", bad
 	}
-	rawContent, ok := obj["content"]
-	if !ok || isNull(rawContent) {
+	// The object must end after one member, regardless of how a duplicate
+	// key is spelled on the wire.
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", bad
+	}
+	if _, err := dec.Token(); err != io.EOF {
 		return "", bad
 	}
 	input, valid := decodeUnicodeString(rawContent)
