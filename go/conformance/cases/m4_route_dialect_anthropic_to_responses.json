@@ -1,5 +1,5 @@
 {
-  "_comment": "TDD M4 slice: per-route dialect override. Current Go build rejects explicit different dialect at --validate-config (milestone 4+); HTTP expectations below describe the contracted egress (provider-owned auth, dest-keyed URL/headers/classification).",
+  "_comment": "TDD M4 slice: per-route dialect override. Current Go build rejects explicit different dialect at --validate-config (milestone 4+); HTTP expectations below describe the contracted egress (provider-owned auth, dest-keyed URL/headers/classification). Upstream usage matches the reviewed anthropic_to_responses_text cache case: 12 prompt including 4 cached, 5 output.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.chat]\ndialect = \"openai-chat\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"prov-chat-secret\"\n\n[[models]]\nname = \"bridge-anth\"\nprovider = \"chat\"\nmodel = \"gpt-4.1\"\ndialect = \"openai-responses\"\n",
   "expect": {
     "client_body": {
@@ -93,9 +93,12 @@
       ],
       "status": "completed",
       "usage": {
-        "input_tokens": 7,
-        "output_tokens": 3,
-        "total_tokens": 10
+        "input_tokens": 12,
+        "input_tokens_details": {
+          "cached_tokens": 4
+        },
+        "output_tokens": 5,
+        "total_tokens": 17
       }
     }
   }

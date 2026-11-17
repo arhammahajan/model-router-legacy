@@ -1,5 +1,5 @@
 {
-  "_comment": "TDD M4 slice: per-route dialect override. Current Go build rejects explicit different dialect at --validate-config (milestone 4+); HTTP expectations below describe the contracted egress (provider-owned auth, dest-keyed URL/headers/classification).",
+  "_comment": "TDD M4 slice: per-route dialect override. Current Go build rejects explicit different dialect at --validate-config (milestone 4+); HTTP expectations below describe the contracted egress (provider-owned auth, dest-keyed URL/headers/classification). Native forwarding rewrites the public rd-chat alias to llama3.1; assert that model and the complete messages array instead of equality with the public request.",
   "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}/v1\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"rd-chat\"\nprovider = \"gem\"\nmodel = \"llama3.1\"\ndialect = \"openai-chat\"\n",
   "expect": {
     "client_body": {
@@ -18,12 +18,23 @@
         },
         "x-goog-api-key": "gem-secret"
       },
-      "json_equal_request": true,
       "path": "/v1/chat/completions",
       "query": "",
       "query_absent": [
         "key"
-      ]
+      ],
+      "body": {
+        "paths": {
+          "model": "llama3.1",
+          "messages": [
+            {
+              "content": "Hi",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "exact_requests": 1
     }
   },
   "name": "m4_route_dialect_gemini_default_chat_native",
