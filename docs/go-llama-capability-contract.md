@@ -1,6 +1,9 @@
 # Go llama-capability contract (M4 observed-only slice, design freeze)
 
-Status: root-reviewed implementation contract; no observed acquisition runtime yet.
+Status: accepted. Implementation, independent fixtures, and review regressions
+are integrated. Root corrected compilation/test setup and flat limit-default
+provenance. Final 399 external cases, 78 runner tests, full eleven-package race
+suite, vet, and formatting pass. Typed request-effort translation stays deferred.
 Source: stable `git show HEAD:router_metadata/__init__.py`
 (llama/local_engine/normalize/render), `HEAD:model_router/discovery.py`
 (_llama_limits/_llama_capabilities/probe/modes/props),

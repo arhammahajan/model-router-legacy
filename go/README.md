@@ -191,9 +191,8 @@ freshness from the pinned snapshot. Unknown upstream support remains null;
 explicit false is distinct. Raw display `metadata.router` is overwritten,
 and other metadata retains exact numeric values. Alias keys do not override
 their canonical route; absent-name overrides validate for later discovery.
-This first listing slice and reviewed catalog acquisition are reviewed and
-verified. Llama acquisition and
-request-effort controls remain separate followups.
+Canonical listing, reviewed catalog acquisition, and observed llama acquisition
+are reviewed and verified. Request-effort controls remain separate followups.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
 `refresh_seconds` (default 300s), `model_providers` (exact ID → configured provider),
@@ -239,7 +238,17 @@ Generated providers use trusted configuration, Chat endpoints, and the existing
 override global headers case-insensitively and apply to generation too. A first
 failed probe does not activate dynamic routing; a successful empty list does.
 Later failures retain routes but exclude the unreachable provider from readiness.
-Listing metadata is the row's metadata mapping, with no inferred capabilities.
+Listing preserves row display metadata while replacing `metadata.router` with
+trusted reported/inferred observations and operator overrides. Valid architecture
+lists, partial input modality flags, template tool/effort reports, sampling
+defaults, and reported limits retain their provenance. Empty modality lists
+report false; missing or invalid reports stay unknown. Router/swap modes ignore
+global model properties; no per-model `/props` fan-out is performed.
+Output defaults retain zero or the `unlimited`/`until_context` markers, and
+positive `fit-ctx` arguments retain constraint evidence. Failed refreshes retain
+the last observations and their original time; restored route-only cache entries
+remain unobserved until a successful probe. Reported native reasoning shape
+does not advertise Go effort conversion, configured effort enums, or toggles.
 Explicit `context_fallback` and non-empty `limit_overrides` remain startup errors.
 
 Startup and CLI readiness refresh catalog then llama. The fixed pool probes at
@@ -822,7 +831,7 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 376 passing external cases and remains the source of the
+The runner reports 399 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,

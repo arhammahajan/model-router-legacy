@@ -195,12 +195,16 @@ Architecture correction (priority before further feature expansion):
   closed cross-package observations, mode-gated props, empty-vs-missing lists,
   exact reported/inferred limits, special defaults, and source provenance.
   Upstream native-control evidence is distinct from Go effort conversion.
-- [ ] Implement observed llama capability acquisition and independent HTTP
-  contracts; implementation is delegated and 23 independent fixtures are
-  integrated. All 23 are red on missing observed facts/provenance, with no
-  config or upstream-count failures; existing unknown-base control and 78
-  runner units pass. Configured
-  effort maps, fallback/limit overrides, and bearer admission remain deferred.
+- [x] Implement observed llama capability acquisition and independent HTTP
+  contracts; implementation, 23 independent fixtures, and review regressions
+  are accepted. Root fixed compilation/test setup and flat default provenance;
+  the migrated fixture retains unknown mapper claims, and negative effort
+  suppression retains reported provenance. Final 399/399 external cases,
+  78 runner units, full eleven-package race suite, vet, and formatting pass.
+  Configured effort maps, fallback/limit overrides, and bearer admission remain deferred.
+- [ ] Freeze typed request reasoning controls and exact loss-planning contract;
+  design is delegated. Native passthrough and private output-state refusals stay
+  unchanged; no new request-effort translation is enabled yet.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

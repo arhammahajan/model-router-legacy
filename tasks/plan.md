@@ -273,18 +273,19 @@ by skipping them with unknown provenance. Final 376/376 external cases,
 Truthful llama observation acquisition and effort prerequisites are reviewed:
 typed source observations, mode-gated props, exact numeric limits and special
 defaults, immutable publication, and restored-unknown behavior. Implementation
-is delegated; 23 independent HTTP contracts are integrated as an expected-red
-partition on observed facts/provenance. Config and probe-count controls pass,
-as do 78 runner units. Upstream inferred native controls
+and 23 independent HTTP contracts are accepted with independent review
+regressions. Root corrected compilation/test setup and flat default provenance;
+negative effort suppression preserves its reported evidence. Final 399/399
+external cases, 78 runner units, full eleven-package race suite, vet, and
+formatting pass. Upstream inferred native controls
 do not advertise Go's still-unimplemented effort conversion.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
-Llama capability acquisition and typed
-effort mappings follow separately; no compatibility flag admission is implemented.
+Typed request reasoning controls and loss planning are the next delegated
+design unit; effort mapping and compatibility flag admission remain unimplemented.
 Full M4 parity remains incomplete.
-The accepted baseline passes 376 external cases plus 78 runner units; 23 new
-llama observation cases await implementation. The runner remains the source
-of truth for totals.
+The accepted baseline passes 399 external cases plus 78 runner units; the
+runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call
