@@ -53,11 +53,19 @@ def main() -> None:
     env.pop("GOARCH", None)
     env.pop("GOARM", None)
     env.pop("GOAMD64", None)
+    goroot = Path(run([args.go, "env", "GOROOT"], env))
+    toml = json.loads(run([args.go, "list", "-m", "-json", "github.com/pelletier/go-toml/v2"], env))
+    notices = (
+        "Go standard library and runtime\n\n" + (goroot / "LICENSE").read_text()
+        + f"\n\n{toml['Path']} {toml['Version']}\n\n"
+        + (Path(toml["Dir"]) / "LICENSE").read_text()
+    ).encode()
     manifest = {
         "version": args.version,
         "source_revision": run(["git", "rev-parse", "HEAD"], env),
         "source_dirty": bool(run(["git", "status", "--porcelain", "--", "."], env)),
         "go_version": run([args.go, "version"], env),
+        "dependencies": {toml["Path"]: toml["Version"]},
         "artifacts": [],
     }
     with tempfile.TemporaryDirectory(prefix=".release-", dir=out) as directory:
@@ -77,6 +85,7 @@ def main() -> None:
                 "model-router-go": (binary.read_bytes(), 0o755),
                 "config.example.toml": ((ROOT / "config.example.toml").read_bytes(), 0o600),
                 "README.md": ((ROOT / "RELEASE.md").read_bytes(), 0o644),
+                "THIRD_PARTY_NOTICES": (notices, 0o644),
             })
             manifest["artifacts"].append({
                 "file": packed.name, "target": target,

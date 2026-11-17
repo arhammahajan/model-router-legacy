@@ -1,7 +1,7 @@
 # Install and roll back model-router-go
 
 These development archives contain a standalone Go executable, a dummy-key
-configuration example, and this guide. Linux and macOS builds target amd64 and
+configuration example, this guide, and bundled upstream notices. Linux and macOS builds target amd64 and
 arm64 with CGO disabled. Windows is not declared supported: the discovery cache
 requires Unix file ownership and no-follow semantics.
 
