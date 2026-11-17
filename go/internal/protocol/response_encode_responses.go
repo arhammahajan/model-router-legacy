@@ -48,6 +48,7 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 	if resp.Source == DialectChat {
 		var texts, refusals []string
 		var calls []ToolCallItem
+		var customs []CustomCallItem
 		for _, it := range resp.Items {
 			switch v := it.(type) {
 			case TextItem:
@@ -56,11 +57,13 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				refusals = append(refusals, v.Text)
 			case ToolCallItem:
 				calls = append(calls, v)
+			case CustomCallItem:
+				customs = append(customs, v)
 			default:
 				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 			}
 		}
-		output := make([]any, 0, 1+len(calls))
+		output := make([]any, 0, 1+len(calls)+len(customs))
 		var content []any
 		joinedText := joinTexts(texts)
 		if joinedText != "" {
@@ -75,7 +78,7 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 			}
 			content = append(content, map[string]any{"type": "refusal", "refusal": r})
 		}
-		if len(content) > 0 || len(calls) == 0 {
+		if len(content) > 0 || len(calls)+len(customs) == 0 {
 			if content == nil {
 				content = []any{}
 			}
@@ -89,6 +92,17 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				"type": "function_call", "id": newResponsesID("fc"),
 				"call_id": string(c.CallID), "name": c.Name,
 				"arguments": string(c.Arguments), "status": itemStatus,
+			}
+			if c.Namespace != "" {
+				item["namespace"] = c.Namespace
+			}
+			output = append(output, item)
+		}
+		for _, c := range customs {
+			item := map[string]any{
+				"type": "custom_tool_call", "id": newResponsesID("ctc"),
+				"call_id": string(c.CallID), "name": c.Name,
+				"input": c.Input, "status": itemStatus,
 			}
 			if c.Namespace != "" {
 				item["namespace"] = c.Namespace
@@ -128,6 +142,16 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 				"type": "function_call", "id": newResponsesID("fc"),
 				"call_id": string(v.CallID), "name": v.Name,
 				"arguments": string(v.Arguments), "status": itemStatus,
+			}
+			if v.Namespace != "" {
+				item["namespace"] = v.Namespace
+			}
+			output = append(output, item)
+		case CustomCallItem:
+			item := map[string]any{
+				"type": "custom_tool_call", "id": newResponsesID("ctc"),
+				"call_id": string(v.CallID), "name": v.Name,
+				"input": v.Input, "status": itemStatus,
 			}
 			if v.Namespace != "" {
 				item["namespace"] = v.Namespace

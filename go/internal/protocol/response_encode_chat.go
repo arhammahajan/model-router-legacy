@@ -50,13 +50,13 @@ func EncodeChatResponse(resp Response, publicModel string) ([]byte, *RouterError
 	if rerr != nil {
 		return nil, rerr
 	}
-	text, refusal, calls := chatResponseContent(resp)
+	text, refusal, calls, customs := chatResponseContent(resp)
 	message := map[string]any{"role": "assistant", "content": text}
 	if refusal != "" {
 		message["refusal"] = refusal
 	}
-	if len(calls) > 0 {
-		wire := make([]any, 0, len(calls))
+	if len(calls)+len(customs) > 0 {
+		wire := make([]any, 0, len(calls)+len(customs))
 		for _, c := range calls {
 			wire = append(wire, map[string]any{
 				"id":   string(c.CallID),
@@ -64,6 +64,16 @@ func EncodeChatResponse(resp Response, publicModel string) ([]byte, *RouterError
 				"function": map[string]any{
 					"name":      c.Name,
 					"arguments": string(c.Arguments),
+				},
+			})
+		}
+		for _, c := range customs {
+			wire = append(wire, map[string]any{
+				"id":   string(c.CallID),
+				"type": "custom",
+				"custom": map[string]any{
+					"name":  c.Name,
+					"input": c.Input,
 				},
 			})
 		}
@@ -90,7 +100,7 @@ func EncodeChatResponse(resp Response, publicModel string) ([]byte, *RouterError
 // chatResponseContent concatenates ordered texts/refusals (the gate
 // already refused text-after-tool interleaving and refusal+tools, so
 // concatenation here preserves order without reordering).
-func chatResponseContent(resp Response) (text, refusal string, calls []ToolCallItem) {
+func chatResponseContent(resp Response) (text, refusal string, calls []ToolCallItem, customs []CustomCallItem) {
 	for _, it := range resp.Items {
 		switch v := it.(type) {
 		case TextItem:
@@ -99,9 +109,11 @@ func chatResponseContent(resp Response) (text, refusal string, calls []ToolCallI
 			refusal += v.Text
 		case ToolCallItem:
 			calls = append(calls, v)
+		case CustomCallItem:
+			customs = append(customs, v)
 		}
 	}
-	return text, refusal, calls
+	return text, refusal, calls, customs
 }
 
 // chatResponseFinish maps the canonical finish onto the Chat
@@ -111,6 +123,10 @@ func chatResponseFinish(resp Response) (string, *RouterError) {
 	hasCalls := false
 	for _, it := range resp.Items {
 		if _, ok := it.(ToolCallItem); ok {
+			hasCalls = true
+			break
+		}
+		if _, ok := it.(CustomCallItem); ok {
 			hasCalls = true
 			break
 		}

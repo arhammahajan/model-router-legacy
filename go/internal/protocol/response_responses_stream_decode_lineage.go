@@ -65,6 +65,13 @@ func (d *ResponsesStreamDecoder) checkTerminalLineage(rawResp json.RawMessage) *
 			if rerr := checkRawToolLineage(raw, s); rerr != nil {
 				return rerr
 			}
+		case "custom":
+			if probe.Type != "custom_tool_call" {
+				return contradictory
+			}
+			if rerr := checkRawCustomLineage(raw, s); rerr != nil {
+				return rerr
+			}
 		default:
 			return contradictory
 		}
@@ -278,6 +285,58 @@ func checkRawToolLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterErr
 	// numeric-preserving); malformed payloads compare raw so the typed
 	// classification survives.
 	if !responsesCanonicalArgsEqual(argsStr, s.args.String()) {
+		return contradictory
+	}
+	return nil
+}
+
+// checkRawCustomLineage validates one raw terminal custom_tool_call item
+// against its streamed slot: provider item/call identities, status,
+// name exactness and input exactness.
+func checkRawCustomLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterError {
+	contradictory := &RouterError{Status: 502, Code: CodeUpstreamBad,
+		Msg: "Upstream stream sent contradictory terminal output"}
+	item, rerr := responsesStreamObject(raw, map[string]bool{
+		"type": true, "id": true, "call_id": true, "name": true,
+		"input": true, "status": true, "namespace": true,
+		"caller": true,
+	}, "response.output")
+	if rerr != nil {
+		return rerr
+	}
+	for _, k := range []string{"namespace", "caller"} {
+		if rawV, ok := item[k]; ok && !isNull(rawV) {
+			return rsUnrep("response.output." + k)
+		}
+	}
+	var id string
+	if rawID, ok := item["id"]; !ok || json.Unmarshal(rawID, &id) != nil || id != s.itemID {
+		return contradictory
+	}
+	var callID string
+	if rawC, ok := item["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || callID != s.callID {
+		return contradictory
+	}
+	var status string
+	if rawSt, ok := item["status"]; !ok || json.Unmarshal(rawSt, &status) != nil || status != s.doneStatus {
+		return contradictory
+	}
+	var name string
+	if rawN, ok := item["name"]; !ok || json.Unmarshal(rawN, &name) != nil || name != s.name {
+		return contradictory
+	}
+	rawIn, ok := item["input"]
+	if !ok || isNull(rawIn) {
+		if s.args.String() != "" {
+			return contradictory
+		}
+		return nil
+	}
+	var input string
+	if err := json.Unmarshal(rawIn, &input); err != nil {
+		return rsBad()
+	}
+	if input != s.args.String() {
 		return contradictory
 	}
 	return nil

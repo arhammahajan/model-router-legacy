@@ -38,23 +38,40 @@ func DecodeChatForResponses(raw []byte, lim Limits) (*Generation, []Loss, *Route
 	})
 }
 
-// cfrDecodeTool validates one ordinary function tool for the Responses
-// destination. Unlike the Anthropic-target decoder, an explicit strict flag
-// has no IR slot and is therefore a diagnosed loss, never a silent drop.
+// cfrDecodeTool validates one function or native custom tool for the
+// Responses destination. Function tools keep the existing strict-loss
+// contract. Custom tools (type custom with a custom object) are the
+// native freeform vertical: text and preserved grammar, exact with no
+// loss. Any other type is refused specifically, in both modes.
 func cfrDecodeTool(i int, item map[string]json.RawMessage, lim Limits, lose func(string, string)) (*ToolDef, *RouterError) {
+	var typ string
+	if raw, ok := item["type"]; ok && !isNull(raw) {
+		if err := json.Unmarshal(raw, &typ); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].type", i)}
+		}
+	}
+	if typ == "custom" {
+		for k := range item {
+			switch k {
+			case "type", "custom":
+			default:
+				return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].%s", i, k)}
+			}
+		}
+		name, desc, format, rerr := parseChatCustomSpec(i, item, lim)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return &ToolDef{Kind: ToolKindCustom, Name: name, Description: desc, Format: format}, nil
+	}
 	for k := range item {
 		switch k {
 		case "type", "function":
 		default:
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].%s", i, k)}
-		}
-	}
-	var typ string
-	if raw, ok := item["type"]; ok && !isNull(raw) {
-		if err := json.Unmarshal(raw, &typ); err != nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: tools[%d].type", i)}
 		}
 	}
 	if typ != "" && typ != "function" {
@@ -133,7 +150,7 @@ func cfrDecodeTool(i int, item map[string]json.RawMessage, lim Limits, lose func
 		// a source true is a diagnosed weakening, enforced by strict policy.
 		lose(fmt.Sprintf("tools[%d].function.strict", i), "no reviewed bridge mapping")
 	}
-	return &ToolDef{Name: name, Description: desc, Schema: schema}, nil
+	return &ToolDef{Kind: ToolKindFunction, Name: name, Description: desc, Schema: schema}, nil
 }
 
 // cfrValidateLossField strictly validates a known-but-unbridged Chat field

@@ -440,14 +440,15 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: "'messages' must be an array"}
 	}
-	msgs, rerr := decodeChatMessages(rawMsgs, loseDrop, lim)
+	msgs, rerr := decodeChatMessages(rawMsgs, loseDrop, lim, pol.dest)
 	if rerr != nil {
 		return nil, nil, rerr
 	}
 	g.Messages = msgs
 
-	// tools: ordinary JSON-schema function tools only in the reviewed
-	// scope. Any other tool type is rejected specifically, in both modes.
+	// tools: ordinary JSON-schema function tools, plus native freeform
+	// custom tools for the Responses destination only. Any other tool type
+	// is rejected specifically, in both modes.
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		var arr []map[string]json.RawMessage
 		if err := json.Unmarshal(rawTools, &arr); err != nil {
@@ -455,6 +456,7 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 				Msg: "'tools' must contain objects"}
 		}
 		names := map[string]bool{}
+		customKinds := map[string]bool{}
 		for i, item := range arr {
 			def, rerr := pol.decodeTool(i, item, lim, loseDrop)
 			if rerr != nil {
@@ -465,14 +467,17 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 					Msg: fmt.Sprintf("'tools[%d].function.name' conflicts with another tool definition", i)}
 			}
 			names[def.Name] = true
+			customKinds[def.Name] = def.IsCustom()
 			g.Tools = append(g.Tools, *def)
 		}
 		g.HasTools = true
+		// stash kinds for choice kind-matching below
+		_ = customKinds
 	}
 
 	// tool_choice.
 	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
-		choice, rerr := decodeChatToolChoice(rawTC)
+		choice, rerr := decodeChatToolChoiceForDest(rawTC, pol.dest)
 		if rerr != nil {
 			return nil, nil, rerr
 		}
@@ -500,17 +505,28 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 			Msg: "'tool_choice' requires 'tools'"}
 	}
 
-	// A named choice must reference an ordinary tool being sent. Reconciling
-	// to auto would silently alter the request; reject instead.
+	// A named choice must reference a retained tool being sent, with a
+	// matching family (custom choices reference custom tools, function
+	// choices reference function tools). Reconciling to auto would
+	// silently alter the request; reject instead.
 	if g.Choice != nil && g.Choice.Mode == "specific" {
 		found := false
+		kindOK := false
 		for _, t := range g.Tools {
 			if t.Name == g.Choice.Name {
 				found = true
+				wantCustom := g.Choice.IsCustomChoice()
+				if t.IsCustom() == wantCustom {
+					kindOK = true
+				}
 				break
 			}
 		}
 		if !found {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice' names an unknown tool"}
+		}
+		if !kindOK {
 			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: "'tool_choice' names an unknown tool"}
 		}
@@ -546,6 +562,33 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 	// Stash extra top_k for the encoder via a synthetic loss-free channel.
 	if extraTopK != nil {
 		g.ExtraTopK = extraTopK
+	}
+	// Chat -> Responses native custom plan: track custom definition and
+	// history identities for the request-scoped plan. Native custom is
+	// exact (no loss); history orphans without a current definition are
+	// admitted with their own binding, mirroring the Python flattener.
+	if pol.dest == chatDestResponses {
+		reserved := make([]string, 0, len(g.Tools))
+		for _, t := range g.Tools {
+			reserved = append(reserved, t.Name)
+		}
+		builder := NewToolPlanBuilder(reserved)
+		for i, t := range g.Tools {
+			if t.IsCustom() {
+				builder.AddNativeCustom(t.Name, fmt.Sprintf("tools[%d]", i))
+			}
+		}
+		for mi, m := range g.Messages {
+			for ci, tc := range m.ToolCalls {
+				if tc.IsCustom {
+					builder.AddNativeCustom(tc.Name, fmt.Sprintf("messages[%d].tool_calls[%d]", mi, ci))
+				}
+			}
+		}
+		plan := builder.Build()
+		if len(plan.NativeCustomNames()) > 0 {
+			g.ToolPlan = plan
+		}
 	}
 	return g, boundLosses(losses), nil
 }
@@ -849,7 +892,7 @@ func knownChatField(key string) bool {
 	return false
 }
 
-func decodeChatMessages(raw json.RawMessage, lose func(string, string), lim Limits) ([]Message, *RouterError) {
+func decodeChatMessages(raw json.RawMessage, lose func(string, string), lim Limits, dest chatDest) ([]Message, *RouterError) {
 	var arr []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &arr); err != nil {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'messages' must be an array"}
@@ -860,7 +903,7 @@ func decodeChatMessages(raw json.RawMessage, lose func(string, string), lim Limi
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: "'messages' must contain objects with string roles"}
 		}
-		m, rerr := decodeChatMessage(i, item, lose, lim)
+		m, rerr := decodeChatMessage(i, item, lose, lim, dest)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -882,7 +925,7 @@ func chatStringField(item map[string]json.RawMessage, key string) (string, bool,
 	return s, true, nil
 }
 
-func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string, string), lim Limits) (*Message, *RouterError) {
+func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string, string), lim Limits, dest chatDest) (*Message, *RouterError) {
 	role, ok, rerr := chatStringField(item, "role")
 	if rerr != nil {
 		return nil, rerr
@@ -970,7 +1013,7 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: fmt.Sprintf("'messages[%d].tool_calls[%d]' must be an object", i, ci)}
 				}
-				tc, rerr := decodeChatToolCall(i, ci, c, lim)
+				tc, rerr := decodeChatToolCallForDest(i, ci, c, lim, dest)
 				if rerr != nil {
 					return nil, rerr
 				}
@@ -1347,6 +1390,14 @@ func decodeChatTool(i int, item map[string]json.RawMessage, lim Limits) (*ToolDe
 }
 
 func decodeChatToolChoice(raw json.RawMessage) (*ToolChoice, *RouterError) {
+	return decodeChatToolChoiceForDest(raw, chatDestAnthropic)
+}
+
+// decodeChatToolChoiceForDest validates the tool_choice union with
+// destination-aware custom support: the Responses destination admits
+// {"type":"custom","custom":{"name"}} exactly; every other destination
+// keeps the function-only contract.
+func decodeChatToolChoiceForDest(raw json.RawMessage, dest chatDest) (*ToolChoice, *RouterError) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		switch s {
@@ -1368,7 +1419,7 @@ func decodeChatToolChoice(raw json.RawMessage) (*ToolChoice, *RouterError) {
 	}
 	for k := range obj {
 		switch k {
-		case "type", "function":
+		case "type", "function", "custom":
 		default:
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice."+k)}
@@ -1378,33 +1429,71 @@ func decodeChatToolChoice(raw json.RawMessage) (*ToolChoice, *RouterError) {
 	if rawT, ok := obj["type"]; ok && !isNull(rawT) {
 		_ = json.Unmarshal(rawT, &typ)
 	}
-	if typ != "function" {
+	switch typ {
+	case "function":
+		if _, ok := obj["custom"]; ok && !isNull(obj["custom"]) {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
+		}
+		rawFn, ok := obj["function"]
+		if !ok || isNull(rawFn) {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice.function' must be an object"}
+		}
+		var fn map[string]json.RawMessage
+		if err := json.Unmarshal(rawFn, &fn); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'tool_choice.function' must be an object"}
+		}
+		for k := range fn {
+			if k != "name" {
+				return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice.function."+k)}
+			}
+		}
+		var name string
+		if rawN, ok := fn["name"]; ok && !isNull(rawN) {
+			_ = json.Unmarshal(rawN, &name)
+		}
+		if err := validateToolName(name); err != nil {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("'tool_choice.function.name' %s", err.Error())}
+		}
+		return &ToolChoice{Mode: "specific", Name: name, Kind: ToolKindFunction}, nil
+	case "custom":
+		if dest != chatDestResponses {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
+		}
+		if _, ok := obj["function"]; ok && !isNull(obj["function"]) {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
+		}
+		name, rerr := decodeChatCustomChoice(obj)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return &ToolChoice{Mode: "specific", Name: name, Kind: ToolKindCustom}, nil
+	default:
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: "Unsupported or invalid request field for translation: \"tool_choice.type\""}
 	}
-	rawFn, ok := obj["function"]
-	if !ok || isNull(rawFn) {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tool_choice.function' must be an object"}
+}
+
+// decodeChatToolCallForDest validates one history tool call with
+// destination-aware custom support (Responses destination only).
+func decodeChatToolCallForDest(mi, ci int, c map[string]json.RawMessage, lim Limits, dest chatDest) (*ToolCall, *RouterError) {
+	var typ string
+	if raw, ok := c["type"]; ok && !isNull(raw) {
+		_ = json.Unmarshal(raw, &typ)
 	}
-	var fn map[string]json.RawMessage
-	if err := json.Unmarshal(rawFn, &fn); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tool_choice.function' must be an object"}
-	}
-	for k := range fn {
-		if k != "name" {
+	if typ == "custom" {
+		if dest != chatDestResponses {
+			prefix := fmt.Sprintf("messages[%d].tool_calls[%d]", mi, ci)
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tool_choice.function."+k)}
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
 		}
+		return decodeChatCustomToolCall(mi, ci, c, lim)
 	}
-	var name string
-	if rawN, ok := fn["name"]; ok && !isNull(rawN) {
-		_ = json.Unmarshal(rawN, &name)
-	}
-	if err := validateToolName(name); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'tool_choice.function.name' %s", err.Error())}
-	}
-	return &ToolChoice{Mode: "specific", Name: name}, nil
+	return decodeChatToolCall(mi, ci, c, lim)
 }

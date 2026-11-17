@@ -111,6 +111,8 @@ func (e *ResponsesEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEve
 		return e.encodeText(w, flush, v)
 	case ArgsFragment:
 		return e.encodeArgs(w, flush, v)
+	case CustomDelta:
+		return e.encodeCustom(w, flush, v)
 	case MalformedToolEvent:
 		e.malformed++
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -255,7 +257,7 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}, WriteFailed: false}
 		}
 		blk.msgID = newResponsesID("msg")
-	case BlockTool:
+	case BlockTool, BlockCustom:
 		if err := validateToolName(v.Name); err != nil {
 			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
 		}
@@ -274,14 +276,18 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 		}
 		tools := 0
 		for _, b := range e.blocks {
-			if b.kind == BlockTool {
+			if b.kind == BlockTool || b.kind == BlockCustom {
 				tools++
 			}
 		}
 		if tools+1 > e.lim.MaxToolCalls {
 			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}, WriteFailed: false}
 		}
-		blk.fcID = newResponsesID("fc")
+		if v.Kind == BlockCustom {
+			blk.fcID = newResponsesID("ctc")
+		} else {
+			blk.fcID = newResponsesID("fc")
+		}
 		blk.callID = string(v.Call)
 		blk.namespace = v.Namespace
 		blk.name = v.Name
@@ -330,6 +336,20 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 			},
 		})
 	default:
+		if blk.kind == BlockCustom {
+			item := map[string]any{
+				"type": "custom_tool_call", "id": blk.fcID,
+				"call_id": blk.callID, "name": blk.name,
+				"input": "", "status": "in_progress",
+			}
+			if blk.namespace != "" {
+				item["namespace"] = blk.namespace
+			}
+			return e.writeEvent(w, flush, "response.output_item.added", map[string]any{
+				"output_index": blk.outIdx,
+				"item":         item,
+			})
+		}
 		item := map[string]any{
 			"type": "function_call", "id": blk.fcID,
 			"call_id": blk.callID, "name": blk.name,
@@ -378,6 +398,22 @@ func (e *ResponsesEventEncoder) encodeArgs(w io.Writer, flush func(), v ArgsFrag
 	}
 	return e.writeEvent(w, flush, "response.function_call_arguments.delta", map[string]any{
 		"item_id": blk.fcID, "output_index": blk.outIdx, "delta": v.Fragment,
+	})
+}
+
+func (e *ResponsesEventEncoder) encodeCustom(w io.Writer, flush func(), v CustomDelta) *EncodeError {
+	blk, ok := e.blocks[v.Item]
+	if !ok || blk.kind != BlockCustom {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}, WriteFailed: false}
+	}
+	if rerr := e.buf.ObserveCustom(v.Item, v.Delta); rerr != nil {
+		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	if v.Delta == "" {
+		return nil
+	}
+	return e.writeEvent(w, flush, "response.custom_tool_call_input.delta", map[string]any{
+		"item_id": blk.fcID, "output_index": blk.outIdx, "delta": v.Delta,
 	})
 }
 
@@ -495,7 +531,7 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 					"type": "refusal", "refusal": full,
 				}},
 			})
-		default:
+		case BlockTool:
 			raw, rerr := e.buf.ArgsResult(item)
 			if rerr != nil {
 				return &EncodeError{Err: rerr, WriteFailed: false}
@@ -533,6 +569,42 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 				}
 				return m
 			}())
+		case BlockCustom:
+			full := e.buf.CustomResult(item)
+			if eerr := e.writeEvent(w, flush, "response.custom_tool_call_input.done", map[string]any{
+				"item_id": blk.fcID, "output_index": blk.outIdx, "input": full,
+			}); eerr != nil {
+				return eerr
+			}
+			if eerr := e.writeEvent(w, flush, "response.output_item.done", map[string]any{
+				"output_index": blk.outIdx,
+				"item": func() map[string]any {
+					m := map[string]any{
+						"type": "custom_tool_call", "id": blk.fcID,
+						"call_id": blk.callID, "name": blk.name,
+						"input": full, "status": itemStatus,
+					}
+					if blk.namespace != "" {
+						m["namespace"] = blk.namespace
+					}
+					return m
+				}(),
+			}); eerr != nil {
+				return eerr
+			}
+			output = append(output, func() map[string]any {
+				m := map[string]any{
+					"type": "custom_tool_call", "id": blk.fcID,
+					"call_id": blk.callID, "name": blk.name,
+					"input": full, "status": itemStatus,
+				}
+				if blk.namespace != "" {
+					m["namespace"] = blk.namespace
+				}
+				return m
+			}())
+		default:
+			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}, WriteFailed: false}
 		}
 	}
 	usage := responsesResponseUsage(resp)
@@ -570,6 +642,21 @@ func (e *ResponsesEventEncoder) assembleResponse(finish Finish) (Response, *Rout
 				return Response{}, rerr
 			}
 			items = append(items, RefusalItem{ID: id, Text: full})
+		case BlockCustom:
+			full := e.buf.CustomResult(item)
+			id, rerr := NewItemID(string(item))
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			call, rerr := NewCallID(blk.callID)
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			cc, rerr := NewCustomCallItem(id, call, blk.namespace, blk.name, full)
+			if rerr != nil {
+				return Response{}, rerr
+			}
+			items = append(items, cc)
 		default:
 			raw, rerr := e.buf.ArgsResult(item)
 			if rerr != nil {

@@ -375,6 +375,26 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 			}
 		}
 	}
+	// Custom calls have a Chat and Responses representation only (native
+	// freeform contract). Every other destination refuses them explicitly.
+	// Namespaces on custom calls follow the same Responses-only rule.
+	hasCustom := false
+	for _, item := range resp.Items {
+		if _, ok := item.(CustomCallItem); ok {
+			hasCustom = true
+			break
+		}
+	}
+	if hasCustom && dest != DialectChat && dest != DialectResponses {
+		return unrep("response.output.custom_tool_call")
+	}
+	if dest != DialectResponses {
+		for _, item := range resp.Items {
+			if call, ok := item.(CustomCallItem); ok && call.Namespace != "" {
+				return unrep("response.output.custom_tool_call.namespace")
+			}
+		}
+	}
 	// Tool names carry the 1..64 grammar in Anthropic and Responses
 	// (every pair decoder applies validateToolName); the Gemini and
 	// Chat paths check nonempty only and pass names through (proven:
@@ -388,17 +408,26 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 				}
 			}
+			if call, ok := it.(CustomCallItem); ok {
+				if err := validateToolName(call.Name); err != nil {
+					return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+				}
+			}
 		}
 	}
 	// A tool_calls finish with no calls has no Responses form
 	// (TranslateChatJSONToResponses and Anthropic a2r both fail
 	// closed); the other destinations render their stop mapping
 	// regardless. (A malformed-only generation is already refused
-	// above.)
+	// above.) Custom calls count as calls for this purpose.
 	if dest == DialectResponses && resp.Finish.Kind == FinishToolCalls {
 		hasCall := false
 		for _, it := range resp.Items {
 			if _, ok := it.(ToolCallItem); ok {
+				hasCall = true
+				break
+			}
+			if _, ok := it.(CustomCallItem); ok {
 				hasCall = true
 				break
 			}
@@ -415,13 +444,13 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 	// concatenate (r2cDecodeOutput, g2cDecodeContent). Refusing
 	// text-after-tool is a tightening vs the legacy silent reorder,
 	// recorded as a bugfix: the wire cannot distinguish
-	// [tool,text] from [text,tool].
+	// [tool,text] from [text,tool]. Custom calls order like function calls.
 	if dest == DialectChat {
 		seenTool := false
 		seenRefusal := false
 		for _, it := range resp.Items {
 			switch it.(type) {
-			case ToolCallItem:
+			case ToolCallItem, CustomCallItem:
 				seenTool = true
 			case TextItem, RefusalItem:
 				if _, ok := it.(RefusalItem); ok {

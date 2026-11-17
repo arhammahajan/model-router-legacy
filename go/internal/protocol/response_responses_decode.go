@@ -588,6 +588,89 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 			if len(seenCall) > lim.MaxToolCalls {
 				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
 			}
+		case "custom_tool_call":
+			cc, rerr := chatResponseObject(raw, map[string]bool{
+				"type": true, "id": true, "call_id": true, "name": true,
+				"input": true, "status": true, "namespace": true,
+				"caller": true,
+			}, fmt.Sprintf("response.output[%d]", oi))
+			if rerr != nil {
+				return nil, 0, rerr
+			}
+			for _, k := range []string{"namespace", "caller"} {
+				if rawV, ok := cc[k]; ok && !isNull(rawV) {
+					return nil, 0, unrep(fmt.Sprintf("response.output[%d].%s", oi, k))
+				}
+			}
+			var callID string
+			if rawC, ok := cc["call_id"]; !ok || json.Unmarshal(rawC, &callID) != nil || strings.TrimSpace(callID) == "" {
+				return nil, 0, bad
+			}
+			if err := validateCallID(callID, lim); err != nil {
+				return nil, 0, bad
+			}
+			if seenCall[callID] {
+				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad,
+					Msg: "Upstream returned conflicting tool call identities"}
+			}
+			seenCall[callID] = true
+			var itemID string
+			// Preserve the provider item identity when present; the IR
+			// synthesizes an ordered surrogate otherwise (complete row
+			// has no separate item namespace, call identity stays opaque).
+			if rawI, ok := cc["id"]; ok && !isNull(rawI) {
+				if err := json.Unmarshal(rawI, &itemID); err != nil || strings.TrimSpace(itemID) == "" {
+					return nil, 0, bad
+				}
+				if err := validateCallID(itemID, lim); err != nil {
+					return nil, 0, bad
+				}
+				if seenItem[itemID] {
+					return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad,
+						Msg: "Upstream returned conflicting response item identities"}
+				}
+				seenItem[itemID] = true
+			} else {
+				return nil, 0, bad
+			}
+			if rawSt, ok := cc["status"]; ok && !isNull(rawSt) {
+				var st string
+				if err := json.Unmarshal(rawSt, &st); err != nil ||
+					(st != "completed" && st != "incomplete") {
+					return nil, 0, bad
+				}
+			}
+			var name string
+			if rawN, ok := cc["name"]; ok && !isNull(rawN) {
+				_ = json.Unmarshal(rawN, &name)
+			}
+			if strings.TrimSpace(name) == "" || len(name) > lim.MaxArgsChars {
+				malformed++
+				continue
+			}
+			var input string
+			inputOK := true
+			if rawIn, ok := cc["input"]; ok && !isNull(rawIn) {
+				if err := json.Unmarshal(rawIn, &input); err != nil {
+					inputOK = false
+				} else if len(input) > lim.MaxArgsChars {
+					return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+				}
+			}
+			if !inputOK {
+				malformed++
+				continue
+			}
+			totalArgs += len(input)
+			if len(input) > lim.MaxArgsChars || totalArgs > lim.MaxStreamArgsChars {
+				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+			}
+			out = append(out, CustomCallItem{
+				ID: ItemID(fmt.Sprintf("b%d", len(out))), CallID: CallID(callID), Name: name, Input: input,
+			})
+			if len(seenCall) > lim.MaxToolCalls {
+				return nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+			}
 		default:
 			return nil, 0, unrep(fmt.Sprintf("response.output[%d].type", oi))
 		}

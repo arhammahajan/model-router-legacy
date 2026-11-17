@@ -118,10 +118,15 @@ type ChatEventEncoder struct {
 	malformed int
 	usage     *ResponseUsage
 	done      bool
+	// customBufs buffers freeform custom input per block for the single
+	// buffered Chat custom delta at close. Bounded by lim (per-field and
+	// aggregate) like the source decoder; text stays incremental.
+	customBufs  map[ItemID]*strings.Builder
+	customTotal int
 }
 
 // chatEventBlock is the encoder's per-block identity record. No content
-// bytes are stored here.
+// bytes are stored here except custom input buffering in the encoder map.
 type chatEventBlock struct {
 	kind    BlockKind
 	callID  CallID
@@ -144,6 +149,7 @@ func NewChatEventEncoder(publicModel string, includeUsage bool, lim Limits) *Cha
 		created:      time.Now().Unix(),
 		blocks:       map[ItemID]*chatEventBlock{},
 		minted:       map[CallID]struct{}{},
+		customBufs:   map[ItemID]*strings.Builder{},
 	}
 }
 
@@ -189,6 +195,8 @@ func (e *ChatEventEncoder) Encode(w io.Writer, flush func(), ev ResponseEvent) *
 		return e.encodeText(w, flush, v)
 	case ArgsFragment:
 		return e.encodeArgs(w, flush, v)
+	case CustomDelta:
+		return e.encodeCustom(w, flush, v)
 	case BlockClose:
 		return e.encodeBlockClose(w, flush, v)
 	case MalformedToolEvent:
@@ -322,14 +330,14 @@ func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpe
 		// order, never sorted by source index).
 		e.blocks[v.Item] = &chatEventBlock{kind: v.Kind}
 		e.order = append(e.order, v.Item)
-	case BlockTool:
+	case BlockTool, BlockCustom:
 		if v.Call == "" || v.Name == "" {
 			return chatEncodeSemantic("Upstream tool call is missing its identity")
 		}
 		// Count tool calls against the target bound at open time.
 		tools := 0
 		for _, b := range e.blocks {
-			if b.kind == BlockTool {
+			if b.kind == BlockTool || b.kind == BlockCustom {
 				tools++
 			}
 		}
@@ -350,9 +358,12 @@ func (e *ChatEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v BlockOpe
 			}
 			e.minted[v.Call] = struct{}{}
 		}
-		e.blocks[v.Item] = &chatEventBlock{kind: BlockTool, callID: v.Call, name: v.Name, chatIdx: e.nextChatIdx}
+		e.blocks[v.Item] = &chatEventBlock{kind: v.Kind, callID: v.Call, name: v.Name, chatIdx: e.nextChatIdx}
 		e.nextChatIdx++
 		e.order = append(e.order, v.Item)
+		if v.Kind == BlockCustom {
+			e.customBufs[v.Item] = &strings.Builder{}
+		}
 	default:
 		return chatEncodeSemantic("Upstream response block has no representation")
 	}
@@ -398,6 +409,31 @@ func (e *ChatEventEncoder) encodeArgs(w io.Writer, flush func(), v ArgsFragment)
 	})
 }
 
+func (e *ChatEventEncoder) encodeCustom(w io.Writer, flush func(), v CustomDelta) *EncodeError {
+	blk, ok := e.blocks[v.Item]
+	if !ok || blk.closed || blk.kind != BlockCustom {
+		return chatEncodeSemantic("Upstream sent a delta for a closed or unopened block")
+	}
+	// Buffer custom input for the single buffered Chat custom delta at
+	// close. Bounds mirror the source decoder: per-field MaxArgsChars
+	// and aggregate MaxStreamArgsChars. Empty deltas emit nothing.
+	if v.Delta == "" {
+		return nil
+	}
+	buf, ok := e.customBufs[v.Item]
+	if !ok {
+		buf = &strings.Builder{}
+		e.customBufs[v.Item] = buf
+	}
+	if buf.Len()+len(v.Delta) > e.lim.MaxArgsChars ||
+		e.customTotal+len(v.Delta) > e.lim.MaxStreamArgsChars {
+		return chatEncodeSemantic("Upstream tool call exceeds the size bound")
+	}
+	buf.WriteString(v.Delta)
+	e.customTotal += len(v.Delta)
+	return nil
+}
+
 func (e *ChatEventEncoder) encodeBlockClose(w io.Writer, flush func(), v BlockClose) *EncodeError {
 	if !e.hasStart {
 		return chatEncodeSemantic("Upstream sent content before the response start")
@@ -415,6 +451,21 @@ func (e *ChatEventEncoder) encodeBlockClose(w io.Writer, flush func(), v BlockCl
 			"tool_calls": []any{map[string]any{
 				"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
 				"function": map[string]any{"name": blk.name, "arguments": "{}"},
+			}},
+		})
+	}
+	if blk.kind == BlockCustom {
+		// Buffered custom input emits once as a complete Chat custom
+		// tool call, preserving the exact string.
+		input := ""
+		if buf, ok := e.customBufs[v.Item]; ok {
+			input = buf.String()
+		}
+		blk.emitted = true
+		return e.writeDelta(w, flush, map[string]any{
+			"tool_calls": []any{map[string]any{
+				"index": blk.chatIdx, "id": string(blk.callID), "type": "custom",
+				"custom": map[string]any{"name": blk.name, "input": input},
 			}},
 		})
 	}
@@ -439,7 +490,9 @@ func (e *ChatEventEncoder) encodeUsage(v UsageEvent) *EncodeError {
 // plus the shared finish/usage mapping; unretained text/argument bytes
 // are never inspected by the Chat gate, so text/refusal items carry empty
 // placeholders and tool items carry EmptyArgs while identities, kinds,
-// usage, finish, order, and malformed counts are exact.
+// usage, finish, order, and malformed counts are exact. Custom items
+// carry an empty input placeholder (content is buffered per-block, not
+// in the gate).
 func (e *ChatEventEncoder) encodeCompletion(w io.Writer, flush func(), v CompletionEvent) *EncodeError {
 	if !e.hasStart {
 		return chatEncodeSemantic("Upstream sent content before the response start")
@@ -464,6 +517,8 @@ func (e *ChatEventEncoder) encodeCompletion(w io.Writer, flush func(), v Complet
 			items = append(items, RefusalItem{ID: item})
 		case BlockTool:
 			items = append(items, ToolCallItem{ID: item, CallID: blk.callID, Name: blk.name, Arguments: EmptyArgs()})
+		case BlockCustom:
+			items = append(items, CustomCallItem{ID: item, CallID: blk.callID, Name: blk.name, Input: ""})
 		default:
 			return chatEncodeSemantic("Upstream returned an invalid response")
 		}

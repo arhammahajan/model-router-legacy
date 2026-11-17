@@ -50,11 +50,17 @@ const (
 // TextContent is a plain text block.
 type TextContent struct{ Text string }
 
-// ToolCall is one assistant-requested function invocation with a stable identity.
+// ToolCall is one assistant-requested invocation with a stable identity.
+// Function calls carry compact JSON-object Arguments; custom calls carry
+// a freeform string CustomInput and never touch CompactArgs.
 type ToolCall struct {
 	ID        string
 	Name      string
-	Arguments json.RawMessage // compact JSON object; validated at decode
+	Arguments json.RawMessage // compact JSON object; validated at decode (function only)
+	// IsCustom marks a freeform custom invocation. CustomInput is the
+	// exact preserved string input; Arguments is nil for custom calls.
+	IsCustom    bool
+	CustomInput string
 }
 
 // ToolResult is the harness-provided result for one ToolCall ID.
@@ -72,22 +78,52 @@ type Message struct {
 	Results   []ToolResult
 }
 
-// ToolDef is one ordinary JSON-schema function tool.
+// Tool kind identities for the closed definition table. Empty Kind reads
+// as function for pre-custom literals; decoders always set it explicitly.
+const (
+	ToolKindFunction = "function"
+	ToolKindCustom   = "custom"
+)
+
+// CustomFormat is the preserved freeform format for a custom tool.
+// Type is "text" (no constraint) or "grammar" (Syntax/Definition preserved
+// exactly for native routes; emulated routes carry it as description text).
+type CustomFormat struct {
+	Type       string // "text" | "grammar"
+	Syntax     string // grammar only: "lark" | "regex"
+	Definition string // grammar only: preserved grammar source
+}
+
+// ToolDef is one function or custom tool definition. Kind is closed
+// ("function" | "custom"); function tools use Schema/Strict, custom tools
+// use Format and never carry a JSON schema.
 type ToolDef struct {
+	Kind        string // ToolKindFunction | ToolKindCustom ("" reads as function)
 	Name        string
 	Description string
-	Schema      json.RawMessage // JSON Schema object, preserved as bounded raw JSON
+	Schema      json.RawMessage // JSON Schema object, preserved as bounded raw JSON (function only)
 	// Strict carries the explicit Responses `strict` flag when present.
 	// Nil means omitted/null on the wire (implicit default, diagnosed as loss).
 	// Non-nil retains an explicit true/false exactly for Chat encoding.
 	Strict *bool
+	// Format carries the preserved custom format (custom only, nil = freeform text).
+	Format *CustomFormat
 }
 
-// ToolChoice selects how the model must use tools.
+// IsCustom reports whether this definition is a freeform custom tool.
+func (t ToolDef) IsCustom() bool { return t.Kind == ToolKindCustom }
+
+// ToolChoice selects how the model must use tools. Kind distinguishes
+// the forced tool family ("function" | "custom", "" reads as function for
+// pre-custom literals); Name is set when Mode == "specific".
 type ToolChoice struct {
 	Mode string // "none" | "auto" | "any" | "specific"
 	Name string // set when Mode == "specific"
+	Kind string // ToolKindFunction | ToolKindCustom ("" reads as function)
 }
+
+// IsCustomChoice reports whether the forced choice targets a custom tool.
+func (c *ToolChoice) IsCustomChoice() bool { return c != nil && c.Kind == ToolKindCustom }
 
 // Generation is the decoded, validated source request in IR form.
 type Generation struct {

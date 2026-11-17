@@ -42,12 +42,44 @@ type ToolBinding struct {
 
 // ToolPlan is an immutable request-scoped namespace plan. Bindings are fixed
 // at Build time; byAlias/bySource are derived indexes, never mutated after.
+// Custom entries track native freeform tool names (Chat ingress custom
+// vertical) with their source origins; they do not affect Empty, which
+// remains namespace-only so native custom restoration stays typed without
+// a wrapping plan.
 type ToolPlan struct {
 	bindings     []ToolBinding
 	byAlias      map[string]ToolIdentity
 	bySource     map[ToolIdentity]string
 	origins      map[string]string
 	declarations []ToolDeclaration
+	customNative map[string]string
+	customOrder  []string
+}
+
+// IsNativeCustom reports whether name is a native custom tool for this plan.
+func (p *ToolPlan) IsNativeCustom(name string) bool {
+	if p == nil {
+		return false
+	}
+	_, ok := p.customNative[name]
+	return ok
+}
+
+// CustomOrigin returns the static source path for a native custom tool.
+func (p *ToolPlan) CustomOrigin(name string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	o, ok := p.customNative[name]
+	return o, ok
+}
+
+// NativeCustomNames returns native custom tool names in declaration order.
+func (p *ToolPlan) NativeCustomNames() []string {
+	if p == nil {
+		return nil
+	}
+	return append([]string(nil), p.customOrder...)
 }
 
 // Bindings returns the plan bindings in build order. The returned slice is a
@@ -111,6 +143,25 @@ type ToolPlanBuilder struct {
 	bindings     []ToolBinding
 	origins      map[string]string
 	declarations []ToolDeclaration
+	customNative map[string]string
+	customOrder  []string
+}
+
+// AddNativeCustom records one native custom tool name with its source
+// origin. Duplicate identical names reuse the first origin; a different
+// tool kind claiming the same name is a strict 400 handled by the caller
+// via the reserved set.
+func (b *ToolPlanBuilder) AddNativeCustom(name, origin string) {
+	if b.customNative == nil {
+		b.customNative = map[string]string{}
+	}
+	if _, ok := b.customNative[name]; !ok {
+		b.customNative[name] = origin
+		b.customOrder = append(b.customOrder, name)
+	}
+	if b.reserved != nil {
+		b.reserved[name] = true
+	}
 }
 
 // NewToolPlanBuilder starts a builder for one Responses request.
@@ -185,7 +236,11 @@ func (b *ToolPlanBuilder) Build() *ToolPlan {
 	for k, v := range b.origins {
 		origins[k] = v
 	}
-	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...)}
+	custom := map[string]string{}
+	for k, v := range b.customNative {
+		custom[k] = v
+	}
+	return &ToolPlan{bindings: bindings, byAlias: byAlias, bySource: bySource, origins: origins, declarations: append([]ToolDeclaration(nil), b.declarations...), customNative: custom, customOrder: append([]string(nil), b.customOrder...)}
 }
 
 // RestoreResponse maps flattened upstream tool identities back onto source

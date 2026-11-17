@@ -228,6 +228,22 @@ type ToolCallItem struct {
 func (ToolCallItem) responseItem()            {}
 func (t ToolCallItem) responseItemID() ItemID { return t.ID }
 
+// CustomCallItem is one ordered freeform custom invocation. Input is the
+// exact preserved string (never JSON-decoded, never passed through
+// CompactArgs). Namespace mirrors ToolCallItem ("" = plain); only the
+// Chat and Responses targets render custom calls, every other target
+// refuses them via CheckRepresentable.
+type CustomCallItem struct {
+	ID        ItemID
+	CallID    CallID
+	Namespace string
+	Name      string
+	Input     string
+}
+
+func (CustomCallItem) responseItem()            {}
+func (c CustomCallItem) responseItemID() ItemID { return c.ID }
+
 // EmptyArgs is the explicit marker for source-absent tool arguments
 // (Chat null/missing/empty-string arguments). Decoders use it so
 // "absent" never hides inside an empty string; encoders render it
@@ -290,6 +306,20 @@ func NewToolCallItemWithNamespace(id ItemID, call CallID, namespace, name string
 	return ToolCallItem{ID: id, CallID: call, Namespace: namespace, Name: name, Arguments: compacted}, nil
 }
 
+// NewCustomCallItem builds a validated custom-call item. Input is the
+// exact preserved string (UTF-8, bounded by the source codec); it is
+// never JSON-decoded. Name must be nonempty here while its 1..64 grammar
+// stays target-side (see NewToolCallItem).
+func NewCustomCallItem(id ItemID, call CallID, namespace, name, input string) (CustomCallItem, *RouterError) {
+	if !validOpaqueID(string(id)) || !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
+		return CustomCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+	}
+	if !utf8.ValidString(input) {
+		return CustomCallItem{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+	}
+	return CustomCallItem{ID: id, CallID: call, Namespace: namespace, Name: name, Input: input}, nil
+}
+
 // --- Terminal finish (closed, distinctions preserved) ----------------------
 
 // FinishKind is one reviewed generation terminal. The set preserves the
@@ -348,6 +378,7 @@ const (
 	BlockText    BlockKind = "text"
 	BlockRefusal BlockKind = "refusal"
 	BlockTool    BlockKind = "tool"
+	BlockCustom  BlockKind = "custom"
 )
 
 // ResponseEvent is one semantic stream event. The interface is sealed:
@@ -480,7 +511,8 @@ func NewBlockOpen(item ItemID, kind BlockKind, call CallID, name string) (BlockO
 // NewBlockOpenWithNamespace validates a block opening carrying the optional
 // Responses namespace restored from the request plan. Text/refusal blocks
 // forbid namespace, call and name; tool blocks allow an optional namespace
-// with a required nonempty name.
+// with a required nonempty name. Custom blocks carry freeform string input
+// downstream and follow the same identity rules as tool blocks.
 func NewBlockOpenWithNamespace(item ItemID, kind BlockKind, call CallID, namespace, name string) (BlockOpen, *RouterError) {
 	if !validOpaqueID(string(item)) {
 		return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
@@ -490,7 +522,7 @@ func NewBlockOpenWithNamespace(item ItemID, kind BlockKind, call CallID, namespa
 		if call != "" || namespace != "" || name != "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream text block carries a tool identity"}
 		}
-	case BlockTool:
+	case BlockTool, BlockCustom:
 		if !validOpaqueID(string(call)) || strings.TrimSpace(name) == "" {
 			return BlockOpen{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 		}
@@ -572,6 +604,27 @@ func NewArgsFragment(item ItemID, fragment string) (ArgsFragment, *RouterError) 
 		return ArgsFragment{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
 	}
 	return ArgsFragment{Item: item, Fragment: fragment}, nil
+}
+
+// CustomDelta appends one freeform string fragment to an open custom
+// block. Fragments are opaque until BlockClose, where the concatenation
+// is the exact preserved custom input (never JSON-decoded). Empty
+// fragments are accepted here like ArgsFragment; bounds and terminal
+// consistency are enforced by the source decoder and the shared
+// lifecycle. Custom deltas never become JSON argument bytes.
+type CustomDelta struct {
+	Item  ItemID
+	Delta string
+}
+
+func (CustomDelta) responseEvent() {}
+
+// NewCustomDelta validates block identity for a custom input fragment.
+func NewCustomDelta(item ItemID, delta string) (CustomDelta, *RouterError) {
+	if !validOpaqueID(string(item)) {
+		return CustomDelta{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
+	}
+	return CustomDelta{Item: item, Delta: delta}, nil
 }
 
 // BlockClose closes one open block by ItemID. No deltas for that item
@@ -749,6 +802,18 @@ func NewResponse(id ResponseID, model string, source Dialect, items []ResponseIt
 			}
 			if _, rerr := CompactArgs(call.Arguments); rerr != nil {
 				return Response{}, rerr
+			}
+			if seenCalls[call.CallID] {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+			}
+			seenCalls[call.CallID] = true
+		}
+		if call, ok := it.(CustomCallItem); ok {
+			if !validOpaqueID(string(call.CallID)) || strings.TrimSpace(call.Name) == "" {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+			}
+			if !utf8.ValidString(call.Input) {
+				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
 			}
 			if seenCalls[call.CallID] {
 				return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}

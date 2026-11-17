@@ -63,6 +63,13 @@ func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]
 		if rerr := d.validateToolDoneItem(rawItem, s); rerr != nil {
 			return nil, rerr
 		}
+	case "custom_tool_call":
+		if s.kind != "custom" {
+			return nil, rsBad()
+		}
+		if rerr := d.validateCustomDoneItem(rawItem, s); rerr != nil {
+			return nil, rerr
+		}
 	default:
 		return nil, rsUnrep("response.output_item.done.item.type")
 	}
@@ -424,7 +431,7 @@ func (d *ResponsesStreamDecoder) checkTerminalOutput(resp Response) *RouterError
 	pos := 0
 	for _, idx := range d.order {
 		s := d.slots[idx]
-		if s.kind == "tool" && s.malformedTool() {
+		if (s.kind == "tool" || s.kind == "custom") && s.malformedTool() {
 			continue // omitted from terminal output, counted above
 		}
 		if s.kind == "message" && s.textLen == 0 {
@@ -464,6 +471,14 @@ func (d *ResponsesStreamDecoder) checkTerminalOutput(resp Response) *RouterError
 			}
 			compacted, rerr := CompactArgs(json.RawMessage(raw))
 			if rerr != nil || string(compacted) != string(tc.Arguments) {
+				return contradictory
+			}
+		case "custom":
+			cc, ok := resp.Items[pos].(CustomCallItem)
+			if !ok || string(cc.CallID) != s.callID || cc.Name != s.name {
+				return contradictory
+			}
+			if cc.Input != s.args.String() {
 				return contradictory
 			}
 		default:

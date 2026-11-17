@@ -152,7 +152,7 @@ import (
 type responsesStreamSlot struct {
 	outIdx int
 	itemID string
-	kind   string // "message" | "tool"
+	kind   string // "message" | "tool" | "custom"
 
 	// message state (kind assigned at content_part.added)
 	partKind   string // "" | "text" | "refusal"
@@ -186,13 +186,17 @@ type responsesStreamSlot struct {
 // block: a grammar-invalid nonempty name or an accumulated argument
 // payload that never formed one JSON object. Source-absent arguments
 // (empty accumulation) canonicalize to "{}" and are valid, exactly like
-// the complete Responses row.
+// the complete Responses row. Custom blocks classify only on bad names;
+// their string input is always well-formed when present.
 func (s *responsesStreamSlot) malformedTool() bool {
-	if s.kind != "tool" {
+	if s.kind != "tool" && s.kind != "custom" {
 		return false
 	}
 	if s.badName {
 		return true
+	}
+	if s.kind == "custom" {
+		return false
 	}
 	if s.args.String() == "" {
 		return false
@@ -317,6 +321,10 @@ func (d *ResponsesStreamDecoder) DecodeFrame(frame Frame) ([]ResponseEvent, *Rou
 		return d.onArgsDelta(body)
 	case "response.function_call_arguments.done":
 		return nil, d.onArgsDone(body)
+	case "response.custom_tool_call_input.delta":
+		return d.onCustomDelta(body)
+	case "response.custom_tool_call_input.done":
+		return nil, d.onCustomDone(body)
 	case "response.content_part.done":
 		return nil, d.onPartDone(body)
 	case "response.output_item.done":
@@ -671,6 +679,8 @@ func (d *ResponsesStreamDecoder) onItemAdded(body map[string]json.RawMessage) ([
 		return nil, d.onMessageAdded(outIdx, rawItem)
 	case "function_call":
 		return d.onToolAdded(outIdx, rawItem)
+	case "custom_tool_call":
+		return d.onCustomAdded(outIdx, rawItem)
 	default:
 		return nil, rsUnrep("response.output_item.added.item.type")
 	}

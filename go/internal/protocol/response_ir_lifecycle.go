@@ -147,6 +147,8 @@ func (l *ResponseLifecycle) Observe(ev ResponseEvent) *RouterError {
 		return l.observeText(e)
 	case ArgsFragment:
 		return l.observeArgs(e)
+	case CustomDelta:
+		return l.observeCustom(e)
 	case MalformedToolEvent:
 		return l.observeMalformedTool(e)
 	case BlockClose:
@@ -372,6 +374,29 @@ func (l *ResponseLifecycle) observeBlockOpen(e BlockOpen) *RouterError {
 			l.indices[*e.SourceIndex] = true
 		}
 		l.tools++
+	case BlockCustom:
+		if !opaqueBounded(string(e.Call), l.lim) || strings.TrimSpace(e.Name) == "" || len(e.Name) > l.lim.MaxArgsChars {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call is missing its identity"}
+		}
+		if l.calls[e.Call] {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+		}
+		if e.SourceIndex != nil {
+			if *e.SourceIndex < 0 {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+			}
+			if l.indices[*e.SourceIndex] {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned conflicting tool call identities"}
+			}
+		}
+		if l.tools+1 > l.lim.MaxToolCalls {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		}
+		l.calls[e.Call] = true
+		if e.SourceIndex != nil {
+			l.indices[*e.SourceIndex] = true
+		}
+		l.tools++
 	default:
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response block has no representation"}
 	}
@@ -458,6 +483,26 @@ func (l *ResponseLifecycle) observeArgs(e ArgsFragment) *RouterError {
 	}
 	b.argsBytes = next
 	_, _ = b.argsHash.Write([]byte(e.Fragment))
+	return nil
+}
+
+// observeCustom validates a freeform input fragment for an open custom
+// block. Bounds mirror observeArgs (per-field MaxArgsChars at the source
+// decoder, aggregate here via byte counting); no JSON validation occurs.
+func (l *ResponseLifecycle) observeCustom(e CustomDelta) *RouterError {
+	b, rerr := l.openBlock(e.Item, BlockCustom)
+	if rerr != nil {
+		return rerr
+	}
+	if b.malformed {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent arguments after malformed tool classification"}
+	}
+	next, rerr := addBytes(b.argsBytes, len(e.Delta))
+	if rerr != nil {
+		return rerr
+	}
+	b.argsBytes = next
+	_, _ = b.argsHash.Write([]byte(e.Delta))
 	return nil
 }
 
@@ -780,7 +825,7 @@ func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
 		b.identBytes = next
 		tools := 0
 		for _, k := range b.kinds {
-			if k == BlockTool {
+			if k == BlockTool || k == BlockCustom {
 				tools++
 			}
 		}
@@ -795,6 +840,52 @@ func (b *TerminalBuffer) ObserveArgs(item ItemID, frag string) *RouterError {
 	s.data = append(s.data, frag...)
 	b.total += len(frag)
 	return nil
+}
+
+// ObserveCustom retains one freeform custom input fragment under the
+// per-field and aggregate bounds. No JSON validation occurs; the exact
+// string is preserved. Tool-call counting includes custom blocks.
+func (b *TerminalBuffer) ObserveCustom(item ItemID, frag string) *RouterError {
+	if !opaqueBounded(string(item), b.lim) {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream opened a response block without identity"}
+	}
+	if kind, ok := b.kinds[item]; ok && kind != BlockCustom {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
+	}
+	if _, ok := b.kinds[item]; !ok {
+		if len(b.kinds) >= b.lim.MaxStreamBlocks {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}
+		}
+		next, rerr := addBytes(b.identBytes, len(string(item)))
+		if rerr != nil || next > int64(b.lim.MaxStreamArgsChars) {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+		}
+		b.identBytes = next
+		tools := 0
+		for _, k := range b.kinds {
+			if k == BlockTool || k == BlockCustom {
+				tools++
+			}
+		}
+		if tools+1 > b.lim.MaxToolCalls {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call count exceeds the size bound"}
+		}
+	}
+	s := b.slotFor(b.args, item, BlockCustom)
+	if len(frag) > b.lim.MaxArgsChars-len(s.data) || len(frag) > b.lim.MaxStreamArgsChars-b.total {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream tool call exceeds the size bound"}
+	}
+	s.data = append(s.data, frag...)
+	b.total += len(frag)
+	return nil
+}
+
+// CustomResult returns the retained freeform input for one custom block.
+func (b *TerminalBuffer) CustomResult(item ItemID) string {
+	if s, ok := b.args[item]; ok {
+		return string(s.data)
+	}
+	return ""
 }
 
 // ArgsResult validates the accumulated arguments for one tool block as

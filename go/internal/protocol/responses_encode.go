@@ -62,6 +62,27 @@ func EncodeResponsesRequest(gen *Generation, planned PlannedEffort, upstreamMode
 	if len(gen.Tools) > 0 {
 		tools := make([]any, 0, len(gen.Tools))
 		for _, t := range gen.Tools {
+			if t.IsCustom() {
+				entry := map[string]any{
+					"type": "custom",
+					"name": t.Name,
+				}
+				if t.Description != "" {
+					entry["description"] = t.Description
+				}
+				if t.Format != nil {
+					if t.Format.Type == "grammar" {
+						entry["format"] = map[string]any{
+							"type": "grammar", "syntax": t.Format.Syntax,
+							"definition": t.Format.Definition,
+						}
+					} else {
+						entry["format"] = map[string]any{"type": "text"}
+					}
+				}
+				tools = append(tools, entry)
+				continue
+			}
 			strict := false
 			if t.Strict != nil {
 				strict = *t.Strict
@@ -110,9 +131,9 @@ func EncodeResponsesRequest(gen *Generation, planned PlannedEffort, upstreamMode
 }
 
 // rencToolChoice maps the IR choice to the Responses tool_choice wire
-// contract: "none", "auto" and "required" are bare strings; only a named
-// function choice is an object, and its form is flat
-// ({"type":"function","name":...}), unlike the Chat nested function form.
+// contract: "none", "auto" and "required" are bare strings; named choices
+// are flat objects ({"type":"function","name":...} or
+// {"type":"custom","name":...}), unlike the Chat nested function form.
 func rencToolChoice(g *Generation) any {
 	if g.Choice == nil {
 		return nil
@@ -125,6 +146,9 @@ func rencToolChoice(g *Generation) any {
 	case "any":
 		return "required"
 	case "specific":
+		if g.Choice.IsCustomChoice() {
+			return map[string]any{"type": "custom", "name": g.Choice.Name}
+		}
 		return map[string]any{"type": "function", "name": g.Choice.Name}
 	default:
 		return nil
@@ -132,10 +156,13 @@ func rencToolChoice(g *Generation) any {
 }
 
 // rencBuildInput renders IR messages as Responses input items. Text becomes
-// input_text parts; assistant calls become function_call items carrying the
-// Chat call ID as call_id; tool results become function_call_output items.
-// Order is preserved; shapes the decoder never produces are rejected.
+// input_text parts; assistant function calls become function_call items and
+// custom calls become custom_tool_call items carrying the Chat call ID as
+// call_id; tool results become function_call_output or custom_tool_call_output
+// by call identity. Order is preserved; shapes the decoder never produces
+// are rejected.
 func rencBuildInput(gen *Generation) ([]any, *RouterError) {
+	customCalls := customToolResultCallIDs(gen.Messages)
 	out := make([]any, 0, len(gen.Messages)+2)
 	for i, m := range gen.Messages {
 		switch m.Role {
@@ -172,6 +199,13 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 				out = append(out, map[string]any{"role": "assistant", "content": sb.String()})
 			}
 			for _, tc := range m.ToolCalls {
+				if tc.IsCustom {
+					out = append(out, map[string]any{
+						"type": "custom_tool_call", "call_id": tc.ID,
+						"name": tc.Name, "input": tc.CustomInput,
+					})
+					continue
+				}
 				args := tc.Arguments
 				if len(args) == 0 {
 					args = json.RawMessage("{}")
@@ -194,6 +228,13 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 					Msg: fmt.Sprintf("'messages[%d]' has no tool results", i)}
 			}
 			for _, r := range m.Results {
+				if customCalls[r.CallID] {
+					out = append(out, map[string]any{
+						"type":    "custom_tool_call_output",
+						"call_id": r.CallID, "output": r.Content,
+					})
+					continue
+				}
 				out = append(out, map[string]any{
 					"type":    "function_call_output",
 					"call_id": r.CallID, "output": r.Content,
