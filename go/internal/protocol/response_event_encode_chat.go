@@ -123,6 +123,22 @@ type ChatEventEncoder struct {
 	// aggregate) like the source decoder; text stays incremental.
 	customBufs  map[ItemID]*strings.Builder
 	customTotal int
+	// funcBufs holds function argument fragments delayed behind an
+	// earlier pending custom call so mixed Chat SSE emits tool deltas in
+	// source item order. Only fragments for functions with an earlier
+	// unemitted custom are buffered; function-only generations stay
+	// fully incremental. Bounded by lim (per-field MaxArgsChars and
+	// aggregate MaxStreamArgsChars shared with customTotal); the
+	// pending entry tracks closure for the deferred empty-args emit.
+	funcBufs   map[ItemID]*pendingFuncArgs
+	funcTotal  int
+}
+
+// pendingFuncArgs is one deferred function block: ordered fragments plus
+// whether its BlockClose has arrived while still blocked.
+type pendingFuncArgs struct {
+	frags  []string
+	closed bool
 }
 
 // chatEventBlock is the encoder's per-block identity record. No content
@@ -150,6 +166,7 @@ func NewChatEventEncoder(publicModel string, includeUsage bool, lim Limits) *Cha
 		blocks:       map[ItemID]*chatEventBlock{},
 		minted:       map[CallID]struct{}{},
 		customBufs:   map[ItemID]*strings.Builder{},
+		funcBufs:     map[ItemID]*pendingFuncArgs{},
 	}
 }
 
@@ -390,6 +407,28 @@ func (e *ChatEventEncoder) encodeArgs(w io.Writer, flush func(), v ArgsFragment)
 	if v.Fragment == "" {
 		return nil
 	}
+	// Preserve source item order when a custom call opened earlier is
+	// still pending: function fragments behind it buffer (bounded)
+	// instead of emitting ahead of the custom close. Function-only
+	// generations never buffer and stay fully incremental.
+	if e.blockedByEarlierCustom(v.Item) {
+		pend, ok := e.funcBufs[v.Item]
+		if !ok {
+			pend = &pendingFuncArgs{}
+			e.funcBufs[v.Item] = pend
+		}
+		cur := 0
+		for _, f := range pend.frags {
+			cur += len(f)
+		}
+		if cur+len(v.Fragment) > e.lim.MaxArgsChars ||
+			e.customTotal+e.funcTotal+len(v.Fragment) > e.lim.MaxStreamArgsChars {
+			return chatEncodeSemantic("Upstream tool call exceeds the size bound")
+		}
+		pend.frags = append(pend.frags, v.Fragment)
+		e.funcTotal += len(v.Fragment)
+		return nil
+	}
 	if !blk.emitted {
 		blk.emitted = true
 		return e.writeDelta(w, flush, map[string]any{
@@ -443,16 +482,34 @@ func (e *ChatEventEncoder) encodeBlockClose(w io.Writer, flush func(), v BlockCl
 		return chatEncodeSemantic("Upstream closed a block that was not open")
 	}
 	blk.closed = true
-	if blk.kind == BlockTool && !blk.emitted {
-		// Empty-argument tool: emit identity once with the canonical
-		// empty object so downstream accumulates valid JSON.
-		blk.emitted = true
-		return e.writeDelta(w, flush, map[string]any{
-			"tool_calls": []any{map[string]any{
-				"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
-				"function": map[string]any{"name": blk.name, "arguments": "{}"},
-			}},
-		})
+	if blk.kind == BlockTool {
+		// A function blocked behind an earlier pending custom defers
+		// its close until the custom emits; replay preserves order.
+		if pend, hasPending := e.funcBufs[v.Item]; hasPending || e.blockedByEarlierCustom(v.Item) {
+			if !hasPending {
+				e.funcBufs[v.Item] = &pendingFuncArgs{}
+				pend = e.funcBufs[v.Item]
+			}
+			pend.closed = true
+			// If still blocked, emit nothing now; the custom close
+			// flushes ready functions in source order.
+			if e.blockedByEarlierCustom(v.Item) {
+				return nil
+			}
+			return e.flushReadyFuncs(w, flush)
+		}
+		if !blk.emitted {
+			// Empty-argument tool: emit identity once with the canonical
+			// empty object so downstream accumulates valid JSON.
+			blk.emitted = true
+			return e.writeDelta(w, flush, map[string]any{
+				"tool_calls": []any{map[string]any{
+					"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
+					"function": map[string]any{"name": blk.name, "arguments": "{}"},
+				}},
+			})
+		}
+		return nil
 	}
 	if blk.kind == BlockCustom {
 		// Buffered custom input emits once as a complete Chat custom
@@ -462,12 +519,97 @@ func (e *ChatEventEncoder) encodeBlockClose(w io.Writer, flush func(), v BlockCl
 			input = buf.String()
 		}
 		blk.emitted = true
-		return e.writeDelta(w, flush, map[string]any{
+		if rerr := e.writeDelta(w, flush, map[string]any{
 			"tool_calls": []any{map[string]any{
 				"index": blk.chatIdx, "id": string(blk.callID), "type": "custom",
 				"custom": map[string]any{"name": blk.name, "input": input},
 			}},
-		})
+		}); rerr != nil {
+			return rerr
+		}
+		return e.flushReadyFuncs(w, flush)
+	}
+	return nil
+}
+
+// blockedByEarlierCustom reports whether item's tool block has an
+// earlier (source-order) custom block that has opened but not yet
+// emitted. Only that case buffers; later customs never block earlier
+// functions, and text is never blocked.
+func (e *ChatEventEncoder) blockedByEarlierCustom(item ItemID) bool {
+	cur, ok := e.blocks[item]
+	if !ok {
+		return false
+	}
+	for _, id := range e.order {
+		if id == item {
+			break
+		}
+		if b, ok := e.blocks[id]; ok && b.kind == BlockCustom && !b.emitted {
+			_ = cur
+			return true
+		}
+	}
+	return false
+}
+
+// flushReadyFuncs emits buffered function fragments whose earlier
+// customs have all emitted, in source order. Each replay reuses the
+// incremental wire shape (first fragment carries identity, later ones
+// carry index plus arguments); a closed-but-empty block emits the
+// canonical "{}". Write failures propagate with no further writes.
+func (e *ChatEventEncoder) flushReadyFuncs(w io.Writer, flush func()) *EncodeError {
+	for _, id := range e.order {
+		blk, ok := e.blocks[id]
+		if !ok || blk.kind != BlockTool {
+			continue
+		}
+		pend, ok := e.funcBufs[id]
+		if !ok {
+			continue
+		}
+		if e.blockedByEarlierCustom(id) {
+			continue
+		}
+		for i, frag := range pend.frags {
+			if !blk.emitted {
+				blk.emitted = true
+				if rerr := e.writeDelta(w, flush, map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
+						"function": map[string]any{"name": blk.name, "arguments": frag},
+					}},
+				}); rerr != nil {
+					return rerr
+				}
+			} else {
+				if rerr := e.writeDelta(w, flush, map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index": blk.chatIdx,
+						"function": map[string]any{
+							"arguments": frag,
+						},
+					}},
+				}); rerr != nil {
+					return rerr
+				}
+			}
+			_ = i
+			e.funcTotal -= len(frag)
+		}
+		pend.frags = nil
+		if pend.closed && !blk.emitted {
+			blk.emitted = true
+			if rerr := e.writeDelta(w, flush, map[string]any{
+				"tool_calls": []any{map[string]any{
+					"index": blk.chatIdx, "id": string(blk.callID), "type": "function",
+					"function": map[string]any{"name": blk.name, "arguments": "{}"},
+				}},
+			}); rerr != nil {
+				return rerr
+			}
+		}
+		delete(e.funcBufs, id)
 	}
 	return nil
 }

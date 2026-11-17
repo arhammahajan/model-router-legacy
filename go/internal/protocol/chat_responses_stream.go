@@ -21,6 +21,10 @@ type ResponsesToChatSSETranslator struct {
 	PublicModel  string
 	IncludeUsage bool
 	Limits       Limits
+	// Plan threads the Chat request native custom plan into the stream
+	// response path. Nil or custom-free plans guard nothing and preserve
+	// the native passthrough.
+	Plan *ToolPlan
 }
 
 // Translate reads Responses SSE from r and writes Chat SSE frames to w,
@@ -28,7 +32,10 @@ type ResponsesToChatSSETranslator struct {
 // truncation behavior.
 func (t *ResponsesToChatSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewResponsesStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewResponsesStreamDecoder(t.Limits)
+	if t.Plan != nil {
+		dec = t.Plan.WrapResponsesForChat(dec)
+	}
 	enc := NewChatEventEncoder(t.PublicModel, t.IncludeUsage, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectResponses)
 }

@@ -535,7 +535,7 @@ func (l *ResponseLifecycle) observeMalformedTool(e MalformedToolEvent) *RouterEr
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a tool argument delta without identity"}
 	}
 	b, ok := l.blocks[e.Item]
-	if !ok || b.closed || b.kind != BlockTool {
+	if !ok || b.closed || (b.kind != BlockTool && b.kind != BlockCustom) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream sent a delta for a closed or unopened block"}
 	}
 	if l.finish != nil {

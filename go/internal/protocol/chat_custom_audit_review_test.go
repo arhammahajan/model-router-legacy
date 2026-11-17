@@ -138,10 +138,11 @@ func TestAuditCustomIDOptionalParity(t *testing.T) {
 	}
 }
 
-// F5: response translation ignores the request plan (direct-wire vs
-// Python plan-aware restoration). A function_call whose name was declared
-// custom must restore to Chat custom per Python ToolPlan.response; Go
-// keeps it as function.
+// F5: response translation enforces the request plan with a strict
+// family-mismatch refusal (not Python facade repair). A function_call
+// whose name was declared custom must refuse for Chat, and a
+// custom_tool_call whose name was never declared must refuse; ordinary
+// unknown functions still pass through.
 func TestAuditPlanAwareFamilyRestoration(t *testing.T) {
 	genRaw := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"custom","custom":{"name":"patch"}}]}`
 	gen, _, rerr := DecodeChatForResponses([]byte(genRaw), DefaultLimits())
@@ -151,18 +152,29 @@ func TestAuditPlanAwareFamilyRestoration(t *testing.T) {
 	if gen.ToolPlan == nil || !gen.ToolPlan.IsNativeCustom("patch") {
 		t.Fatalf("native custom plan missing")
 	}
-	// Upstream returns the wrong family for a declared custom name.
+	// Upstream returns the wrong family for a declared custom name:
+	// strict refusal, never a facade repair to custom.
 	up := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[` +
 		`{"type":"function_call","id":"fc_1","call_id":"c1","name":"patch","arguments":"{}","status":"completed"}],` +
 		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
-	out, rerr := TranslateResponsesJSONToChat([]byte(up), "public", DefaultLimits())
-	if rerr != nil {
-		t.Fatalf("translate: %v", rerr)
+	if _, rerr := TranslateResponsesJSONToChatWithPlan([]byte(up), "public", DefaultLimits(), gen.ToolPlan); rerr == nil {
+		t.Fatalf("declared custom returned as function must refuse")
+	} else if rerr.Status != 502 {
+		t.Fatalf("family mismatch must be 502, got %v", rerr)
 	}
-	// Direct-wire keeps function; plan-aware (Python) restores custom.
-	// This test asserts the intended plan-aware policy and currently fails.
-	if !strings.Contains(string(out), `"type":"custom"`) {
-		t.Fatalf("plan-aware restoration: function 'patch' with custom declaration must render Chat custom, got %s", out)
+	// Hallucinated custom (name never declared) must refuse.
+	upCustom := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[` +
+		`{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"ghost","input":"x","status":"completed"}],` +
+		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+	if _, rerr := TranslateResponsesJSONToChatWithPlan([]byte(upCustom), "public", DefaultLimits(), gen.ToolPlan); rerr == nil {
+		t.Fatalf("undeclared custom must refuse")
+	}
+	// Ordinary unknown function still passes through.
+	upUnknown := `{"id":"resp_1","object":"response","created_at":1710000000,"model":"up","status":"completed","output":[` +
+		`{"type":"function_call","id":"fc_1","call_id":"c1","name":"lookup","arguments":"{}","status":"completed"}],` +
+		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+	if _, rerr := TranslateResponsesJSONToChatWithPlan([]byte(upUnknown), "public", DefaultLimits(), gen.ToolPlan); rerr != nil {
+		t.Fatalf("ordinary unknown function must pass: %v", rerr)
 	}
 }
 
