@@ -1,81 +1,107 @@
 # Go Operational Read-Paths Contract (M4 next slice)
 
-Status: held for root corrections below. Proposes the next read-path slice after
-reviewed catalog/llama/persistence (`919bbc4`). No code changed here.
+Status: revised draft for root review. No code changed. This revision
+folds the held root corrections into the normative sections below; there
+is no append-only patch trail. Implementation waits for root approval.
 
-Scope: authenticated `GET /diagnostics` with the **existing Python schema**,
+Scope: authenticated `GET /diagnostics` with the existing Python schema,
 readiness/discovery summaries with truthful pre-success reporting, and CLI
 `--validate-config` / `--check-readiness` (`--check` alias) / `--offline`
 semantics. No listing, Muse/Gemini resources, affinity, `enabled=false`
-migration, per-route dialect, `litellm_kwargs`, YAML, env-file, or capability
+migration, per-route dialect, `litellm_kwargs`, YAML, env-file, capability
 work unless a source dependency below proves it is required.
 
 ## 1. Source truth (stable `HEAD:model_router/*`, design §10)
 
-Design §10 (`rewrite-system-design.md:358-373`): explicit > llama > catalog
-precedence; workers publish complete snapshots, stale retained on failure;
-health/model-list read cached state, never trigger discovery; preserve
-`/livez`, `/readyz`, authed `/diagnostics`, catalogs, both CLI flags, bounded
-drain. Request pins one immutable snapshot.
+Design §10 (`rewrite-system-design.md:358-373`): explicit > llama >
+catalog precedence; workers publish complete snapshots, stale retained on
+failure; health/model-list read cached state, never trigger discovery;
+preserve `/livez`, `/readyz`, authed `/diagnostics`, catalogs, both CLI
+flags, bounded drain. Request pins one immutable snapshot.
 
-### 1.1 Exact Python payloads (`discovery.py`, `http.py`)
+### 1.1 Exact Python payloads (`discovery.py`, `http.py`, `cli.py`)
 
 - Liveness: `{"status":"ok"}`, open, lock/client/clock independent
   (`discovery.py:1445-1447`).
 - Readiness: `{"status":"ready"|"not_ready","ready":bool,
   "enabled_routes":int,"usable_routes":int,
-  "reason":"usable_routes"|"no_usable_named_routes"}`.
-  `usable` = enabled routes whose provider is not in
+  "reason":"usable_routes"|"no_usable_named_routes"}`. `usable` = enabled
+  routes whose provider is not in
   `{s["provider"] for s in llama.servers if not s["reachable"]}`
-  (`discovery.py:1449-1458`). `GET /readyz` is **open**, maps
+  (`discovery.py:1449-1458`). `enabled_routes` counts effective named map
+  keys including aliases (`routes` map, explicit + llama + catalog); `models`
+  in diagnostics counts public canonicals only. Never use one
+  `Snapshot.Models()` list for both counts. `GET /readyz` is open, maps
   `ready->200` / `not_ready->503`, body `{"status":<same string>}`
   (`http.py:do_GET`).
 - `discovery_summary()`: only configured sources, each
   `{"stale","age_seconds","stale_age_seconds","consecutive_failures"}`
   (`discovery.py:1460-1472`).
-- `_refresh_status(state,interval,error,now_mono)`:
-  `last_success,last_attempt,next_attempt,consecutive_failures,`
-  `age_seconds=max(0,now-last_success)|None,`
-  `stale=(last_success is None or error or (interval>0 and age>=interval)),`
-  `stale_age_seconds=max(0,age-interval)|None` (`discovery.py:731-743`).
+- `_refresh_status(state,interval,error,now_mono)`: `last_success`,
+  `last_attempt`, `next_attempt`, `consecutive_failures`,
+  `age_seconds=max(0,now-last_success)|None`,
+  `stale=(last_success is None or error or (interval>0 and age>=interval))`,
+  `stale_age_seconds=(max(0,age-interval) if interval>0 else 0.0)|None`
+  (`discovery.py:731-743`). Aggregate rule, not per-server rule.
 - `_next_refresh(prev,interval,attempted,failed)`: failures `+1|0`;
   fail `delay=uniform(ceiling/2,ceiling)`, `ceiling=min(300,5*2^(n-1))`;
   success `delay=interval`; `next_attempt=completed+delay` iff
   `interval>0` else `None`; failure retains `last_success`
-  (`discovery.py:712-729`). `refresh_seconds=0`: one attempt, never scheduled.
+  (`discovery.py:712-729`). `refresh_seconds=0`: one attempt, never
+  scheduled. Jitter is drawn once at attempt completion; the published
+  deadline is the deadline waited on (see §3).
 - `catalog_status()`: `enabled,url(sanitized)|None,models,loaded
-  (last_success!=None),error,cached,succeeded_at(wall),refresh{...above...},
+  (last_success!=None),error,cached,succeeded_at(wall),refresh{above},
   unmapped_models:sorted(set-state.unmapped - routes)` (`:922-942`).
 - `llama_cpp_status()`: `enabled,servers[],models(len public),
   loaded(by_server or last_success),error,refresh{...}` (`:1306-1324`).
-  Per server success: `url(sanitized),reachable:true,mode,provider,models,
-  stale:false,error:None,last_success/attemp(mono),consecutive_failures:0,
-  cached:false,succeeded_at(wall),+age_seconds,stale_age_seconds` (`:1271-1289`).
-  Per-server failure: same keys, `reachable:false,mode:None,
-  models=<retained count|0>,stale=(previous is not None),error=sanitized,
-  last_success/cached/succeeded_at retained, last_attempt=now,
-  failures=prev+1` (`:1151-1167`).
-- `diagnostics_payload()` pins **one** `self._registry`, sanitizes recursively:
+  Per-server success: `url(sanitized),reachable:true,mode,provider,models,
+  stale:false,error:None,last_success/attempt(mono),consecutive_failures:0,
+  cached:false,succeeded_at(wall),+age_seconds,stale_age_seconds`
+  (`:1271-1289`). Per-server failure: same keys, `reachable:false,
+  mode:None,models=<retained count|0>,stale=(previous is not None),
+  error=sanitized,last_success/cached/succeeded_at retained,
+  last_attempt=now,failures=prev+1` (`:1151-1167`). Initial failure has
+  `stale:false` (no previous); any later failure has `stale:true`.
+  Per-server `age_seconds`/`stale_age_seconds` are derived at render from
+  that server's own mono `last_success` and the interval; they never
+  overwrite the persisted `.stale` boolean.
+- Mixed fleet: any server error makes the aggregate refresh failed
+  (`failed=True`), so the aggregate keeps the prior `last_success` even
+  though each freshly reachable server advances its own `last_success`.
+  Cached-restore llama aggregate refresh has `last_success=None` even when
+  cached per-server times exist. Cached catalog refresh maps wall age onto
+  mono: `last_success=nowMono-(wall-succeeded_at)`. Do not synthesize a
+  cached aggregate time that Python never publishes.
+- `diagnostics_payload()` pins one `self._registry`, sanitizes recursively:
   `status:"ok",providers,models,readiness{...},
   provider_details[{name,dialect,
   reachability:"unavailable"|"available"|"unprobed",enabled_routes}],
   catalog{...},llama_cpp{...},discovery_cache:dict(_cache_status)`
-  (`:1483-1504`). No headers/creds/transport-kwargs/bodies/model-metadata.
-- `_cache_status`: `{enabled,load:"disabled"|"missing"|"invalid"|
+  (`:1483-1504`). `providers` = registry size; `models` = public
+  canonicals; `provider_details[].enabled_routes` = effective named map
+  keys per provider (aliases included). No headers/creds/transport
+  kwargs/bodies/model-metadata.
+- `_cache_status`: always `{enabled,load,write_error}` plus
+  `expired_sources` only when a decode ran and counted expiries
+  (`:613-614`): `{enabled,load:"disabled"|"missing"|"invalid"|
   "incompatible"|"configuration_changed"|"loaded"|"empty",
-  write_error:None|"cache write failed"}` (`:474-476,529-657`).
-  Cache-hit seed: routes with `cached:true,
+  write_error:None|"cache write failed"[,expired_sources:int]}`.
+  `expired_sources` stays in `discovery_cache`, never in a llama `cached`
+  flag. Cache-hit seed: routes with `cached:true,
   error:"cached discovery; live availability unverified",
-  succeeded_at=wall-at, last_success=now_mono-(wall-at), last_attempt:None,
-  failures:0` (`:564-607`).
+  succeeded_at=wall-at,last_success=nowMono-(wall-at),last_attempt:None,
+  failures:0` (`:564-607`). Restored llama servers report
+  `reachable:false,stale:true,mode:None,cached:true` with retained times.
 - Auth order (`http.py:do_GET`): `/diagnostics`: no configured keys ->
-  `403 diagnostics_disabled` (Chat envelope); else unauthed ->
-  `401 Invalid API key`; else `200`. `/v1/models|/models|/muse-code/models`
-  (both prefixes): authed-headers-only -> `401`, no `?key`. Gemini
-  `models.*` only accepts `?key=`; Chat read endpoints do not.
-  `authorized()`: empty keys -> true; else Bearer-strip +
+  `403 diagnostics_disabled` (Chat envelope) before any `401`; else
+  unauthed -> `401 Invalid API key`; else `200`. `/v1/models|/models|
+  /muse-code/models` (both prefixes): authed-headers-only -> `401`,
+  no `?key`. Gemini `models.*` only accepts `?key=`; Chat endpoints never
+  do. `authorized()`: empty keys -> true; else Bearer-strip +
   `x-api-key|api-key|x-goog-api-key` + Gemini `query_keys`
-  (`discovery.py:789-811`).
+  (`discovery.py:789-811`). `server.auth_mode="none"+keys` is a startup
+  conflict (`config.py:867`); Go keeps it explicit.
 - CLI (`cli.py:132-214`): `--validate-config`: no App/probes/network,
   stdout JSON `{"status":"valid","network_checked":False}`, exit `0`;
   config/usage error exit `2`. `--check-readiness|--check`: build App (one
@@ -83,106 +109,158 @@ drain. Request pins one immutable snapshot.
   `{**readiness,"discovery":summary}`, exit `0` ready / `3` unready.
   `--offline`+check: no network, JSON
   `{status:"indeterminate",network_checked:False,
-  reason:"offline_readiness_requires_discovery"}`, exit `4`.
-  Runtime check exception: log sanitized, exit `1`.
+  reason:"offline_readiness_requires_discovery"}`, exit `4`. Runtime check
+  exception: log sanitized, exit `1`. `--offline --validate-config` is
+  allowed (exit `0`); `--offline` with serve is a usage error (exit `2`).
   Catalog startup warns unmapped; llama logs per-probe deltas only.
 
 ### 1.2 Sanitization (`common.py`, `config.py:427`)
 
-App-owned corpus: `api_keys`, provider `api_key`, URL passwords +
-URL query values, sensitive header/kwarg values (`key|token|secret|
-password|credential|headers` name match), bearer-tail split.
-`ErrorSanitizer`: known-secret replace (plus quote/JSON encodings),
-`Bearer <tok>` redact, `k=v` credential-shape redact, `https://user@`
-redact, `sk-/AIza/gsk_` redact, non-printable blank, truncate
-`MAX_ERROR_MESSAGE`. `_sanitize_details` recurses over the report JSON.
-Cache admission (`_cache_text`) is a **different purpose** (persistence
-allow-list) and must not be reused for diagnostic rendering.
+App-owned corpus: `api_keys`, provider `api_key`, URL passwords + URL
+query values, sensitive header/kwarg values (`key|token|secret|password|
+credential|headers` name match), bearer-tail split. `ErrorSanitizer`:
+known-secret replace (plus quote/JSON encodings), `Bearer <tok>` redact,
+`k=v` credential-shape redact, `https://user@` redact, `sk-/AIza/gsk_`
+redact, non-printable blank, truncate `MAX_ERROR_MESSAGE`.
+`_sanitize_details` recurses over the report: both mapping keys and
+values are sanitized (`common.py:338-343`). Corpus URL values are decoded
+exactly once before matching (Go: userinfo only). Cache admission
+(`_cache_text`) is a different purpose (persistence allow-list) and must
+not be reused for diagnostic rendering.
 
 ## 2. Go today (deliberately temporary, explicitly deferred)
 
-- `server.go:305-335`: `/livez` ok; `/readyz` `{"status":"ok"}` vs
+- `server.go:305-315`: `/livez` ok; `/readyz` `{"status":"ok"}` vs
   `{"status":"not ready"}` (wrong shape, intentional placeholder);
-  `/v1/models` only, header auth, minimal `{id,object,owned_by,metadata}`
-  (full entry + Muse/Gemini projections deferred, no fabricated
-  limits/capabilities/engine/display facts).
+  `/diagnostics` missing entirely; `/v1/models` only, header auth, minimal
+  `{id,object,owned_by,metadata}` (full entry + Muse/Gemini projections
+  deferred, no fabricated limits/capabilities/engine/display facts).
 - `router/registry.go/snapshot.go`: Registry copies route layers + wall
   times (`catAt/catOK/llamaAt`) under `mu`; workers own
-  `failures/lastErr/models/unmapped` (`discovery/worker.go:76-89`);
-  no monotonic attempt/next/stale/cached in `Snapshot`.
-- `discovery/cache_store.go:CacheStatus{Load,ExpiredSources}` only;
-  write errors log-only. CLI `main.go`: validate prints human `OK`,
-  check uses `UsableCount` with exits `0/1` (placeholders); startup order
-  is catalog-then-llama, one attempt each, then periodic workers.
-- Classify `/readyz`-shape and CLI `0/1`-vs-`0/2/3/4` as **intentional
-  correctness changes**, not regressions. Migrate old fixtures/tests to
-  the Python shapes in §1.1 before implementation lands.
+  `failures/lastErr/models/unmapped` (`worker.go`, `llama.go`); no
+  monotonic attempt/next/stale/cached in `Snapshot`; no registry-owned
+  status under `pubMu`.
+- `discovery/cache*.go`: `CacheStatus{Load,ExpiredSources}` only; write
+  errors log-only with no registry event; `Restore` publishes routes but
+  no atomic load-status + cached-fact publication; missing/invalid paths
+  risk marking `livePublished`.
+- `cmd/model-router/main.go`: validate prints human `OK`, check uses
+  `UsableCount` with exits `0/1` (placeholders); startup order is
+  catalog-then-llama, one attempt each, then periodic workers.
+- Classify `/readyz`-shape and CLI `0/1`-vs-`0/2/3/4` as intentional
+  correctness changes, not regressions. Migrate old fixtures/tests to
+  the §1.1 shapes before implementation lands.
 
-## 3. Critical ownership decision
+## 3. Ownership decision (normative)
 
-Request pins ONE immutable `*router.Snapshot` **including** diagnostic
-source status. Never read live counters piecemeal from mutable workers on
-the read path. Rationale: concurrent catalog+llama publications must stay
+Request pins ONE immutable `*router.Snapshot` including diagnostic source
+status. Never read live counters piecemeal from mutable workers on the
+read path. Rationale: concurrent catalog+llama publications must stay
 coherent; per-request worker reads race, double-count, and leak lock
-ordering into handlers.
+ordering into handlers. No registry/worker/store lock is held on any read
+path (`/livez /readyz /diagnostics`, models list, CLI validate/offline).
 
-Smallest API (under existing `publishMu`, no parallel status store):
+Smallest typed API (under existing publish `mu`, no parallel status
+store; legacy parallel paths are migrated, not kept):
 
-- `router.SourceStatus{LastSuccess,LastAttempt,NextAttempt *float64(mono),
-  Failures int, Err string(static sanitized), Stale, Age, StaleAge float64/bool,
-  Cached bool, SucceededAt *float64(wall), Loaded bool}` and
-  `router.ServerStatus{URL,Provider string, Reachable bool, Mode *string,
-  Models int, SourceStatus}` (wall+mono kept distinct, see §4).
-- `Registry`: stage status layers next to route layers
-  (`catSt LlamaAggSt`, `llamaSt map[string]ServerStatus`) under the same
-  `mu`; `PublishCatalog(entries,unmapped,atWall,catSt)`,
-  `PublishLlama(layer,atWall,aggSt,perServer)` swap pointer once.
-  **New**: `NoteCatalogFailure(st)` / `NoteLlamaFailure(agg,perServer)`
-  rebuild the snapshot from retained route layers with fresh status, so
-  failed refresh keeps routes AND publishes atomic reader-visible
-  counts/next-attempt. `Current()` stays the only reader.
-- Workers compute status (attempt/next/backoff per §1.1, sanitized `Err`)
-  and call exactly one of publish/note per attempt; `Failures()/LastError()`
-  become deprecated mirrors of registry status. `CacheStore.Status()`
-  stays load/write-only; expiration counts feed `llamaSt.Cached`, not a
-  second reader path. Writer late I/O never holds `mu`/read locks.
-- If CLI is blocked on status schema, split vertically: (a) registry
-  status layers + snapshot pin; (b) `/diagnostics`+`/readyz` rendering;
-  (c) CLI exit/JSON wiring. No horizontal "all CLI flags" work.
+- `router.SourceEvent` (stored facts only, never derived values):
+  `LastSuccess,LastAttempt,NextAttempt *Mono` (mono, optional presence;
+  nil = unknown/never, never fake zero), `Failures int`,
+  `Err string` (static sanitized sentinel), `Cached bool`,
+  `SucceededAt *Wall` (wall, optional), `Loaded bool`.
+  `Mono`/`Wall` are branded `float64` types so wall/mono can never mix.
+  No `Age/StaleAge/Stale` stored fields; no `float64/bool` catch-all.
+- `router.ServerEvent`: `URL,Provider string, Reachable bool, Mode
+  *string` (nil = unknown, never fake `"single"`),
+  `Models int, SourceEvent` (embedded per-server facts).
+- `Registry` stages status layers next to route layers (`catEv
+  LlamaAggEv`, `llamaEv map[string]ServerEvent` keyed by trusted provider
+  name, `cacheEv CacheEvent{Load,WriteErr *string,Expired *int}`) under
+  the same `mu`; `PublishCatalog(entries,unmapped,atWall,catEv)` and
+  `PublishLlama(layer,atWall,aggEv,perServer)` each rebuild the snapshot
+  from retained route layers with fresh status and swap the pointer once.
+  A failed attempt still publishes atomically: routes + timestamps
+  retained, status updated. A partial llama fleet (some servers up, some
+  down) publishes routes + aggregate status + per-server facts in ONE
+  publication. There is no separate `NoteFailure` + `Publish` half-state.
+  `Current()` stays the only reader. The registry already owns the
+  coherent inventory `successAt` maps (`catAt/llamaAt`); no second
+  timestamp source of truth is added.
+- Workers compute events (attempt/next/backoff per §1.1, sanitized `Err`)
+  and call exactly one publish per attempt, then schedule exactly the
+  published deadline. Scheduling draws jitter once at completion,
+  publishes `next_attempt=completed+delay`, and waits that deadline; the
+  loop must not re-jitter via a separate `nextDelay` computation. Minimal
+  seams: injected clock (mono + wall), injected jitter func, and a
+  manual-refresh wakeup rule (a manual refresh that owns a source wakes
+  the scheduler on completion; the scheduler excludes the owned source's
+  old deadline so an overdue attempt cannot spin). Mono values serialize
+  against a shared reference epoch; absent times serialize as null, never
+  `0`. Existing `Worker.Failures()/LastError()` may remain only as thin
+  snapshot selectors; duplicate mutable worker counters are removed, not
+  kept as deprecated mirrors.
+- Cache: `RestoreCached` atomically publishes `cacheLoad` status +
+  catalog/per-server cached facts + routes. Missing/invalid outcomes are
+  status-only publications made before any live attempt and must not set
+  `livePublished`, so the later valid-startup-restore guard still works.
+  Cache write errors are async registry publications preserving source
+  layers (routes + per-server times untouched); `CacheStore.Status()`
+  becomes a thin selector over the registry-owned `cacheEv`, not a mutable
+  mirror. Cache write I/O never runs on network Stop/drain paths; existing
+  network-Stop and `Cache.Close` guarantees are kept.
 
-## 4. Provenance, staleness, cache (must be explicit)
+## 4. Provenance, staleness, cache (transitions + null shape)
 
-- `succeeded_at`: wall clock, disk-age only. `last_*/next_*`, `age`,
+- `succeeded_at`: wall clock, disk age only. `last_*/next_*`, `age`,
   `stale_age`: monotonic clock. Never compare across clocks.
-- `stale`, `age_seconds`, `stale_age_seconds` computed by the §1.1 rule
-  at publish/read from the pinned snapshot; `interval` is the configured
-  `refresh_seconds` (0 = never stale by age, `next_attempt=None`).
+- Renderer captures ONE `nowMono` and ONE snapshot per report, then
+  derives `age/stale/stale_age` by the §1.1 rule at render; frozen
+  snapshots carry events/times only. `interval` is configured
+  `refresh_seconds` (`0` = never stale by age, `next_attempt=None`).
 - First failure (no prior success): routes empty, `loaded:false`,
-  `stale:true`, failures 1, `next_attempt` per backoff. Empty success:
+  `stale:true`, failures 1, `next_attempt` per backoff. Empty success
   replaces (emptiness is success), `loaded:true`, `models:0`.
-  Unreachable-with-prior: routes retained, `stale:true`, excluded from
-  `UsableCount`, still resolvable/listed. Never-succeeded llama server:
-  no provider, no dynamic fallback. Dynamic-only config: usable 0.
-- Cache restore marks `cached:true` + unverified error + wall time (§1.1);
-  `load:"loaded"|"empty"` only when rows survive validation, else
-  `missing|invalid|incompatible|configuration_changed|disabled`.
-  Restored-then-unrefreshed reports `reachable:false, stale:true,
-  mode:None` (unknown, not fake `single`), same Python keys.
-- `mode` (`single|legacy|router|llama-swap|strata` via `_llama_mode`) is a
-  bounded diagnostic fact from `/props`+rows; `props` validation only,
-  no enrichment claims. Full metadata/capability rules stay rejected.
+  Unreachable-with-prior: routes retained, persisted `stale:true`,
+  excluded from usable count, still resolvable/listed. Never-succeeded
+  llama server: no provider, no dynamic fallback. Dynamic-only config:
+  usable 0.
+- Cache restore marks `cached:true` + unverified error + wall time
+  (§1.1); `load:"loaded"|"empty"` only when rows survive validation,
+  else `missing|invalid|incompatible|configuration_changed|disabled`.
+  Restored-then-unrefreshed reports `reachable:false,stale:true,
+  mode:None` (unknown, not `single`), same Python keys. Optional
+  `expired_sources` appears only after a decode that counted expiries;
+  otherwise the key is absent (not `0`, not synthetic).
+- `mode` (`single|legacy|router|llama-swap` via `_llama_mode`) is a
+  bounded diagnostic fact from `/props`+rows (`:104-113`); `strata` is an
+  engine, never a mode. Missing `/props` falls back to `single` as a
+  valid source algorithm; no invented capabilities follow. Full
+  metadata/capability rules stay rejected.
+
+Field/null shape (Go renders exactly these keys): readiness
+`{status,ready,enabled_routes,usable_routes,reason}`;
+`discovery_summary` per configured source only
+`{stale,age_seconds,stale_age_seconds,consecutive_failures}`;
+`catalog_status` and `llama_cpp_status` per §1.1 with `*_success/*_attempt/
+next_attempt/age_seconds/stale_age_seconds/succeeded_at` nullable;
+per-server `{url,reachable,mode|null,provider,models,stale,error|null,
+last_success|null,last_attempt|null,consecutive_failures,cached,
+succeeded_at|null,age_seconds|null,stale_age_seconds|null}`;
+`discovery_cache {enabled,load,write_error|null[,expired_sources]}`.
+Source of each key is Python, not synthetic.
 
 ## 5. Security contract
 
-- Order: `auth_mode=="none"+keys` is a startup conflict (`config.go:679`);
-  empty inferred keys -> open only where Python is open (`/livez`,
-  `/readyz`); `/diagnostics` closed by `len(keys)==0 -> 403` before any
-  `401`/payload. `?key` never accepted on Chat read endpoints; no
-  body/session/provider-key inputs in the report.
+- Order: `auth_mode=="none"+keys` is a startup conflict; empty inferred
+  keys -> open only where Python is open (`/livez`, `/readyz`);
+  `/diagnostics` closed by `len(keys)==0 -> 403 diagnostics_disabled`
+  before any `401`/payload. `?key` never accepted on Chat read endpoints;
+  no body/session/provider-key inputs in the report.
 - Render only §1.1 keys; sanitize URLs/provider labels/errors with the
   app-owned `ErrorSanitizer` corpus (§1.2) at publish (static `Err`) and
-  render (URL strings), recursively. No new full-prod telemetry logging;
-  keep `discovery_refresh` small summary only.
+  at render (URL strings), recursively over keys and values; decode URL
+  values once (Go: userinfo). No new full-prod telemetry logging; keep
+  `discovery_refresh` small summary only.
 - Read paths (`/livez /readyz /diagnostics`, models list, CLI validate/
   offline-check) never dial network/FS nor trigger refresh; CLI online
   check performs exactly one bounded attempt per configured source,
@@ -190,54 +268,48 @@ Smallest API (under existing `publishMu`, no parallel status store):
 
 ## 6. Build order, tests, proofs
 
-Order: registry status layers -> `/readyz` shape -> `/diagnostics`
-(shape+auth+sanitize) -> discovery summaries -> CLI exits/JSON.
-Update old `/readyz` payload + CLI `0/1` fixtures to §1.1 (migration,
-counted separately); new independent HTTP/CLI cases for diagnostics.
-Do not claim existing registry tests prove diagnostics.
+Order: registry status layers + snapshot pin -> `/readyz` shape ->
+`/diagnostics` (shape+auth+sanitize) -> discovery summaries -> CLI
+exits/JSON. Update old `/readyz` payload + CLI `0/1` fixtures to §1.1
+(migration, counted separately); new independent HTTP/CLI cases for
+diagnostics. Do not claim existing registry tests prove diagnostics.
 
-Required hermetic proofs (tempfiles/fakes, controlled `HOME/XDG`,
-fake clocks, no sleeps; Go `/home/arhammahajan/sdk/go/bin/go`):
-one-snapshot coherence under concurrent pubs; auth/isolation with no I/O
-counters; full-shaped empty/discovered/stale/cache-fallback reports;
-freshness with injected clock; secret redaction (query/userinfo/unknown
-patterns); CLI exit `0/2/3/4` (+`1` runtime), JSON last-line, network
-counters, offline no-network, no-cache FS isolation; full 298 baseline +
-78 runner regression accounting.
+Migration inventory (exact): old `/readyz` `{"status":"ok"}` ->
+`{"status":"ready"}`, `{"status":"not ready"}` -> `{"status":"not_ready"}`
+only; `livez`/upstream-health strings are out of scope. Old CLI
+intentional `1` (not-ready-or-error) splits into `3` unready vs `2`
+config/usage; serve listen failure stays `1`; runtime check exception
+stays `1`; JSON stays final line; `--check` stays alias of
+`--check-readiness`; `--offline --validate-config` stays allowed (`0`),
+`--offline` serve stays usage (`2`).
 
-## 7. Gaps explicitly not bundled / ambiguities
+Required hermetic proofs (tempfiles/fakes, controlled `HOME/XDG`, fake
+clocks, no sleeps; Go `/home/arhammahajan/sdk/go/bin/go`): one-snapshot
+coherence under concurrent pubs; auth/isolation with no I/O counters;
+full-shaped empty/discovered/stale/cache-fallback reports; freshness with
+injected clock; secret redaction (query/userinfo/unknown patterns);
+CLI exits `0/2/3/4` (+`1` runtime), JSON last-line, network counters,
+offline no-network, no-cache FS isolation; freshness uses one pinned
+clock; cache write errors preserve source layers; full 298 baseline + 78
+runner regression accounting.
+
+## 7. Explicitly not bundled + unresolved ambiguities
 
 Not bundled: full model entry, Muse/Gemini projections, affinity/session,
-token counting, retry/deadline, config migration beyond `none+keys`.
-Ambiguities (reversible): Go `CacheStatus.ExpiredSources` has no Python
-field -> carry inside `llamaSt.Cached`, not top-level; per-server wall
-times retained map keyed by URL vs generated provider name -> follow Go
-`llamaOrder` (provider) with URL in `ServerStatus.URL`; CLI online-check
-bound per source -> reuse startup bounds (`catalogBound`,
+token counting, retry/deadline, config migration beyond `none+keys`,
+env-file/listing/capability/full-CLI flags, unsupported diagnostics knobs,
+fake full model-router contracts.
+
+Defaults frozen but reversible on source evidence: Go `CacheStatus`
+carries `ExpiredSources` in `discovery_cache` only; per-server wall times
+stay keyed by trusted provider name with URL in `ServerEvent.URL`;
+CLI online-check bound per source reuses startup bounds (`catalogBound`,
 `LlamaFleetBound`), no shared bound.
 
-## 8. Root review — required corrections before implementation
-
-- Python `_load_discovery_cache` does publish `expired_sources` in cache status
-  (`discovery.py:613-614`). Keep the count there; it is never a llama `cached` flag.
-  Cache load/write status must join the pinned registry report; do not read the
-  mutable store piecemeal or leave write failures log-only.
-- `_llama_mode` is exactly `single|legacy|router|llama-swap` (`:104-113`);
-  `strata` is an engine, not a mode. Per-server `stale` is retained-on-failure,
-  false on initial failure; aggregate refresh stale is computed differently.
-- Readiness/provider `enabled_routes` count effective named map keys, including
-  aliases (`:1449-1458,1496-1499`); diagnostic `models` counts public canonicals.
-  Preserve reservations/precedence without using `Models()` as the route count.
-- Store events/times/provenance only; derive age/stale at one captured read-time
-  monotonic sample, never freeze ages in a snapshot. Brand wall/mono values and
-  model absent times explicitly. Draw jitter once per attempt; publish and
-  schedule that exact deadline, including manual-refresh wakeup semantics.
-- Remove duplicate mutable worker counters rather than deprecating mirrors;
-  existing accessor methods may become thin snapshot selectors. Cache status
-  is also registry-owned, with no worker/store locks held by read handlers.
-- A mixed-result llama fleet advances successful server times, but aggregate
-  refresh is failed when any server fails. Restored llama aggregate refresh has
-  no last-success even when per-server restored times exist. Do not synthesize it.
-- Freeze typed source-publication/status APIs, cache-writer status events, and
-  restore-status seeding as one coherent model, not a parallel reporting store.
-  Keep cache writes off network Stop/drain paths and no metadata/enrichment creep.
+Genuinely unresolved (evidence): whether Go's app-owned render sanitizer
+should share code with the cache-admission sanitizer beyond the corpus
+(Python keeps them separate: `_sanitize_details` vs `_cache_text`; Go
+currently mirrors the split in `cache_identity.go` vs server `sanitize`);
+exact Go `Mono` reference-epoch carrier (Python has none; wall/mono are
+kept distinct by field, and mono null-shape is `None`). No other
+ambiguity is claimed resolved.
