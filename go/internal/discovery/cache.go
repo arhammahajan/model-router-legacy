@@ -13,8 +13,10 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/model-router/model-router-go/internal/config"
@@ -259,6 +261,9 @@ func readBounded(f *os.File, limit int) ([]byte, error) {
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, error) {
+	if !validCacheJSONStrings(raw) {
+		return nil, fmt.Errorf("invalid cache string encoding")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -274,6 +279,51 @@ func decodeJSONObject(raw []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("not an object")
 	}
 	return m, nil
+}
+
+// encoding/json replaces invalid UTF-8 and unpaired UTF-16 escapes with
+// U+FFFD. Cache routing identities must fail rather than be rewritten.
+func validCacheJSONStrings(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '"' {
+			inString = !inString
+		}
+		if !inString || raw[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(raw) {
+			return false
+		}
+		if raw[i] != 'u' {
+			continue
+		}
+		if i+4 >= len(raw) {
+			return false
+		}
+		code, err := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+		if err != nil {
+			return false
+		}
+		i += 4
+		if code >= 0xd800 && code <= 0xdbff {
+			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
+				return false
+			}
+			low, err := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		} else if code >= 0xdc00 && code <= 0xdfff {
+			return false
+		}
+	}
+	return true
 }
 
 func isClosedTop(m map[string]any) bool {
@@ -431,6 +481,11 @@ func jsonNumberFloat(v any) (float64, bool) {
 func basicSafeID(s string) bool {
 	if s == "" || len(s) > 2048 || !utf8.ValidString(s) {
 		return false
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return false
+		}
 	}
 	lower := strings.ToLower(s)
 	return !strings.Contains(lower, "http://") && !strings.Contains(lower, "https://")

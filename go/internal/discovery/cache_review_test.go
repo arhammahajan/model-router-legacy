@@ -141,11 +141,14 @@ func TestReviewCacheTimeAndIDShapes(t *testing.T) {
 		t.Fatalf("duplicate alias must be invalid, got %+v", st)
 	}
 	fwd := map[string]any{"succeeded_at": now, "models": []any{
-		map[string]any{"id": "a", "aliases": []any{"b"}},
+		map[string]any{"id": "a", "aliases": []any{"pre-b"}},
 		map[string]any{"id": "b", "aliases": []any{}},
 	}}
-	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc("i", nil, map[string]any{"0": fwd}))
-	if _, st, _ := LoadDiscoveryCache(cfg.DiscoveryCache.Path, 86400, now); st.Load != CacheInvalid {
+	// Alias collisions must be checked in full public-name space with
+	// trusted prefix/local-rename policy, not against raw upstream IDs.
+	fwdStore := NewCacheStore(cfg, router.NewRegistry(cfg))
+	writeFile(t, cfg.DiscoveryCache.Path, cacheDoc(fwdStore.identity, nil, map[string]any{"0": fwd}))
+	if st := fwdStore.Restore(context.Background(), nil); st.Load != CacheInvalid {
 		t.Fatalf("forward alias-vs-canonical collision must be invalid, got %+v", st)
 	}
 	// Catalog rows must carry no aliases.

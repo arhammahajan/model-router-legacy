@@ -7,13 +7,16 @@
 package discovery
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/model-router/model-router-go/internal/config"
 )
@@ -70,19 +73,13 @@ func addURLSecrets(out *[]string, raw string) {
 		return
 	}
 	if u.User != nil {
+		// net/url has already percent-decoded userinfo. Decoding again
+		// changes literal percent escapes and can miss the real secret.
 		if name := u.User.Username(); name != "" {
-			if decoded, err := url.QueryUnescape(name); err == nil {
-				*out = append(*out, decoded)
-			} else {
-				*out = append(*out, name)
-			}
+			*out = append(*out, name)
 		}
 		if pw, ok := u.User.Password(); ok && pw != "" {
-			if decoded, err := url.QueryUnescape(pw); err == nil {
-				*out = append(*out, decoded)
-			} else {
-				*out = append(*out, pw)
-			}
+			*out = append(*out, pw)
 		}
 	}
 	q := u.Query()
@@ -109,6 +106,8 @@ func newCacheSanitizer(cfg *config.Config) *cacheSanitizer {
 		expanded = append(expanded, s)
 		expanded = append(expanded, url.PathEscape(s))
 		expanded = append(expanded, url.QueryEscape(s))
+		// Python quote(s, safe="") uses %20, while QueryEscape uses +.
+		expanded = append(expanded, strings.ReplaceAll(url.QueryEscape(s), "+", "%20"))
 		if inner, ok := jsonInner(s); ok {
 			expanded = append(expanded, inner)
 		}
@@ -121,7 +120,11 @@ func newCacheSanitizer(cfg *config.Config) *cacheSanitizer {
 }
 
 func jsonInner(s string) (string, bool) {
-	raw, err := json.Marshal(s)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(s)
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 	if err != nil || len(raw) < 2 {
 		return "", false
 	}
@@ -135,13 +138,24 @@ func jsonInnerASCII(s string) (string, bool) {
 	}
 	var b strings.Builder
 	for _, r := range inner {
-		if r > 127 {
+		if r > 0xffff {
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, "\\u%04x\\u%04x", hi, lo)
+		} else if r > 127 {
 			fmt.Fprintf(&b, "\\u%04x", r)
 		} else {
 			b.WriteRune(r)
 		}
 	}
 	return b.String(), true
+}
+
+// These admission patterns mirror the generic credential classes in
+// Python ErrorSanitizer. Matches are rejected, never rewritten into IDs.
+var cacheCredentialPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)bearer\s+[^\s"',;<>\[\]{}]+`),
+	regexp.MustCompile(`(?i)(?:[\p{L}\p{N}_-]*(?:key|token|secret|password|credential)|authorization|cookie)["']?\s*[:=]\s*["']?[^\s"',;&<>\[\]{}]+`),
+	regexp.MustCompile(`(?:sk-[\p{L}\p{N}_.-]+|AIza[\p{L}\p{N}_-]{20,}|gsk_[\p{L}\p{N}_]{20,})`),
 }
 
 func (c *cacheSanitizer) sanitizeOne(s string) string {
@@ -157,6 +171,11 @@ func (c *cacheSanitizer) sanitizeOne(s string) string {
 func (c *cacheSanitizer) safeID(s string) bool {
 	if !basicSafeID(s) {
 		return false
+	}
+	for _, pattern := range cacheCredentialPatterns {
+		if pattern.MatchString(s) {
+			return false
+		}
 	}
 	return c.sanitizeOne(s) == s
 }
