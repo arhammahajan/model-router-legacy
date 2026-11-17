@@ -334,6 +334,11 @@ func scanQuantifier(pattern string, i, state int) (end int, lazy bool, err error
 	if mStr == "" || j >= n || pattern[j] != '}' {
 		return 0, false, ErrBraceQuantifier
 	}
+	// Python accepts leading-zero bounds as repetition while RE2 treats
+	// the entire brace form as literal text. Require canonical decimals.
+	if (len(mStr) > 1 && mStr[0] == '0') || (len(nStr) > 1 && nStr[0] == '0') {
+		return 0, false, ErrBraceQuantifier
+	}
 	if hasComma && nStr != "" && cmpNum(mStr, nStr) > 0 {
 		// {m,n} with m>n: both engines refuse; static spelling.
 		return 0, false, ErrInvalidRepetition

@@ -115,8 +115,14 @@ observed results on the listed inputs under both engines.
 - Quantifiers `* + ?` and single lazy suffix `*? +? ?? {m,n}?`
   (probed: `a+?`→`a`, `a{2,3}?`→`aa` on `aaa`, both sides).
 - Counted repeats `{m} {m,} {m,n}` only after a repeatable atom, with
-  `m<=n` (`a{2}`, `a{2,}`, `a{0}b` probed identical). `{0}` matches
+  `m<=n` and canonical decimal bounds without leading zeros (`a{2}`, `a{2,}`, `a{0}b` probed identical). `{0}` matches
   empty on both sides and is admitted as written.
+
+Root review additionally demonstrated that `a{01}`, `a{01,2}`, `a{1,02}`,
+`a{00}`, and `a{000,}` match `a` under Python but not Go: RE2 accepts the
+brace form as literal text. These forms now fail with ErrBraceQuantifier;
+canonical single-zero bounds remain admitted. Regression tests were red before
+the admission check and green after it.
 - Anchors `^ $ \A`: probed identical (`^foo` misses `x\nfoo` on both;
   `\Afoo` matches `foo`, misses `xfoo`, on both). `$` is admitted only
   under the strip precondition (§5) because of row 10.
