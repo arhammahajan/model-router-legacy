@@ -18,7 +18,7 @@ type canonicalHashWriter struct {
 	used   int
 }
 
-func (w *canonicalHashWriter) WriteByte(b byte) {
+func (w *canonicalHashWriter) writeByte(b byte) {
 	w.block[w.used] = b
 	w.used++
 	if w.used == len(w.block) {
@@ -26,9 +26,9 @@ func (w *canonicalHashWriter) WriteByte(b byte) {
 	}
 }
 
-func (w *canonicalHashWriter) WriteString(s string) {
+func (w *canonicalHashWriter) writeString(s string) {
 	for i := 0; i < len(s); i++ {
-		w.WriteByte(s[i])
+		w.writeByte(s[i])
 	}
 }
 
@@ -54,7 +54,7 @@ func canonicalSessionHash(raw json.RawMessage) (id string, empty bool, rerr *pro
 		return "", false, bad()
 	}
 	canon := canonicalHashWriter{digest: sha256.New()}
-	canon.WriteByte('"')
+	canon.writeByte('"')
 	n := 0
 	i := 1
 	end := len(raw) - 1
@@ -71,28 +71,28 @@ func canonicalSessionHash(raw json.RawMessage) (id string, empty bool, rerr *pro
 			e := raw[i]
 			switch e {
 			case '"':
-				canon.WriteString(`\"`)
+				canon.writeString(`\"`)
 				n++
 			case '\\':
-				canon.WriteString(`\\`)
+				canon.writeString(`\\`)
 				n++
 			case '/':
-				canon.WriteByte('/')
+				canon.writeByte('/')
 				n++
 			case 'b':
-				canon.WriteString(`\b`)
+				canon.writeString(`\b`)
 				n++
 			case 'f':
-				canon.WriteString(`\f`)
+				canon.writeString(`\f`)
 				n++
 			case 'n':
-				canon.WriteString(`\n`)
+				canon.writeString(`\n`)
 				n++
 			case 'r':
-				canon.WriteString(`\r`)
+				canon.writeString(`\r`)
 				n++
 			case 't':
-				canon.WriteString(`\t`)
+				canon.writeString(`\t`)
 				n++
 			case 'u':
 				if i+4 >= len(raw) {
@@ -141,9 +141,9 @@ func canonicalSessionHash(raw json.RawMessage) (id string, empty bool, rerr *pro
 				return "", false, bad()
 			default:
 				if c == 0x7F {
-					canon.WriteString(`\u007f`)
+					canon.writeString(`\u007f`)
 				} else {
-					canon.WriteByte(c)
+					canon.writeByte(c)
 				}
 				n++
 			}
@@ -158,7 +158,7 @@ func canonicalSessionHash(raw json.RawMessage) (id string, empty bool, rerr *pro
 		n++
 		i += size
 	}
-	canon.WriteByte('"')
+	canon.writeByte('"')
 	if n == 0 {
 		return "", true, nil
 	}
@@ -196,45 +196,45 @@ func parseHex4(s string) (int, bool) {
 func writeEscaped(buf *canonicalHashWriter, cp int) {
 	switch cp {
 	case 0x08:
-		buf.WriteString(`\b`)
+		buf.writeString(`\b`)
 		return
 	case 0x09:
-		buf.WriteString(`\t`)
+		buf.writeString(`\t`)
 		return
 	case 0x0A:
-		buf.WriteString(`\n`)
+		buf.writeString(`\n`)
 		return
 	case 0x0C:
-		buf.WriteString(`\f`)
+		buf.writeString(`\f`)
 		return
 	case 0x0D:
-		buf.WriteString(`\r`)
+		buf.writeString(`\r`)
 		return
 	case 0x22:
-		buf.WriteString(`\"`)
+		buf.writeString(`\"`)
 		return
 	case 0x5C:
-		buf.WriteString(`\\`)
+		buf.writeString(`\\`)
 		return
 	}
 	if cp < 0x20 || cp == 0x7F {
 		const hexd = "0123456789abcdef"
-		buf.WriteString(`\u00`)
-		buf.WriteByte(hexd[(cp>>4)&0xF])
-		buf.WriteByte(hexd[cp&0xF])
+		buf.writeString(`\u00`)
+		buf.writeByte(hexd[(cp>>4)&0xF])
+		buf.writeByte(hexd[cp&0xF])
 		return
 	}
 	if cp < 0x80 {
-		buf.WriteByte(byte(cp))
+		buf.writeByte(byte(cp))
 		return
 	}
 	if cp < 0x10000 {
 		const hexd = "0123456789abcdef"
-		buf.WriteString(`\u`)
-		buf.WriteByte(hexd[(cp>>12)&0xF])
-		buf.WriteByte(hexd[(cp>>8)&0xF])
-		buf.WriteByte(hexd[(cp>>4)&0xF])
-		buf.WriteByte(hexd[cp&0xF])
+		buf.writeString(`\u`)
+		buf.writeByte(hexd[(cp>>12)&0xF])
+		buf.writeByte(hexd[(cp>>8)&0xF])
+		buf.writeByte(hexd[(cp>>4)&0xF])
+		buf.writeByte(hexd[cp&0xF])
 		return
 	}
 	// Astral: surrogate pair, lowercase.
@@ -242,14 +242,14 @@ func writeEscaped(buf *canonicalHashWriter, cp int) {
 	hi := 0xD800 + (v >> 10)
 	lo := 0xDC00 + (v & 0x3FF)
 	const hexd = "0123456789abcdef"
-	buf.WriteString(`\u`)
-	buf.WriteByte(hexd[(hi>>12)&0xF])
-	buf.WriteByte(hexd[(hi>>8)&0xF])
-	buf.WriteByte(hexd[(hi>>4)&0xF])
-	buf.WriteByte(hexd[hi&0xF])
-	buf.WriteString(`\u`)
-	buf.WriteByte(hexd[(lo>>12)&0xF])
-	buf.WriteByte(hexd[(lo>>8)&0xF])
-	buf.WriteByte(hexd[(lo>>4)&0xF])
-	buf.WriteByte(hexd[lo&0xF])
+	buf.writeString(`\u`)
+	buf.writeByte(hexd[(hi>>12)&0xF])
+	buf.writeByte(hexd[(hi>>8)&0xF])
+	buf.writeByte(hexd[(hi>>4)&0xF])
+	buf.writeByte(hexd[hi&0xF])
+	buf.writeString(`\u`)
+	buf.writeByte(hexd[(lo>>12)&0xF])
+	buf.writeByte(hexd[(lo>>8)&0xF])
+	buf.writeByte(hexd[(lo>>4)&0xF])
+	buf.writeByte(hexd[lo&0xF])
 }
