@@ -1,8 +1,8 @@
 # Go request-reasoning contract (M4 design freeze, request vertical only)
 
-Status: frozen design. The first Chat-to-Responses named-effort runtime unit
-is accepted (412 external cases, 78 runner tests, full 11-package race suite,
-independent review). Remaining controls and mappings are deferred. Baseline
+Status: frozen design. Bidirectional ordinary Chat/Responses named effort
+is accepted (432 external cases, 78 runner tests, full 11-package race suite,
+independent reviews). Remaining controls and mappings are deferred. Baseline
 source inventory below describes local main
 `98acf8c`. Source: stable `git show HEAD:model_router/{reasoning,protocol,
 app,adapters,client_compat,constants,discovery,config}.py`,
@@ -261,7 +261,7 @@ backed wire table; do not substitute llama mappings merely by enum membership.
   unknown until mapper; response private-reasoning fidelity out of scope;
   compat-ON header path blocked until F1-F8; no new refusal for stale caps.
 
-## 9. Next runtime unit: reverse named effort
+## 9. Second runtime unit: reverse named effort (accepted)
 
 Responses ingress to ordinary Chat destinations carries only validated named
 `reasoning.effort` into actual `reasoning_effort`. Generalize the existing

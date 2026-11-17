@@ -216,8 +216,13 @@ Architecture correction (priority before further feature expansion):
   malformed inner-member error codes with a RED-to-GREEN regression. Full race
   (11 packages), vet, 78 runner units, and 432/432 external cases pass. Root also
   corrected the injection fixture to assert Responses usage names. Independent
-  review remains pending.
-  Summaries, generated llama reasoning, and native paths retain existing behavior.
+  review found no reachable issues; its regressions pass under race against the
+  integrated tree. Summaries, generated llama reasoning, and native paths retain
+  existing behavior.
+
+- [ ] Freeze the working llama/Strata reasoning mapper and truthful configured
+  capability contract (design delegated); native exceptions need explicit wire
+  rules and the reverse llama refusal stays until the mapper is implemented.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
