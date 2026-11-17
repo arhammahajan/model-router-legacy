@@ -285,8 +285,9 @@ The request-reasoning contract is frozen in `docs/go-request-reasoning-contract.
 Chat-to-Responses named effort is integrated through closed request controls,
 canonical capability checks, and actual target wire encoding. Full race and
 runner tests and 412/412 external cases pass; independent review found no reachable
-bugs and its regression tests pass. Next is named Responses effort to ordinary Chat
-destinations through the shared planner. Native
+bugs and its regression tests pass. Reverse named Responses effort to ordinary Chat
+destinations is integrated through the same planner; full race, vet, and runner
+checks pass, with external conformance and independent review pending. Native
 llama mutation, other target mappings, and compatibility admission follow separately.
 Full M4 parity remains incomplete.
 The accepted baseline passes 412 external cases plus 78 runner units; the

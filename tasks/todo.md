@@ -211,8 +211,11 @@ Architecture correction (priority before further feature expansion):
   78 runner units, and 412/412 external cases pass. Independent review found no
   reachable bugs; its regression tests pass against the shared-selector cleanup.
 
-- [ ] Carry named Responses effort to ordinary Chat destinations through the same
-  request reasoning planner; keep summaries, llama mapping, and native bypass separate.
+- [x] Integrate named Responses effort to ordinary Chat destinations through the
+  shared request planner. Twenty independent contracts integrated; root corrected
+  malformed inner-member error codes with a RED-to-GREEN regression. Full race
+  (11 packages), vet, and 78 runner units pass; external and independent review pending.
+  Summaries, generated llama reasoning, and native paths retain existing behavior.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

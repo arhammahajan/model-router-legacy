@@ -542,15 +542,18 @@ array, never body sniffing); anything else is a pre-commit 502. Gemini
 downstream framing follows the requested `alt` (`?alt=sse` → SSE data-only
 frames; missing/`alt=json` → incremental JSON array).
 
-Chat ingress to a Responses destination now carries `reasoning_effort` as
-`reasoning.effort` through the typed request IR. Exact mappings preserve the
+Chat ingress to a Responses destination carries `reasoning_effort` as
+`reasoning.effort`; Responses ingress to an ordinary Chat destination carries
+the reverse through the same typed request IR and named-effort planner. Exact mappings preserve the
 literal and add no loss header. Planning uses the resolved route's private
 canonical capability contract from the same pinned snapshot: unknown facts
 are neutral, while explicit unsupported facts or known enum mismatches become
 translation losses (strict rejects before I/O; lossy drops and reports).
 When `reasoning.supported=false`, requesting `none` removes the control exactly.
-Other reasoning controls and destinations retain their existing policies;
-native passthrough and private response-reasoning refusals are unchanged.
+Responses summaries and generated llama providers retain their pre-I/O reasoning
+refusal in both modes. Other reasoning controls and destinations retain their
+existing policies; native passthrough and private response-reasoning refusals
+are unchanged.
 
 History: a Gemini `FunctionResponse.response` object maps to a Responses
 `function_call_output` whose `output` keeps the entire object serialized

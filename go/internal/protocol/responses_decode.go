@@ -20,7 +20,7 @@
 // Scope (milestone 3, Responses -> Chat): text plus ordinary JSON-schema
 // function tools, history and results. Anything else with a reviewed shape
 // becomes a loss; anything without a reviewed Chat mapping (namespaces,
-// hosted tools, reasoning, file/image inputs beyond the reviewed rules)
+// hosted tools, reasoning beyond named effort, file/image inputs beyond the reviewed rules)
 // is refused specifically, in both modes.
 //
 // Source: OpenAI Responses create reference
