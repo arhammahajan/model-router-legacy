@@ -31,7 +31,7 @@ func TestNamespaceWhitespaceIdentityIsPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := gen.ToolPlan.RestoreResponse(Response{Source: DialectChat, Items: []ResponseItem{call}})
+	restored, err := gen.ToolPlan.RestoreResponse(Response{Source: DialectChat, Items: []ResponseItem{call}}, DefaultLimits())
 	if err != nil || restored.Items[0].(ToolCallItem).Namespace != " " {
 		t.Fatalf("namespace is an opaque nonempty source identity: %+v %v", restored.Items, err)
 	}

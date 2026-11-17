@@ -269,7 +269,7 @@ func TestResponsesCustomMalformedWrapper(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("native custom must decode standalone: %v", rerr)
 	}
-	if _, rerr := gen.ToolPlan.RestoreResponse(resp); rerr == nil || rerr.Status != 502 {
+	if _, rerr := gen.ToolPlan.RestoreResponse(resp, DefaultLimits()); rerr == nil || rerr.Status != 502 {
 		t.Fatalf("mismatched native custom must refuse, got %v", rerr)
 	}
 }
@@ -528,7 +528,7 @@ func TestResponsesCustomNativePathUnchanged(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("decode: %v", rerr)
 	}
-	restored, rerr := (*ToolPlan)(nil).RestoreResponse(resp)
+	restored, rerr := (*ToolPlan)(nil).RestoreResponse(resp, DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("nil restore: %v", rerr)
 	}

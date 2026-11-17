@@ -1142,6 +1142,19 @@ func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, l
 // an assistant message carrying one tool call. The stable call identity is
 // call_id; the upstream item id (when present) is validated but not carried
 // over the Chat bridge, which has no separate item-identity field.
+func decodeResponsesHistoryCallID(prefix string, raw json.RawMessage, lim Limits) (string, *RouterError) {
+	id, valid := decodeUnicodeString(raw)
+	if !valid {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.call_id' must be a nonempty string", prefix)}
+	}
+	if err := validateCallID(id, lim); err != nil {
+		return "", &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	}
+	return id, nil
+}
+
 func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, lim Limits, plan *ToolPlan) (*Message, *RouterError) {
 	for k := range obj {
 		switch k {
@@ -1158,13 +1171,9 @@ func decodeResponsesFunctionCall(prefix string, obj map[string]json.RawMessage, 
 				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
 		}
 	}
-	var callID string
-	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
-		_ = json.Unmarshal(rawC, &callID)
-	}
-	if err := validateToolName(callID); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	callID, idErr := decodeResponsesHistoryCallID(prefix, obj["call_id"], lim)
+	if idErr != nil {
+		return nil, idErr
 	}
 	var name string
 	if rawN, ok := obj["name"]; ok && !isNull(rawN) {
@@ -1221,13 +1230,9 @@ func decodeResponsesFunctionCallOutput(prefix string, obj map[string]json.RawMes
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
 		}
 	}
-	var callID string
-	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
-		_ = json.Unmarshal(rawC, &callID)
-	}
-	if err := validateToolName(callID); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	callID, idErr := decodeResponsesHistoryCallID(prefix, obj["call_id"], lim)
+	if idErr != nil {
+		return nil, idErr
 	}
 	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
 		var id string

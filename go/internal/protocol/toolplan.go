@@ -243,7 +243,7 @@ func (b *ToolPlanBuilder) Build() *ToolPlan {
 // {"content":string} wrapper into CustomCallItems; malformed wrappers or
 // mismatched native customs fail closed. A nil/empty plan returns the
 // response unchanged.
-func (p *ToolPlan) RestoreResponse(resp Response) (Response, *RouterError) {
+func (p *ToolPlan) RestoreResponse(resp Response, lim Limits) (Response, *RouterError) {
 	if p.Empty() {
 		return resp, nil
 	}
@@ -264,7 +264,7 @@ func (p *ToolPlan) RestoreResponse(resp Response) (Response, *RouterError) {
 			continue
 		}
 		if src, bound := p.emuCustom[call.Name]; bound {
-			input, rerr := decodeCustomArgs(call.Arguments, DefaultLimits())
+			input, rerr := decodeCustomArgs(call.Arguments, lim)
 			if rerr != nil {
 				return Response{}, rerr
 			}
@@ -294,15 +294,6 @@ func (p *ToolPlan) RestoreResponse(resp Response) (Response, *RouterError) {
 	return out, nil
 }
 
-// restoreResponse applies the request plan to a source-neutral decoded
-// upstream response. Native (nil/empty plan) responses pass through raw.
-func restoreResponse(resp Response, plan *ToolPlan) (Response, *RouterError) {
-	if plan == nil || plan.Empty() {
-		return resp, nil
-	}
-	return plan.RestoreResponse(resp)
-}
-
 // TranslateChatJSONToResponsesWithPlan decodes one Chat response,
 // restores namespace identities from the request plan, and renders the
 // Responses envelope. A nil/empty plan behaves exactly like
@@ -312,7 +303,7 @@ func TranslateChatJSONToResponsesWithPlan(raw []byte, publicModel string, lim Li
 	if rerr != nil {
 		return nil, rerr
 	}
-	restored, rerr := restoreResponse(resp, plan)
+	restored, rerr := plan.RestoreResponse(resp, lim)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -327,7 +318,7 @@ func TranslateAnthropicJSONToResponsesWithPlan(raw []byte, publicModel string, l
 	if rerr != nil {
 		return nil, rerr
 	}
-	restored, rerr := restoreResponse(resp, plan)
+	restored, rerr := plan.RestoreResponse(resp, lim)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -342,7 +333,7 @@ func TranslateGeminiJSONToResponsesWithPlan(raw []byte, publicModel string, lim 
 	if rerr != nil {
 		return nil, rerr
 	}
-	restored, rerr := restoreResponse(resp, plan)
+	restored, rerr := plan.RestoreResponse(resp, lim)
 	if rerr != nil {
 		return nil, rerr
 	}

@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// Review for 313b38f: Responses ingress custom emulation.
-// Each test below reproduces a divergence from the tracked contract
-// (docs/go-tool-expansion-contract.md) and stable Python
-// (git show HEAD:model_router/tools.py).
-
-// 1. Missing/null custom_tool_call input must be 400.
-// Stable Python: item["arguments"] = _encode(item.pop("input", None))
-// _encode(None) raises invalid (requires str). Go currently defaults
-// missing/null to "" and accepts.
 func TestReviewCustomMissingInputMust400(t *testing.T) {
 	for _, raw := range []string{
 		`{"model":"m","input":[{"type":"custom_tool_call","call_id":"c1","name":"patch"}],"tools":[{"type":"custom","name":"patch"}]}`,
@@ -31,10 +22,6 @@ func TestReviewCustomMissingInputMust400(t *testing.T) {
 	}
 }
 
-// 2. RestoreResponse must respect the caller's Limits, like the stream
-// path does (emulatedStreamDecoder uses d.lim). Currently it uses
-// DefaultLimits internally, so a small caller bound is ignored for
-// complete JSON while the equivalent SSE/array stream correctly 502s.
 func TestReviewCustomRestoreRespectsLimits(t *testing.T) {
 	rawReq := `{"model":"m-resp","input":"hi","tools":[{"type":"custom","name":"patch"}]}`
 	gen, _, rerr := decodeResponsesSource([]byte(rawReq), DefaultLimits(), responsesDestChat)
@@ -58,32 +45,35 @@ func TestReviewCustomRestoreRespectsLimits(t *testing.T) {
 	resp := Response{Source: DialectChat, Items: []ResponseItem{item}}
 	smallLim := DefaultLimits()
 	smallLim.MaxArgsChars = 5
-	// Direct RestoreResponse has no lim parameter today; it must gain one
-	// (or otherwise honor the decode/translate lim) so this 100-char
-	// emulated input fails under a 5-char bound instead of succeeding.
-	if _, rerr := gen.ToolPlan.RestoreResponse(resp); rerr == nil {
-		t.Fatalf("RestoreResponse ignored caller limits: 100-char emulated input restored under MaxArgsChars=5 (uses DefaultLimits internally)")
+	if _, rerr := gen.ToolPlan.RestoreResponse(resp, smallLim); rerr == nil || rerr.Status != 502 {
+		t.Fatalf("the caller's 5-byte limit must reject the emulated wrapper: %v", rerr)
+	}
+	if _, rerr := gen.ToolPlan.RestoreResponse(resp, DefaultLimits()); rerr != nil {
+		t.Fatalf("the same valid wrapper must fit the default limit: %v", rerr)
 	}
 }
 
-// 3. Call-ID grammar must be consistent across families (opaque).
-// Stable Python accepts any str for both function_call and
-// custom_tool_call history (only isinstance str). The response IR
-// already canonicalized to validateCallID only (opaque, may contain
-// colons/spaces). Currently function history uses validateToolName
-// (1..64 [A-Za-z0-9_-]) while new custom history correctly uses
-// validateCallID, so the same opaque ID is accepted for custom but
-// rejected for function.
 func TestReviewCustomCallIDConsistentOpaque(t *testing.T) {
-	opaque := "has:colon and space"
-	rawFn := `{"model":"m","input":[{"type":"function_call","call_id":"` + opaque + `","name":"lookup","arguments":"{}"}],"tools":[{"type":"function","name":"lookup","strict":false,"parameters":{"type":"object"}}]}`
-	rawCus := `{"model":"m","input":[{"type":"custom_tool_call","call_id":"` + opaque + `","name":"patch","input":"hi"}],"tools":[{"type":"custom","name":"patch"}]}`
-	_, _, rerrFn := decodeResponsesSource([]byte(rawFn), DefaultLimits(), responsesDestChat)
-	_, _, rerrCus := decodeResponsesSource([]byte(rawCus), DefaultLimits(), responsesDestChat)
-	if (rerrFn == nil) != (rerrCus == nil) {
-		t.Fatalf("call-ID grammar diverges: function=%v custom=%v for opaque %q (both must be opaque per contract/stable)", rerrFn, rerrCus, opaque)
-	}
-	if rerrFn != nil || rerrCus != nil {
-		t.Fatalf("opaque call IDs must both be accepted per stable Python/contract: function=%v custom=%v", rerrFn, rerrCus)
+	const opaque = "has:colon and space"
+	for _, pair := range []struct{ call, result string }{
+		{
+			`{"type":"function_call","call_id":"has:colon and space","name":"lookup","arguments":"{}"}`,
+			`{"type":"function_call_output","call_id":"has:colon and space","output":"done"}`,
+		},
+		{
+			`{"type":"custom_tool_call","call_id":"has:colon and space","name":"patch","input":"hi"}`,
+			`{"type":"custom_tool_call_output","call_id":"has:colon and space","output":"done"}`,
+		},
+	} {
+		raw := `{"model":"m","input":[` + pair.call + "," + pair.result + `]}`
+		for _, dest := range []responsesDestination{responsesDestChat, responsesDestAnthropic, responsesDestGemini} {
+			gen, _, err := decodeResponsesSource([]byte(raw), DefaultLimits(), dest)
+			if err != nil {
+				t.Fatalf("destination %d must accept opaque call and result IDs: %v", dest, err)
+			}
+			if gen.Messages[0].ToolCalls[0].ID != opaque || gen.Messages[1].Results[0].CallID != opaque {
+				t.Fatalf("destination %d must preserve both opaque IDs", dest)
+			}
+		}
 	}
 }

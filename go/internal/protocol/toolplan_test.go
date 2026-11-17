@@ -470,7 +470,7 @@ func TestToolPlanOtherTargetsRefuseNamespace(t *testing.T) {
 		t.Fatalf("decode: %v", rerr)
 	}
 	gen := nsDecode(t, nsRequest(`"auto"`), responsesDestChat)
-	restored, rerr := gen.ToolPlan.RestoreResponse(resp)
+	restored, rerr := gen.ToolPlan.RestoreResponse(resp, DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("restore: %v", rerr)
 	}
@@ -496,7 +496,7 @@ func TestToolPlanPinCopyConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			restored, rerr := plan.RestoreResponse(resp)
+			restored, rerr := plan.RestoreResponse(resp, DefaultLimits())
 			if rerr != nil {
 				t.Errorf("concurrent restore: %v", rerr)
 				return

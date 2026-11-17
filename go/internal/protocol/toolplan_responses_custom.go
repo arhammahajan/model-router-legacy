@@ -271,13 +271,9 @@ func decodeResponsesCustomCall(prefix string, obj map[string]json.RawMessage, lo
 				Msg: fmt.Sprintf("'%s.id' must be a string", prefix)}
 		}
 	}
-	var callID string
-	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
-		_ = json.Unmarshal(rawC, &callID)
-	}
-	if err := validateCallID(callID, lim); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	callID, idErr := decodeResponsesHistoryCallID(prefix, obj["call_id"], lim)
+	if idErr != nil {
+		return nil, idErr
 	}
 	var name string
 	if rawN, ok := obj["name"]; ok && !isNull(rawN) {
@@ -324,14 +320,10 @@ func decodeResponsesCustomCall(prefix string, obj map[string]json.RawMessage, lo
 				Msg: fmt.Sprintf("'%s.status' must be 'in_progress', 'completed' or 'incomplete'", prefix)}
 		}
 	}
-	var input string
-	if rawIn, ok := obj["input"]; ok && !isNull(rawIn) {
-		var valid bool
-		input, valid = decodeUnicodeString(rawIn)
-		if !valid {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.input' must be a string", prefix)}
-		}
+	input, valid := decodeUnicodeString(obj["input"])
+	if !valid {
+		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.input' must be a string", prefix)}
 	}
 	if len(input) > lim.MaxArgsChars {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -354,13 +346,9 @@ func decodeResponsesCustomCallOutput(prefix string, obj map[string]json.RawMessa
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
 		}
 	}
-	var callID string
-	if rawC, ok := obj["call_id"]; ok && !isNull(rawC) {
-		_ = json.Unmarshal(rawC, &callID)
-	}
-	if err := validateCallID(callID, lim); err != nil {
-		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: fmt.Sprintf("'%s.call_id' %s", prefix, err.Error())}
+	callID, idErr := decodeResponsesHistoryCallID(prefix, obj["call_id"], lim)
+	if idErr != nil {
+		return nil, idErr
 	}
 	if rawID, ok := obj["id"]; ok && !isNull(rawID) {
 		var id string
