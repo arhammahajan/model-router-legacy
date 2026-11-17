@@ -646,9 +646,12 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 							lose(fmt.Sprintf("messages[%d].tool_calls", mi), responsesCustomEmuReason, true)
 							plan.addEmulatedCustom(tc.Name, ToolIdentity{Name: tc.Name})
 						}
-					} else if plan.IsEmulatedCustom(tc.Name) {
-						return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-							Msg: fmt.Sprintf("'messages[%d]' uses a conflicting tool identity", mi)}
+					} else {
+						if plan.IsEmulatedCustom(tc.Name) {
+							return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+								Msg: fmt.Sprintf("'messages[%d]' uses a conflicting tool identity", mi)}
+						}
+						funcNames[tc.Name] = true
 					}
 				}
 			}

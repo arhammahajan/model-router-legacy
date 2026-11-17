@@ -139,10 +139,9 @@ func TestChatEmuChoiceFamily(t *testing.T) {
 	for _, dest := range []chatDest{chatDestAnthropic, chatDestGemini} {
 		var rerr *RouterError
 		if dest == chatDestAnthropic {
-			_, _, rerr = DecodeChatRequest([]byte(bad), DefaultLimits())
-			_ = bad2
+			_, _, rerr = DecodeChatRequest([]byte(bad2), DefaultLimits())
 		} else {
-			_, _, rerr = DecodeChatForGemini([]byte(bad), DefaultLimits())
+			_, _, rerr = DecodeChatForGemini([]byte(bad2), DefaultLimits())
 		}
 		if rerr == nil || rerr.Status != 400 {
 			t.Fatalf("dest %d choice family mismatch must 400, got %v", dest, rerr)
@@ -303,7 +302,7 @@ func TestChatEmuMalformedWrappersFailClosed(t *testing.T) {
 	}
 	genG, _ := mustDecodeChatEmu(t, chatEmuTextReq, chatDestGemini)
 	for name, args := range map[string]string{
-		"extra key": `{"content":"hi","extra":1}`,
+		"extra key":  `{"content":"hi","extra":1}`,
 		"non-string": `{"content":17}`,
 		"empty":      `{}`,
 	} {
