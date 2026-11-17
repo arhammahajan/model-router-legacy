@@ -10,8 +10,10 @@ README/tasks/config/tests changes and no generic framework or new dependencies.
 Non-goals (explicitly deferred, still startup-rejected, never silently ignored):
 llama discovery + persistence (`[llama_cpp]`, `[discovery_cache]`), capability
 enrichment / `metadata_source` non-null / full models diagnostics / CLI exit parity
-(P6), per-route `dialect`, `session_*` wiring, `bearer_session_compat=true`,
-`litellm_kwargs` (any key). Llama/discovery-cache/capabilities rejection paths in
+(P6), per-route `dialect`, and `bearer_session_compat=true`. Existing reviewed
+session affinity and portable legacy header/equivalent endpoint aliases remain
+supported and unchanged. Unsupported SDK/fallback kwargs remain rejected.
+Llama/discovery-cache/capabilities rejection paths in
 `go/internal/config/config.go:576-583` stay as-is.
 
 ## 1. Source facts (exact, not invented)
@@ -95,12 +97,12 @@ type Catalog struct {
 }
 ```
 
-Validation mirrors `config.py:908-997` exactly: `url` required `http(s)`;
+Validation follows `config.py:908-997` with explicit restrictions below: `url` required `http(s)`;
 `headers` via existing `checkHeaders` (`config.go:425`); `timeout` finite `>0`;
 `refresh_seconds` finite `>=0`; at least one `model_providers` entry or rule;
 rule `provider` known; `metadata_source` key **rejected if present and non-null**
 (this slice performs no enrichment; accepting it would silently ignore a
-capability promise — root may instead choose accept-and-ignore, see §10).
+capability promise).
 `[catalog]` absent → behavior identical to today (no worker, no overhead).
 
 `compat doc §9` backoff numbers (base `5`, max `300`) are adopted for the worker,
@@ -149,7 +151,9 @@ type ResolveFault int // Found, DisabledReserved, UnmappedCatalog, NotFound
 type Registry struct{ ptr atomic.Pointer[Snapshot] }
 func NewRegistry(cfg *config.Config) *Registry // ptr.Store(New(cfg))
 func (r *Registry) Current() *Snapshot         // per-request pin; nil never
-func (r *Registry) Publish(s *Snapshot)        // complete-snapshot Store only
+func (r *Registry) PublishCatalog(entries []CatalogEntry, unmapped []string) error
+// Builds from its immutable static seed and validates trusted provider references;
+// callers cannot publish nil or replace trusted provider/explicit-route state.
 ```
 
 `server.Server` holds `*Registry` instead of `*Snapshot`; each handler does
@@ -177,10 +181,10 @@ func (w *Worker) Stop()                           // cancels timer/probe, joins 
 
 - `RefreshOnce`: non-blocking try-lock (overlap returns immediately, matching
   Python); on success publish a **new complete** `Snapshot` via
-  `NewWithCatalog(static-part, entries, unmapped)` + `Registry.Publish`; on any
+  `Registry.PublishCatalog`; on any
   error republish previous catalog data with updated error/refresh state (stale
-  retained), sanitized log (no headers/bodies/credentials), same warning shape
-  as Python for unmapped IDs.
+  retained), sanitized static reason/counts only (no raw catalog rows, IDs,
+  URLs, headers, bodies, or credentials in ordinary logs).
 - Scheduling: after success wait `RefreshSeconds`; after failure wait
   `uniform(ceil/2, ceil)`, `ceil=min(300, 5*2^(n-1))`. `RefreshSeconds==0` →
   never scheduled.
@@ -192,8 +196,10 @@ func (w *Worker) Stop()                           // cancels timer/probe, joins 
   one attempt when `0`) → if `RefreshSeconds>0` and serve mode: `worker.Start`
   after bind → on signal: stop accepting → `worker.Stop()` → bounded drain
   (`drainTimeout` unchanged) → forced close + idle-pool close. `--validate-config`
-  stays offline (no worker, no attempt). `--check-readiness` keeps current exit
-  shape (full 0/3/4 CLI parity stays P6-deferred, documented).
+  stays offline (no worker, no attempt). `--check-readiness` performs one bounded
+  catalog attempt when configured and keeps current 0/1 exit/payload shapes
+  (full 0/3/4 CLI parity stays P6-deferred). Install signal cancellation before
+  startup I/O so shutdown can cancel the first probe too.
 
 ## 6. Fetch policy (bounds; Python deltas labeled intentional)
 
@@ -223,7 +229,7 @@ func (w *Worker) Stop()                           // cancels timer/probe, joins 
 
 ## 7. Concurrency and shutdown (designed before code)
 
-- Only publication path is `Registry.Publish` (atomic Store of a fully built
+- Only publication path is `Registry.PublishCatalog` (atomic Store of a fully built
   immutable `Snapshot`); readers `Load` once per request and pin it. No locks on
   the read path; `go test -race` must cover concurrent resolve+publish.
 - Worker timer uses `time.Timer` reset under worker mutex; `Stop` closes a done
@@ -280,8 +286,16 @@ func (w *Worker) Stop()                           // cancels timer/probe, joins 
 - A3 (reversible): unmapped surfaces as new `404 model_endpoint_unknown` code
   in the existing 404 envelope. Alternative: reuse `model_not_found` (loses the
   operator hint Python provides; not recommended).
-- D1 (root): confirm additive-only evolution rule — this slice's minimal
+- D1 (accepted): additive-only evolution rule — this slice's minimal
   catalog listing shape must not be mistaken for P6 enrichment parity.
-- D2 (root): confirm readiness ignores catalog staleness (Python behavior kept).
-- D3 (root): confirm fetch-policy intentional deltas (§6) vs porting httpx
+- D2 (accepted): readiness ignores catalog staleness (Python behavior kept).
+- D3 (accepted): fetch-policy intentional deltas (§6) vs porting httpx
   per-phase timeouts and unbounded bodies.
+
+Root review: accept A1/A2/A3 and D1–D3. Registry publication must retain static
+route/provider ownership; lifecycle Stop is idempotent and cancels/joins in-flight
+refresh work, including startup. Existing server construction must remain free of
+network I/O; composition code explicitly owns startup refresh. Defer final regex
+admission until the cross-language semantic audit is complete: Go compilation
+alone does not prove Python parity (Unicode shorthand classes, flags, POSIX
+classes, escapes and repetition syntax can differ). No silent regex drift.
