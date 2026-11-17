@@ -1,0 +1,76 @@
+{
+  "_comment": "Opt-in review, anthropic representative claude-haiku-5-5: frozen toggle fact and explicit temperature negative. REDs before impl: startup rejects metadata_source.",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.anthup]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\n\n[[models]]\nname = \"m-a\"\nprovider = \"anthup\"\nmodel = \"claude-haiku\"\n\n[catalog]\nurl = \"{UPSTREAM}/catalog\"\ntimeout = 5\nrefresh_seconds = 0\nmetadata_source = \"opencode-go-v1\"\n\n[catalog.model_providers]\n\"claude-haiku-5-5\" = \"anthup\"\n",
+  "expect": {
+    "client_body": {
+      "absent": [
+        "data.2"
+      ],
+      "paths": {
+        "data.0.id": "m-a",
+        "data.0.metadata.router.freshness.discovery.stale": null,
+        "data.0.metadata.router.reasoning.supported.value": null,
+        "data.0.metadata.router.schema_version": 1,
+        "data.0.object": "model",
+        "data.0.owned_by": "model-router",
+        "data.1.id": "claude-haiku-5-5",
+        "data.1.metadata.router.freshness.discovery.stale": false,
+        "data.1.metadata.router.limits.context_window.value": 1000000,
+        "data.1.metadata.router.limits.max_output_tokens.value": 128000,
+        "data.1.metadata.router.reasoning.effort.values.value": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "data.1.metadata.router.reasoning.supported.kind": "reviewed",
+        "data.1.metadata.router.reasoning.supported.source": "go.review.reasoning.supported",
+        "data.1.metadata.router.reasoning.supported.value": true,
+        "data.1.metadata.router.reasoning.toggle.supported.kind": "reviewed",
+        "data.1.metadata.router.reasoning.toggle.supported.source": "go.review.reasoning.toggle.supported",
+        "data.1.metadata.router.reasoning.toggle.supported.value": true,
+        "data.1.metadata.router.sampling.temperature.supported.kind": "reviewed",
+        "data.1.metadata.router.sampling.temperature.supported.source": "go.review.sampling.temperature.supported",
+        "data.1.metadata.router.sampling.temperature.supported.value": false,
+        "data.1.metadata.router.schema_version": 1,
+        "data.1.metadata.router.sources": {
+          "__contains__": "\"go.review\""
+        },
+        "data.1.metadata.router.sources.catalog.stale": false,
+        "data.1.metadata.router.sources.catalog.verification": "availability only",
+        "data.1.object": "model",
+        "data.1.owned_by": "model-router",
+        "object": "list"
+      }
+    },
+    "client_text_contains": [
+      "\"model_source\": \"https://github.com/anomalyco/models.dev/blob/205c4d569b6670625f845d018429847f5dea7e3e/providers/opencode-go/models/claude-haiku-5-5.toml\"",
+      "\"stale_after_seconds\": 2592000",
+      "\"retrieved_at\": 1792957518",
+      "\"applicable\": true"
+    ],
+    "status": 200,
+    "upstream": {
+      "exact_requests": 1,
+      "path": "/catalog"
+    }
+  },
+  "name": "m4_catalog_capability_anthropic_known_reviewed",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "upstream": {
+    "raw_body": {
+      "data": [
+        {
+          "id": "claude-haiku-5-5",
+          "metadata": {
+            "label": "c1"
+          }
+        }
+      ]
+    }
+  }
+}
