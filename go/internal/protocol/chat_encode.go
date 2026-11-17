@@ -134,15 +134,17 @@ func chatToolChoice(g *Generation) any {
 
 // encodeChatMessages renders IR messages as Chat wire messages. Text blocks
 // keep their order by concatenation; tool calls and results keep theirs by
-// position. Shapes the decoder never produces (results on a non-tool
-// message, text on a tool message) are rejected rather than silently
-// reordered.
+// position. User Blocks (bounded image vertical) render as an ordered
+// content array of text and image_url data-URL blocks with exact MIME/data
+// preservation. Shapes the decoder never produces (results on a non-tool
+// message, text on a tool message, Blocks outside a user message) are
+// rejected rather than silently reordered.
 func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 	out := make([]any, 0, len(msgs))
 	for i, m := range msgs {
 		switch m.Role {
 		case RoleSystem:
-			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
+			if len(m.ToolCalls) > 0 || len(m.Results) > 0 || len(m.Blocks) > 0 {
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries tools on a system message", i)}
 			}
@@ -156,13 +158,32 @@ func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a user message", i)}
 			}
+			if len(m.Blocks) > 0 {
+				arr := make([]any, 0, len(m.Blocks))
+				for _, b := range m.Blocks {
+					if b.IsImage {
+						arr = append(arr, map[string]any{
+							"type": "image_url",
+							"image_url": map[string]any{
+								"url": "data:" + b.Image.MIME + ";base64," + b.Image.Data,
+							},
+						})
+						continue
+					}
+					if b.Text != "" {
+						arr = append(arr, map[string]any{"type": "text", "text": b.Text})
+					}
+				}
+				out = append(out, map[string]any{"role": "user", "content": arr})
+				continue
+			}
 			var sb strings.Builder
 			for _, t := range m.Texts {
 				sb.WriteString(t.Text)
 			}
 			out = append(out, map[string]any{"role": "user", "content": sb.String()})
 		case RoleAssistant:
-			if len(m.Results) > 0 {
+			if len(m.Results) > 0 || len(m.Blocks) > 0 {
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries tool results on an assistant message", i)}
 			}
@@ -217,7 +238,7 @@ func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 			}
 			out = append(out, entry)
 		case RoleTool:
-			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 {
+			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 || len(m.Blocks) > 0 {
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries non-result state on a tool message", i)}
 			}

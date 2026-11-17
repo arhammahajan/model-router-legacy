@@ -50,6 +50,23 @@ const (
 // TextContent is a plain text block.
 type TextContent struct{ Text string }
 
+// ImageContent is one bounded inline image for the Gemini->Chat image
+// vertical. MIME is lowercased (e.g. "image/png"); Data is the exact
+// base64 payload as sent, never decoded to pixels and never fetched.
+type ImageContent struct {
+	MIME string
+	Data string
+}
+
+// ContentBlock is one ordered user content element: either plain text or
+// one inline image. The slice preserves the Gemini part order so the Chat
+// wire array interleaves text and image_url blocks exactly.
+type ContentBlock struct {
+	IsImage bool
+	Text    string       // when !IsImage
+	Image   ImageContent // when IsImage
+}
+
 // ToolCall is one assistant-requested invocation with a stable identity.
 // Function calls carry compact JSON-object Arguments; custom calls carry
 // a freeform string CustomInput and never touch CompactArgs.
@@ -76,6 +93,12 @@ type Message struct {
 	Texts     []TextContent
 	ToolCalls []ToolCall
 	Results   []ToolResult
+	// Blocks carries ordered text/image interleave for the bounded
+	// Gemini->Chat image vertical (user messages only). Nil when the
+	// message carries no image: text-only messages keep the historical
+	// Texts-only shape. Other destinations never receive Blocks; their
+	// decoders diagnose media as a loss before any I/O.
+	Blocks []ContentBlock
 }
 
 // Tool kind identities for the closed definition table. Empty Kind reads
