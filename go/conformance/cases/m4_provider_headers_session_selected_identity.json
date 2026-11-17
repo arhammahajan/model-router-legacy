@@ -1,1 +1,75 @@
-{"config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.anth]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\nsession_header = \"x-affinity\"\nheaders = { \"X-Prov\" = \"prov\" }\nlitellm_provider = \"anthropic\"\n[providers.anth.litellm_kwargs]\nheaders = { \"X-Kh-Only\" = \"kh\" }\nextra_headers = { \"X-Extra-Only\" = \"extra\" }\n\n[[models]]\nname = \"bridge-sess\"\nprovider = \"anth\"\nmodel = \"claude-haiku-4-5\"\n", "expect": {"client_body": {"paths": {"choices.0.message.content": "hello"}}, "status": 200, "upstream": {"body": {"paths": {"model": "claude-haiku-4-5"}}, "exact_requests": 1, "headers": {"authorization": {"absent": true}, "session-id": {"absent": true}, "x-affinity": "sess-explicit-1", "x-api-key": "upstream-secret", "x-extra-only": "extra", "x-kh-only": "kh", "x-prov": "prov"}, "path": "/v1/messages", "query": "", "query_absent": ["key"]}}, "name": "m4_provider_headers_session_selected_identity", "request": {"body": {"messages": [{"content": "Hi", "role": "user"}], "model": "bridge-sess"}, "headers": {"Authorization": "Bearer evil-client-key", "Session-Id": "sess-native-1", "X-Affinity": "sess-explicit-1"}, "method": "POST", "path": "/v1/chat/completions?key=evil-client-key"}, "upstream": {"raw_body": {"content": [{"text": "hello", "type": "text"}], "id": "msg_1", "model": "m", "role": "assistant", "stop_reason": "end_turn", "type": "message", "usage": {"input_tokens": 7, "output_tokens": 3}}}}
+{
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.anth]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\nsession_header = \"x-affinity\"\nheaders = { \"X-Prov\" = \"prov\" }\nlitellm_provider = \"anthropic\"\n[providers.anth.litellm_kwargs]\nheaders = { \"X-Kh-Only\" = \"kh\" }\nextra_headers = { \"X-Extra-Only\" = \"extra\" }\n\n[[models]]\nname = \"bridge-sess\"\nprovider = \"anth\"\nmodel = \"claude-haiku-4-5\"\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "choices.0.message.content": "hello"
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "body": {
+        "paths": {
+          "model": "claude-haiku-4-5"
+        }
+      },
+      "exact_requests": 1,
+      "headers": {
+        "authorization": {
+          "absent": true
+        },
+        "session-id": {
+          "absent": true
+        },
+        "x-affinity": "sess-explicit-1",
+        "x-api-key": "upstream-secret",
+        "x-extra-only": "extra",
+        "x-kh-only": "kh",
+        "x-prov": "prov"
+      },
+      "path": "/v1/messages",
+      "query": "",
+      "query_absent": [
+        "key"
+      ]
+    }
+  },
+  "name": "m4_provider_headers_session_selected_identity",
+  "request": {
+    "body": {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "bridge-sess"
+    },
+    "headers": {
+      "Authorization": "Bearer evil-client-key",
+      "Session-Id": "sess-native-1",
+      "X-Affinity": "sess-explicit-1"
+    },
+    "method": "POST",
+    "path": "/v1/chat/completions?key=evil-client-key"
+  },
+  "upstream": {
+    "raw_body": {
+      "content": [
+        {
+          "text": "hello",
+          "type": "text"
+        }
+      ],
+      "id": "msg_1",
+      "model": "m",
+      "role": "assistant",
+      "stop_reason": "end_turn",
+      "type": "message",
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 3
+      }
+    }
+  }
+}

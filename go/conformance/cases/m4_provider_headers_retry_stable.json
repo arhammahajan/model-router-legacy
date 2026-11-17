@@ -1,1 +1,72 @@
-{"config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 2\nstatuses = [502]\nbackoff_base = 0.001\nbackoff_max = 0.002\ndeadline = 5.0\n\n[providers.anth]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\nheaders = { \"X-Prov\" = \"prov\" }\nlitellm_provider = \"anthropic\"\n[providers.anth.litellm_kwargs]\nheaders = { \"X-Kh-Only\" = \"kh\" }\nextra_headers = { \"X-Extra-Only\" = \"extra\" }\n\n[[models]]\nname = \"bridge-retry\"\nprovider = \"anth\"\nmodel = \"claude-haiku-4-5\"\n", "expect": {"client_body": {"paths": {"choices.0.message.content": "hello"}}, "status": 200, "upstream": {"body": {"paths": {"model": "claude-haiku-4-5"}}, "exact_requests": 2, "headers": {"authorization": {"absent": true}, "x-api-key": "upstream-secret", "x-extra-only": "extra", "x-kh-only": "kh", "x-prov": "prov"}, "path": "/v1/messages"}}, "name": "m4_provider_headers_retry_stable", "request": {"body": {"messages": [{"content": "Hi", "role": "user"}], "model": "bridge-retry"}, "method": "POST", "path": "/v1/chat/completions"}, "upstream": {"sequence": [{"raw_body": {"error": "bad gateway"}, "status": 502}, {"raw_body": {"content": [{"text": "hello", "type": "text"}], "id": "msg_1", "model": "m", "role": "assistant", "stop_reason": "end_turn", "type": "message", "usage": {"input_tokens": 7, "output_tokens": 3}}}]}}
+{
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 2\nstatuses = [502]\nbackoff_base = 0.001\nbackoff_max = 0.002\ndeadline = 5.0\n\n[providers.anth]\ndialect = \"anthropic\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"upstream-secret\"\nheaders = { \"X-Prov\" = \"prov\" }\nlitellm_provider = \"anthropic\"\n[providers.anth.litellm_kwargs]\nheaders = { \"X-Kh-Only\" = \"kh\" }\nextra_headers = { \"X-Extra-Only\" = \"extra\" }\n\n[[models]]\nname = \"bridge-retry\"\nprovider = \"anth\"\nmodel = \"claude-haiku-4-5\"\n",
+  "expect": {
+    "client_body": {
+      "paths": {
+        "choices.0.message.content": "hello"
+      }
+    },
+    "status": 200,
+    "upstream": {
+      "body": {
+        "paths": {
+          "model": "claude-haiku-4-5"
+        }
+      },
+      "exact_requests": 2,
+      "headers": {
+        "authorization": {
+          "absent": true
+        },
+        "x-api-key": "upstream-secret",
+        "x-extra-only": "extra",
+        "x-kh-only": "kh",
+        "x-prov": "prov"
+      },
+      "path": "/v1/messages"
+    }
+  },
+  "name": "m4_provider_headers_retry_stable",
+  "request": {
+    "body": {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "bridge-retry"
+    },
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "upstream": {
+    "sequence": [
+      {
+        "raw_body": {
+          "error": "bad gateway"
+        },
+        "status": 502
+      },
+      {
+        "raw_body": {
+          "content": [
+            {
+              "text": "hello",
+              "type": "text"
+            }
+          ],
+          "id": "msg_1",
+          "model": "m",
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "type": "message",
+          "usage": {
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        }
+      }
+    ]
+  }
+}

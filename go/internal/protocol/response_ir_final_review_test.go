@@ -154,8 +154,7 @@ func TestFinalCompleteTargetGatesNoReparsing(t *testing.T) {
 		name string
 		fn   func() ([]byte, *RouterError)
 	}{
-		{"chat", func() ([]byte, *RouterError) { return EncodeChatResponse(resp, "p") },
-		},
+		{"chat", func() ([]byte, *RouterError) { return EncodeChatResponse(resp, "p") }},
 		{"responses", func() ([]byte, *RouterError) { return EncodeResponsesResponse(resp, "p") }},
 		{"gemini", func() ([]byte, *RouterError) { return EncodeGeminiResponse(resp, "p") }},
 	} {
