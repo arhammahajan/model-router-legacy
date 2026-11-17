@@ -1,4 +1,4 @@
-// Gemini source stream codec: one staged decoder for the Gemini row.
+// Gemini source stream codec: one decoder for the Gemini row.
 //
 // GeminiStreamDecoder validates the Gemini streamGenerateContent source
 // ONCE, independently of destination, and emits canonical semantic events
@@ -6,8 +6,7 @@
 // (TranslateStream). It performs no downstream writes, mints no downstream
 // IDs, owns no reader, spawns no goroutines, and enforces no destination
 // policy. Use it with NewSSEFrameReader (?alt=sse) or
-// NewJSONArrayFrameReader (default array) and TranslateStream. No runtime
-// caller selects it yet.
+// NewJSONArrayFrameReader (default array) and TranslateStream.
 //
 // Framing modes are explicit (sse flag):
 //   - SSE (?alt=sse): the finish chunk emits BlockClose* + UsageEvent +
@@ -45,9 +44,10 @@
 //     functionResponse, server tools, nonempty *TokensDetails, nonzero
 //     thoughts/toolUse fail closed. role, when present, must be model.
 //   - Usage: every present usageMetadata validates via geminiParseUsage
-//     (exact totals, cache subset, overflow); intermediate chunks emit
-//     nothing, the terminal chunk's usage becomes the single terminal
-//     UsageEvent (terminal-own-usage, never borrowed).
+//     (exact totals, cache subset, overflow). Reported counts on the start
+//     chunk become InitialUsage; later intermediate counts emit nothing.
+//     The terminal chunk's own usage becomes the single terminal UsageEvent
+//     (terminal-own-usage, never borrowed).
 //   - Finish maps via closed geminiDecodeFinish; blocked promptFeedback
 //     reuses geminiDecodePromptBlocked with the legacy contradiction
 //     rules. Unknown finishes (incl. MALFORMED_FUNCTION_CALL) decode-fail.
@@ -265,7 +265,7 @@ func (d *GeminiStreamDecoder) handleObject(data []byte) ([]ResponseEvent, *Route
 			if len(contentEvs) == 0 {
 				return nil, nil
 			}
-			evs = append(evs, d.emitStart())
+			evs = append(evs, d.emitStart(chunkUsage))
 		}
 		evs = append(evs, d.emitLateIdentity()...)
 		evs = append(evs, contentEvs...)
@@ -287,7 +287,7 @@ func (d *GeminiStreamDecoder) handleObject(data []byte) ([]ResponseEvent, *Route
 	}
 	var evs []ResponseEvent
 	if !d.started {
-		evs = append(evs, d.emitStart())
+		evs = append(evs, d.emitStart(chunkUsage))
 	}
 	evs = append(evs, d.emitLateIdentity()...)
 	evs = append(evs, contentEvs...)
@@ -331,7 +331,7 @@ func (d *GeminiStreamDecoder) handleBlockedTerminal(top map[string]json.RawMessa
 	finish := Finish{Kind: FinishContentFilter, Raw: d.blockReason}
 	var evs []ResponseEvent
 	if !d.started {
-		evs = append(evs, d.emitStart())
+		evs = append(evs, d.emitStart(chunkUsage))
 	}
 	evs = append(evs, d.emitLateIdentity()...)
 	if d.sse {
@@ -423,7 +423,7 @@ func (d *GeminiStreamDecoder) observeIdentityMembers(top map[string]json.RawMess
 	return nil
 }
 
-func (d *GeminiStreamDecoder) emitStart() ResponseEvent {
+func (d *GeminiStreamDecoder) emitStart(usage *ResponseUsage) ResponseEvent {
 	var id ResponseID
 	var idOrigin IdentityOrigin
 	if d.hasProviderID {
@@ -444,7 +444,15 @@ func (d *GeminiStreamDecoder) emitStart() ResponseEvent {
 	if modelOrigin == IdentityProvider {
 		d.modelEmitted = true
 	}
-	return ResponseStart{ID: id, Model: model, Source: DialectGemini, IDOrigin: idOrigin, ModelOrigin: modelOrigin}
+	var initial *ResponseUsage
+	if usage != nil {
+		// Preserve reported running counts at start without satisfying the
+		// separate terminal-accounting requirement or retaining later updates.
+		copyUsage := *usage
+		copyUsage.Provenance.Scope = UsageInitial
+		initial = &copyUsage
+	}
+	return ResponseStart{ID: id, Model: model, Source: DialectGemini, IDOrigin: idOrigin, ModelOrigin: modelOrigin, InitialUsage: initial}
 }
 
 func (d *GeminiStreamDecoder) emitLateIdentity() []ResponseEvent {

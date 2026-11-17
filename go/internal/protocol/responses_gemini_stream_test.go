@@ -585,8 +585,9 @@ func TestGeminiToResponsesStreamBlockedCoherence(t *testing.T) {
 }
 
 func TestGeminiToResponsesStreamEmptyLifecycle(t *testing.T) {
-	// Empty parts with STOP still emit a valid empty message lifecycle and
-	// terminal output matching added/done identities.
+	// No source content means no output item to open or close. The shared
+	// Responses encoder preserves an empty output array, matching the
+	// complete Gemini row, rather than inventing an empty message.
 	empty := g2rSSEUpstream(
 		`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":` + g2rUsageJSON(2, 0) + `}`,
 	)
@@ -596,24 +597,17 @@ func TestGeminiToResponsesStreamEmptyLifecycle(t *testing.T) {
 		t.Fatalf("empty generation must succeed: %v", rerr)
 	}
 	events := parseG2REvents(t, out.String())
-	var addedID string
 	for _, e := range events {
-		if e.name == "response.output_item.added" {
-			addedID = e.data["item"].(map[string]any)["id"].(string)
+		if e.name == "response.output_item.added" || e.name == "response.output_item.done" {
+			t.Fatalf("empty generation invented an output item: %v", out.String())
 		}
-	}
-	if addedID == "" {
-		t.Fatalf("empty generation must emit added lifecycle: %v", out.String())
 	}
 	terminal := events[len(events)-1]
 	if terminal.name != "response.completed" {
 		t.Fatalf("terminal = %s", terminal.name)
 	}
 	output := terminal.data["response"].(map[string]any)["output"].([]any)
-	if len(output) != 1 || output[0].(map[string]any)["type"] != "message" {
+	if len(output) != 0 {
 		t.Fatalf("empty terminal output = %v", output)
-	}
-	if output[0].(map[string]any)["id"] != addedID {
-		t.Fatalf("terminal id must match added id")
 	}
 }

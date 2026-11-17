@@ -254,12 +254,12 @@ func TestGeminiStreamCutoverImmediateTextAndTerminalOwnUsage(t *testing.T) {
 	sse := gxSSE(c0, c1)
 	arr := gxArray(c0, c1)
 	outs := gxTranslateAll(t, sse, arr)
-	// Intermediate usage never borrowed: Anthropic start is zeros,
-	// terminal authoritative.
+	// Reported start counts are preserved; they never substitute for the
+	// terminal's own authoritative accounting.
 	for _, k := range []string{"anthropic-sse", "anthropic-array"} {
 		out := outs[k]
-		if !strings.Contains(out, `"input_tokens":0`) {
-			t.Fatalf("%s start must be zeros placeholder: %q", k, out)
+		if !strings.Contains(out, `"input_tokens":4`) || !strings.Contains(out, `"output_tokens":1`) {
+			t.Fatalf("%s start must preserve reported running counts: %q", k, out)
 		}
 		if !strings.Contains(out, `"input_tokens":10`) || !strings.Contains(out, `"output_tokens":3`) {
 			t.Fatalf("%s terminal must be authoritative: %q", k, out)
