@@ -131,7 +131,14 @@ func Redact(s string, corpus []string) string {
 	}
 	out := b.String()
 	if len(out) > MaxText {
-		out = out[:MaxText]
+		characters := 0
+		for i := range out {
+			if characters == MaxText {
+				out = out[:i]
+				break
+			}
+			characters++
+		}
 	}
 	return out
 }
