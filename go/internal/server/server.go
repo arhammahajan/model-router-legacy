@@ -536,32 +536,33 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.writeChatError(w, *rerr)
 		return
 	}
-	translated := provider.Dialect != config.DialectOpenAIChat
+	dest := model.EffectiveDialect(provider)
+	translated := dest != config.DialectOpenAIChat
 	sess, effBody, serr := prepareSession(provider, r.Header, body, translated)
 	if serr != nil {
 		status = serr.Status
 		s.writeChatError(w, *serr)
 		return
 	}
-	if provider.Dialect == config.DialectOpenAIChat {
+	if dest == config.DialectOpenAIChat {
 		status = s.serveNative(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
-	if provider.Dialect == config.DialectAnthropic {
+	if dest == config.DialectAnthropic {
 		status = s.serveTranslated(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
-	if provider.Dialect == config.DialectOpenAIResponses {
+	if dest == config.DialectOpenAIResponses {
 		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
-	if provider.Dialect == config.DialectGemini {
+	if dest == config.DialectGemini {
 		status = s.serveChatToGemini(w, r.WithContext(ctx), provider, model, effBody, sess)
 		return
 	}
 	status = 400
 	s.writeChatError(w, protocol.RouterError{Status: 400, Code: "unsupported_route",
-		Msg: fmt.Sprintf("Upstream dialect %q is not implemented in this build; use a same-protocol route", provider.Dialect)})
+		Msg: fmt.Sprintf("Upstream dialect %q is not implemented in this build; use a same-protocol route", dest)})
 }
 
 // serveNative forwards a Chat request to an openai-chat upstream, preserving
@@ -609,12 +610,13 @@ func (s *Server) serveNative(w http.ResponseWriter, r *http.Request, p *config.P
 	}
 	var wantStream bool
 	_ = json.Unmarshal(probe["stream"], &wantStream)
-	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
+	dest := model.EffectiveDialect(p)
+	url, rerr := transport.UpstreamURL(p.BaseURL, dest)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, "chat", dest, sess.ID, sess.Has)
 	// r.Context already carries the absolute handler deadline established in
 	// handleChat, so preparation time counts against the same budget.
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, wantStream, s.cfg.Server.MaxBodyBytes)
@@ -764,12 +766,13 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
+	dest := model.EffectiveDialect(p)
+	url, rerr := transport.UpstreamURL(p.BaseURL, dest)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, "chat", dest, sess.ID, sess.Has)
 	// r.Context already carries the absolute handler deadline established in
 	// handleChat, so preparation time counts against the same budget.
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)

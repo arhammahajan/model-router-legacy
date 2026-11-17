@@ -44,12 +44,13 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
+	dest := model.EffectiveDialect(p)
+	url, rerr := transport.UpstreamURL(p.BaseURL, dest)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, "chat", dest, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

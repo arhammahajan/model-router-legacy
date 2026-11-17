@@ -55,6 +55,7 @@ func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *co
 		method = "streamGenerateContent"
 		alt = "sse"
 	}
+	dest := model.EffectiveDialect(p)
 	url, rerr := transport.GeminiURL(p.BaseURL, model.Upstream, method, alt)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
@@ -63,7 +64,7 @@ func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *co
 	// Destination is Gemini: the Gemini dialect accepts no inbound headers,
 	// so only provider statics, the configured x-goog-api-key credential
 	// and framing cross. Client credentials and query keys never leak.
-	headers := transport.OutboundHeaders(r.Header, p, "chat", sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, "chat", dest, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

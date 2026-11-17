@@ -60,6 +60,7 @@ func (s *Server) serveAnthropicToGemini(w http.ResponseWriter, r *http.Request, 
 		method = "streamGenerateContent"
 		alt = "sse"
 	}
+	dest := model.EffectiveDialect(p)
 	url, rerr := transport.GeminiURL(p.BaseURL, model.Upstream, method, alt)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
@@ -68,7 +69,7 @@ func (s *Server) serveAnthropicToGemini(w http.ResponseWriter, r *http.Request, 
 	// Destination is Gemini: the Gemini dialect accepts no inbound headers,
 	// so only provider statics and the configured credential cross. Client
 	// Anthropic credentials never become upstream credentials.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, dest, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

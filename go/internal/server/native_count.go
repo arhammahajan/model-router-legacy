@@ -66,7 +66,8 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *merr)
 		return
 	}
-	if provider.Dialect != config.DialectAnthropic || !transport.CountTokensEnabled(provider) {
+	dest := model.EffectiveDialect(provider)
+	if dest != config.DialectAnthropic || !transport.CountTokensEnabled(provider) {
 		status = 400
 		s.writeIngressError(w, config.DialectAnthropic, protocol.RouterError{Status: 400,
 			Code: "count_tokens_unsupported",
@@ -85,7 +86,7 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return
 	}
-	headers := transport.OutboundHeaders(r.Header, provider, config.DialectAnthropic, "", false)
+	headers := transport.OutboundHeaders(r.Header, provider, config.DialectAnthropic, dest, "", false)
 	res, rerr := s.up.Do(reqCtx, provider, s.cfg.Retry, url, headers, upstreamBody, false, MaxCountResponseBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

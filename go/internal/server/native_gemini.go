@@ -203,7 +203,8 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 			Msg: "models/" + call.name + " is not found for API version v1beta. Call ListModels to see the list of available models."})
 		return
 	}
-	mode, derr := dispatchNativeOrTranslated(config.DialectGemini, provider.Dialect)
+	dest := model.EffectiveDialect(provider)
+	mode, derr := dispatchNativeOrTranslated(config.DialectGemini, dest)
 	if derr != nil {
 		fail(derr.Status, *derr)
 		return
@@ -260,7 +261,7 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 	// Gemini streams (SSE or JSON array) preserve the upstream content
 	// type: never force text/event-stream.
 	r = r.WithContext(ctx)
-	status = s.serveNativeForward(w, r, provider, body, wantStream, false, u, config.DialectGemini, sess)
+	status = s.serveNativeForward(w, r, provider, body, wantStream, false, u, config.DialectGemini, dest, sess)
 }
 
 // providerUpstreamName selects the upstream model resource segment: the

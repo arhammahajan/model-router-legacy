@@ -53,7 +53,8 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
-	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
+	dest := model.EffectiveDialect(p)
+	url, rerr := transport.UpstreamURL(p.BaseURL, dest)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
@@ -61,7 +62,7 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 	// Destination is OpenAI Chat: only openai-beta may cross. Anthropic
 	// version/beta headers are dropped by the shared transport, and client
 	// credentials never become upstream credentials.
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectAnthropic, dest, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {

@@ -34,7 +34,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	defer p.cancel()
 	r = r.WithContext(p.ctx)
 
-	mode, rerr := dispatchNativeOrTranslated(config.DialectOpenAIResponses, p.provider.Dialect)
+	dest := p.model.EffectiveDialect(p.provider)
+	mode, rerr := dispatchNativeOrTranslated(config.DialectOpenAIResponses, dest)
 	if rerr != nil {
 		status = rerr.Status
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
@@ -62,7 +63,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		status = 400
 		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,
 			Code: "unsupported_route",
-			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", p.provider.Dialect)})
+			Msg:  fmt.Sprintf("Upstream dialect %q is not implemented for this ingress; use a same-protocol route", dest)})
 		return
 	}
 	upstreamBody, rerr := rewriteModelAlias(effBody, p.model.Upstream)
@@ -75,13 +76,13 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(effBody, &probe)
 	var wantStream bool
 	_ = json.Unmarshal(probe["stream"], &wantStream)
-	url, rerr := transport.UpstreamURL(p.provider.BaseURL, p.provider.Dialect)
+	url, rerr := transport.UpstreamURL(p.provider.BaseURL, dest)
 	if rerr != nil {
 		status = rerr.Status
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return
 	}
-	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectOpenAIResponses, sess)
+	status = s.serveNativeForward(w, r, p.provider, upstreamBody, wantStream, true, url, config.DialectOpenAIResponses, dest, sess)
 }
 
 // handleResponsesSubresource answers any verb under /v1/responses/* with an

@@ -46,12 +46,13 @@ func (s *Server) serveResponsesToAnthropic(w http.ResponseWriter, r *http.Reques
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status
 	}
-	url, rerr := transport.UpstreamURL(p.BaseURL, p.Dialect)
+	dest := model.EffectiveDialect(p)
+	url, rerr := transport.UpstreamURL(p.BaseURL, dest)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return rerr.Status
 	}
-	headers := transport.OutboundHeaders(r.Header, p, config.DialectOpenAIResponses, sess.ID, sess.Has)
+	headers := transport.OutboundHeaders(r.Header, p, config.DialectOpenAIResponses, dest, sess.ID, sess.Has)
 	res, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody, gen.Stream, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		if res != nil && res.Failed {
