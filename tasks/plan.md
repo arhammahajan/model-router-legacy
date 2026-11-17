@@ -220,10 +220,11 @@ catalog-only refresh/publication contract and portable regex gate are reviewed.
 Catalog runtime, immutable registry publication, bounded refresh, startup/CLI
 wiring, and 21 independent cases are integrated. Root boundary corrections and
 full nine-package race tests pass. Independent catalog review is accepted with
-its one dynamic-ID whitespace finding corrected. Llama discovery and preservation
-of concurrent source layers are the next source-grounded design gate; persistence
-remains separate. The initial llama contract is held for root source corrections;
-there is no llama implementation claim yet.
+its one dynamic-ID whitespace finding corrected. The llama contract is now
+reviewed, including trusted generated providers, typed per-server activation and
+reachability, and transactional publication preserving concurrent source layers.
+Implementation and independent external contracts are delegated in isolated
+worktrees; no llama runtime support is claimed yet. Persistence remains separate.
 The current accepted suite is
 275 external cases plus 78 runner units; the
 runner remains the source of truth for totals.

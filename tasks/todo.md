@@ -123,11 +123,14 @@ Architecture correction (priority before further feature expansion):
 - [x] Independent catalog snapshot/fetch/lifecycle review integrated. Its one
   routing finding is fixed: dynamic upstream IDs use exact Python stripping,
   reject blanks before upstream I/O, and retain embedded path segments.
-- [ ] Llama-only discovery contract is held for source corrections before code:
-  preserve all valid router rows, existing lossy policy and generated-provider
-  headers; reject unsupported limit knobs; keep aliases out of listings and
-  provider credentials under registry ownership. Revision is delegated.
-  Persistence remains a subsequent slice.
+- [x] Llama-only discovery contract reviewed and corrected against source:
+  all valid router rows publish, existing lossy policy and trusted provider
+  headers carry through, unsupported limit knobs reject, and aliases add no
+  listing rows. Typed per-server states distinguish initial failure, successful
+  empty discovery, and stale retained routes.
+- [ ] Implement llama discovery and transactional catalog+llama publication;
+  implementation and independent external contracts are delegated in isolated
+  worktrees. No llama runtime support is claimed yet. Persistence follows.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
