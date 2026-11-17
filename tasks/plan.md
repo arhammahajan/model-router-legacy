@@ -229,9 +229,10 @@ case-insensitive trusted headers, fleet deadlines, and worker-state rollback;
 the full nine-package race suite passes afterward. Independent boundary review
 and its regression tests are integrated, and generated names preserve escaped
 URL spelling. The persistence contract is the next source-grounded design unit.
-Root accepted route-only projection but held the first draft for atomic restore,
-source-owned timestamp capture, serialized safe saves, and truthful filesystem
-shutdown bounds. Revision is delegated; no persistence implementation is claimed.
+The revised persistence contract is reviewed: route-only v2, atomic restore,
+source-owned original timestamps, serialized safe saves, and bounded process
+handoff around filesystem calls. Implementation and independent restart contracts
+are next; no persistence implementation is claimed yet.
 The current suite passes 298 external cases plus 78 runner units, including the
 independently reviewed llama slice; the
 runner remains the source of truth for totals.

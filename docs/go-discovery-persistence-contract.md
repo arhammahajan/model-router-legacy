@@ -1,7 +1,7 @@
 # Go discovery persistence contract (M4 slice)
 
-Status: frozen proposal for root review; no implementation until root
-freezes. No parity/production claim. Revises and replaces the §3/§4/§6
+Status: reviewed implementation contract. No parity/production claim.
+Revises and replaces the §3/§4/§6
 sketch held in `c419fae`; no contradictory appendix is kept.
 Scope: smallest useful optional `[discovery_cache]` slice grounded in
 Python `config.py` / `discovery.py` at HEAD. Owns only this file.
@@ -111,13 +111,16 @@ type CachedRoute struct { ID string; Aliases []string } // IDs only, §5/§6
 type CachedUnit struct { At float64; Routes []CachedRoute }
 type CachedInventory struct { Catalog *CachedUnit; Llama map[int]*CachedUnit }
 
-func (r *Registry) RestoreCached(cat []CatalogEntry, catAt float64, catOK bool,
-    layer LlamaLayer, llamaAt map[string]float64) error
-func (r *Registry) ExportDiscovery() (cat []CatalogEntry, catAt float64, catOK bool,
-    layer LlamaLayer, llamaAt map[string]float64)
+// router: optional catalog unit; llama units keyed by trusted provider name.
+type CatalogInventory struct { Entries []CatalogEntry; SucceededAt float64 }
+type LlamaInventory struct { Entries []LlamaEntry; SucceededAt float64 }
+type DiscoveryInventory struct { Catalog *CatalogInventory; Llama map[string]LlamaInventory }
+func (r *Registry) RestoreCached(inv DiscoveryInventory) error
+func (r *Registry) ExportDiscovery() DiscoveryInventory
 func LoadDiscoveryCache(path string, maxAge float64, nowWall float64) (CachedInventory, CacheStatus, error)
-func (s *CacheStore) Restore(reg *Registry, catW *Worker, llamaW *LlamaWorker) CacheStatus
+func (s *CacheStore) Restore(ctx context.Context, llamaW *LlamaWorker) CacheStatus
 func (s *CacheStore) NotifyDirty()
+func (s *CacheStore) Close(ctx context.Context) // quiesce and bounded best-effort flush
 ```
 
 `ExportDiscovery` returns deep copies of the staged source layers
@@ -139,7 +142,8 @@ Restore is exactly one validated build plus one atomic pointer store:
    (§5), then calls `RestoreCached` once. `RestoreCached` validates
    both layers, runs one `buildSnapshot`, and only then assigns the
    staged layers, the per-layer success times, and the snapshot
-   pointer together under the publish mutex.
+   pointer together under the publish mutex. Restore is startup-only: reject
+   if any live discovery publication has already committed, even after a slow load.
 3. Any validation/build failure leaves the pointer and both staged
    layers unchanged (`load=invalid`, empty seed, proceed to
    network). Two sequential `Publish*` calls are forbidden for
@@ -173,16 +177,19 @@ Provider is implied by section and re-resolved from trusted config,
 never stored: catalog rows re-resolve via `model_providers/rules`
 (the row is skipped when no provider matches, as Python continues);
 llama section `<index>` selects the configured server in order and
-rebuilds provider from `LlamaProviders()`. `name = prefix + id`;
+rebuilds provider from `LlamaProviders()`. Catalog `name=id`; llama
+`name=prefix+(id=="local" ? "local-llama" : id)`, preserving raw upstream `id`;
 aliases are full published alias names and must all carry `prefix`
 when `expose_aliases` is set; any alias on a catalog row, or any
 llama alias without the prefix while aliases are exposed, rejects
 the whole file; when aliases are not exposed any stored alias
 rejects the whole file. Duplicate canonical IDs, duplicate aliases,
 alias-vs-canonical collisions, and unknown `llama` index keys
-reject the whole file on read (write and read are coherent:
-save skips unsafe rows per §6, load treats any surviving violation
-as `invalid`, never partial). Hidden per-server layers are
+reject the whole file on read. Save normalizes each source's rows in order:
+first canonical wins, then first alias wins, suppressed rows contribute no aliases;
+reuse publication collision rules, independently per server before cross-source
+precedence. Unsafe rows are omitted; never write a file the reader would reject.
+Hidden per-server layers are
 preserved per index, never merged. `8MiB` cap shared with Python.
 Top-level and per-unit shapes are closed: unknown keys reject.
 
@@ -209,22 +216,20 @@ statuses and log lines are value-free. Credential rotation changes
 the identity digest and invalidates the cache
 (`configuration_changed`).
 
-## 7. Save serialization without FS locks
+## 7. Single-writer save serialization
 
 Capture → encode → write → rename; no registry or worker lock is
-held across filesystem I/O, and the store's writer lock spans only
-its own replace transaction, never a publish:
+held across filesystem I/O. One I/O owner serializes the entire capture-to-replace
+transaction; there is no public save-from-old-snapshot API:
 
-1. Snapshot pin: `snap := reg.Current()` (atomic load, no lock).
+1. Consume a coalesced notification; capture only inside the single writer.
 2. Coherent copy: `ExportDiscovery()` under the short publish
    mutex; release before encoding. Encoding uses only the copy.
-3. Replace: `CacheStore` serializes saves with its own mutex plus a
-   monotonic sequence: capture `(seq, export)`; encode; `mkdir
+3. Replace: encode; `mkdir
    0700`; `mkstemp` in target dir; `fchmod 0600`; write; file
-   `fsync`; `rename`; dir `fsync`; unlink temp on failure. If a
-   newer sequence completed while this save encoded, the older
-   result is discarded before rename so no older pinned snapshot
-   overwrites a newer save. Write failure sets a value-free status;
+   `fsync`; `rename`; dir `fsync`; unlink this transaction's temp on failure.
+   Later notifications capture the latest layers after this transaction;
+   older captures cannot overtake newer writes. Write failure sets a value-free status;
    in-memory state is unaffected.
 
 ## 8. Honest filesystem boundary and I/O ownership
@@ -240,7 +245,7 @@ path with a bounded-shutdown assertion.
   files and never publish from a file goroutine. The owner
   exports, encodes, and replaces as in §7.
 - Startup read crosses the FS boundary with a context/deadline
-  result handoff: `main` runs the bounded read+validate in a helper
+  result handoff: `main` runs read+validate in a helper with a 2s handoff deadline
   and selects on `sigCtx`/deadline. Cancellation abandons the
   result and proceeds to the network path; it cannot cancel a
   kernel regular-file syscall already issued, which is stated, not
@@ -249,10 +254,11 @@ path with a bounded-shutdown assertion.
 - Shutdown: stop new notifications first; bounded best-effort
   flush of at most one coalesced save inside the existing process
   drain budget; the process may exit without joining a stalled
-  regular-file syscall. Distinguish explicitly: no new writes are
-  issued after stop, but an already-issued syscall may complete
-  during drain; the file is always atomic old-or-new; a leftover
-  `0600` temp is removed opportunistically at next startup.
+  regular-file syscall. Close rejects new notifications; its one pending
+  flush may issue writes during drain.
+  Already-running transactions may finish after Close returns on its deadline;
+  the file stays atomic old-or-new. Known temporary files are removed on ordinary
+  failure; hard exit can leave a `0600` temp. Never glob-delete other writers' temps.
   Process-owned lifetimes only: signal/listen failure performs no
   late publish. `--validate-config` performs no file or network
   I/O even with cache configured.
@@ -278,13 +284,13 @@ path with a bounded-shutdown assertion.
    Python. Lock order is fixed: registry publish mutex (brief,
    copy-out) → worker `stateMu` (seed) → store mutex (replace);
    never hold one across the next; `attemptMu` TryLock unchanged.
-7. No shutdown write: avoids extending the drain bound and racing
-   in-flight publishes.
+7. Close the cache under the same absolute drain deadline, alongside HTTP drain;
+   no extra post-drain flush or unbounded join. CLI/listen-failure cleanup gets 2s.
 
 ## 10. Validation rules (exact deltas from the held draft)
 
-Path: `~`/`~/` expands via home directory only (`expanduser`
-semantics); no environment expansion is performed by the cache
+Path: `~`/`~/` expands via home directory; `~other` startup-rejects (portable subset
+of Python `expanduser`). No environment expansion is performed by the cache
 module itself (config-layer `${VAR}` expansion already happened
 before validation, if at all). Empty-after-trim path is a config
 error; parent created `0700`. `max_age_seconds`: finite,
@@ -314,14 +320,14 @@ models: list}`; per-row `{id: safe, aliases: []safe}`.
   restore-atomicity (fault injected between layers →
   unchanged), stale-timestamp retention (fresh failure keeps
   original `At`), save-ordering (older export never overwrites
-  newer; sequence discard asserted). Existing registry race tests
+  newer; gated I/O proves single-writer capture ordering). Existing registry race tests
   are cited as insufficient for file-save ordering and
   cross-layer restore atomicity; these tests replace that claim.
 - `CLI`: `--validate-config` performs no file/network I/O even
-  with cache set; shutdown test asserts no write after `Stop`
-  and no probe outlives the listener. Offline hermetic only.
+  with cache set; shutdown tests prove no new notifications after Close, bounded
+  return on stalled I/O, no late restore publication, and unchanged HTTP drain.
 
-## 12. Declared trades vs Python and remaining root choices
+## 12. Accepted trades vs Python
 
 Route-only (no enrichment): restored rows render with empty
 metadata until the first live probe enriches them; `/v1/models`
@@ -330,8 +336,8 @@ read as `incompatible`. Bounded best-effort write may exit
 without joining a stalled syscall (file stays atomic old-or-new).
 Exact limits: `8MiB` shared cap, `<=2048`-byte IDs, closed shapes,
 queue depth 1 (coalesced), lock order §9, startup paths §9.
-Remaining for root: confirm route-only for this slice (any
-verbatim-metadata or narrow capability projection needs its own
-review); confirm no TTL `0` special case (`0` stays a config
-error; disabling is deleting the table); confirm stale-llama
-excluded from readiness while restored catalog counts ready.
+Root accepts route-only for this slice; metadata/capability projection needs
+separate review. TTL `0` stays a config error; disabling removes the table.
+Restored llama stays stale/unready; restored catalog counts ready. Live success
+updates only that source's timestamp (only reachable llama servers); retained
+stale units keep their original time. Source-owned times survive notifications.
