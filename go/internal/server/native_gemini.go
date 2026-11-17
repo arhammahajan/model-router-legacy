@@ -112,6 +112,17 @@ func (s *Server) handleGemini(w http.ResponseWriter, r *http.Request) {
 		status = code
 		s.writeIngressError(w, config.DialectGemini, rerr)
 	}
+	// Discovery GETs route before the generation 405: list + resource get
+	// share one pinned snapshot per report; POST behavior below is unchanged.
+	if r.Method == http.MethodGet {
+		if handled, code := s.serveGeminiGetDispatch(w, r); handled {
+			status = code
+			return
+		}
+		fail(404, protocol.RouterError{Status: 404, Code: "unknown_route",
+			Msg: "Unknown route or unsupported Gemini method; generateContent and streamGenerateContent are supported"})
+		return
+	}
 	if r.Method != http.MethodPost {
 		fail(405, protocol.RouterError{Status: 405, Code: protocol.CodeInvalidRequest, Msg: "Method not allowed"})
 		return

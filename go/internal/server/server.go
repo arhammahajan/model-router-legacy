@@ -53,6 +53,10 @@ func NewWithRegistry(cfg *config.Config, reg *router.Registry) *Server {
 	s.mux.HandleFunc("/v1/chat/completions", s.handleChat)
 	s.mux.HandleFunc("/chat/completions", s.handleChat)
 	s.mux.HandleFunc("/v1/models", s.handleModels)
+	s.mux.HandleFunc("/models", s.handleModelsAlias)
+	s.mux.HandleFunc("/muse-code/models", s.handleMuseModels)
+	s.mux.HandleFunc("/v1/muse-code/models", s.handleMuseModels)
+	s.mux.HandleFunc("/v1beta/models", s.handleGeminiModelsList)
 	s.mux.HandleFunc("/livez", s.handleLive)
 	s.mux.HandleFunc("/health", s.handleLive)
 	s.mux.HandleFunc("/healthz", s.handleLive)
@@ -112,7 +116,7 @@ func overloadIngress(path string) string {
 		strings.HasPrefix(path, "/v1/models/") || strings.HasPrefix(path, "/v1/tunedModels/") ||
 		strings.HasPrefix(path, "/models/") || strings.HasPrefix(path, "/tunedModels/") ||
 		path == "/v1beta/models" || path == "/v1beta/tunedModels" ||
-		path == "/v1/tunedModels" || path == "/models" || path == "/tunedModels" {
+		path == "/v1/tunedModels" || path == "/tunedModels" {
 		return config.DialectGemini
 	}
 	return config.DialectOpenAIChat
@@ -430,52 +434,22 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.writeChatError(w, protocol.RouterError{Status: 401, Code: protocol.CodeUnauthorized, Msg: "Invalid API key"})
 		return
 	}
-	type modelEntry struct {
-		ID       string          `json:"id"`
-		Object   string          `json:"object"`
-		OwnedBy  string          `json:"owned_by"`
-		Metadata json.RawMessage `json:"metadata"`
-	}
-	// One pinned snapshot + one clock sample per report: no network,
-	// filesystem, store lock or worker on this path.
-	snap := s.reg.Current()
-	sample := s.reg.Clock().Sample()
-	catInterval := catalogInterval(s.cfg)
-	llamaInterval := llamaInterval(s.cfg)
-	data := []modelEntry{}
-	for _, lm := range snap.ListedModels() {
-		effDialect := lm.Model.EffectiveDialect(lm.Provider)
-		base := snap.CanonicalBase(lm.Model.Name, effDialect)
-		overrides := snap.CapabilityOverrides(lm.Model.Name)
-		var discovery capability.Discovery
-		switch lm.Source {
-		case "llama":
-			discovery = snap.LlamaDiscovery(lm.Provider.Name, llamaInterval, sample.Mono)
-		case "catalog":
-			discovery = snap.CatalogDiscovery(catInterval, sample.Mono)
-		default:
-			discovery = capability.StaticDiscovery()
-		}
-		rendered := capability.Render(base, overrides, discovery, float64(sample.Wall))
-		var metaMap map[string]json.RawMessage
-		if len(lm.Model.Metadata) == 0 {
-			metaMap = map[string]json.RawMessage{}
-		} else if err := json.Unmarshal(lm.Model.Metadata, &metaMap); err != nil {
-			metaMap = map[string]json.RawMessage{}
-		}
-		if metaMap == nil {
-			metaMap = map[string]json.RawMessage{}
-		}
-		renderedBytes, _ := json.Marshal(rendered)
-		metaMap["router"] = renderedBytes
-		merged, _ := json.Marshal(metaMap)
-		data = append(data, modelEntry{ID: lm.Model.Name, Object: "model", OwnedBy: "model-router", Metadata: merged})
-	}
-	body, _ := json.Marshal(map[string]any{"object": "list", "data": data})
-	s.writeJSON(w, 200, body)
+	// One pinned snapshot + one clock sample per report via the shared
+	// listing builder: no network, filesystem, store lock or worker.
+	rows, _ := s.buildListing()
+	s.writeOpenAIModels(w, rows)
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" {
+		if r.Method != http.MethodGet {
+			s.writeChatError(w, protocol.RouterError{Status: 404, Code: "not_found",
+				Msg: "Not implemented in this build (milestone 2: Chat ingress only)"})
+			return
+		}
+		s.writeIndex(w)
+		return
+	}
 	if s.nativeNotFound(w, r) {
 		return
 	}
