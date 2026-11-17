@@ -1,7 +1,8 @@
 # Go catalog capability contract (M4 design freeze: catalog acquisition only)
 
 Status: implementation and independent fixtures integrated provisionally;
-376-case conformance and full race verification running, independent review pending.
+Full eleven-package race suite passes; 376-case conformance is running and
+independent review is pending.
 Design base: local `1ebfbf2`.
 First-slice U1-U4 (typed facts, overrides, snapshot ownership, canonical
 listing with `effectiveDialect` + operator-override precedence) is integrated;

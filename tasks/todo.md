@@ -186,8 +186,8 @@ Architecture correction (priority before further feature expansion):
   independent review TTL, original availability timestamps, route-only cache.
 - [ ] Implement reviewed catalog acquisition and independent HTTP contracts;
   implementation and 16 independent fixtures are integrated provisionally.
-  Vet/formatting and 78 runner units pass; full race and 376-case conformance
-  are running. Independent provenance/TTL/restore review is delegated. Review
+  Full eleven-package race suite, vet/formatting, and 78 runner units pass;
+  376-case conformance is running. Independent provenance/TTL/restore review is delegated. Review
   timestamps use Go epoch seconds rather than Python's bundled ISO string,
   preserving the instant/TTL. Llama acquisition and effort admission remain separate.
 
