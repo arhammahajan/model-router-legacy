@@ -24,9 +24,6 @@ import (
 	"github.com/model-router/model-router-go/internal/server"
 )
 
-// Release builds set this with -ldflags '-X main.version=...'.
-var version = "0.1.0"
-
 // drainTimeout bounds graceful shutdown: in-flight requests may complete
 // within the bound, then remaining connections and idle upstream pools are
 // force-closed so the process cannot hang on a long generation.
@@ -54,7 +51,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Println("model-router-go", version)
+		fmt.Println("model-router-go", server.BuildVersion)
 		return 0
 	}
 	check := *checkReady || *checkAlias
@@ -266,7 +263,7 @@ func serve(ln net.Listener, srv *server.Server, catWorker *discovery.Worker, lla
 	defer httpSrv.Close()
 	serveErr := make(chan error, 1)
 	go func() {
-		fmt.Fprintf(os.Stderr, "model-router-go %s listening on %s\n", version, ln.Addr())
+		fmt.Fprintf(os.Stderr, "model-router-go %s listening on %s\n", server.BuildVersion, ln.Addr())
 		serveErr <- httpSrv.Serve(ln)
 	}()
 	select {

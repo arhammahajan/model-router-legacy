@@ -68,7 +68,7 @@ def main() -> None:
             binary = staging / "model-router-go"
             subprocess.run([
                 args.go, "build", "-trimpath", "-buildvcs=false",
-                "-ldflags", f"-s -w -buildid= -X main.version={args.version}",
+                "-ldflags", f"-s -w -buildid= -X github.com/model-router/model-router-go/internal/server.BuildVersion={args.version}",
                 "-o", str(binary), "./cmd/model-router",
             ], cwd=ROOT, env=build_env, check=True)
             prefix = f"model-router-go-{args.version}-{goos}-{goarch}"

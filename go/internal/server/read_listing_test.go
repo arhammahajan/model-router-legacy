@@ -104,7 +104,7 @@ model = "x"
 		if err := json.Unmarshal(data, &out); err != nil {
 			t.Fatal(err)
 		}
-		if out["name"] != goIndexName || out["version"] != goIndexVersion {
+		if out["name"] != goIndexName || out["version"] != BuildVersion {
 			t.Fatalf("index identity must be Go-owned literals: %s", data)
 		}
 		eps, ok := out["endpoints"].([]any)

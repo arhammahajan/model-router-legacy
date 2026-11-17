@@ -20,11 +20,11 @@ import (
 	"github.com/model-router/model-router-go/internal/protocol"
 )
 
-// Go-owned endpoint-index identity. No new CLI state: literals only.
-const (
-	goIndexName    = "model-router-go"
-	goIndexVersion = "0.1.0"
-)
+const goIndexName = "model-router-go"
+
+// BuildVersion is shared by the endpoint index and CLI. Release builds set
+// it once with -ldflags; it is immutable during server operation.
+var BuildVersion = "0.1.0"
 
 var goIndexEndpoints = []string{
 	"/chat/completions",
@@ -253,7 +253,7 @@ func (s *Server) handleMuseModels(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeIndex(w http.ResponseWriter) {
 	body, _ := json.Marshal(map[string]any{
-		"name": goIndexName, "version": goIndexVersion, "endpoints": goIndexEndpoints,
+		"name": goIndexName, "version": BuildVersion, "endpoints": goIndexEndpoints,
 	})
 	s.writeJSON(w, 200, body)
 }
