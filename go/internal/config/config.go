@@ -821,7 +821,7 @@ var nativeSessionSources = map[string]bool{
 func fillProvider(name string, t map[string]any) (*Provider, error) {
 	where := "providers." + name
 	if err := rejectUnknown(t, providerKeys, where,
-		" (Only litellm_kwargs.headers/extra_headers have a portable mapping here; "+
+		" (Supported litellm_kwargs are headers/extra_headers and equivalent api_base/timeout aliases; "+
 			"use compatibility/timeout/headers/auth_header for other supported controls. "+
 			"Discovery and catalog tables are later milestones)"); err != nil {
 		return nil, err
@@ -975,7 +975,7 @@ func litellmKwargsHint(where, key string) string {
 	case "_skip_mcp_handler":
 		return fmt.Sprintf("%s: unsupported in this build; router never executes tools", path)
 	default:
-		return fmt.Sprintf("%s: unsupported in this build (supported: headers, extra_headers)", path)
+		return fmt.Sprintf("%s: unsupported in this build (supported: headers, extra_headers, equivalent api_base/timeout aliases)", path)
 	}
 }
 

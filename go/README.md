@@ -163,8 +163,14 @@ values validate even when overridden; static session identities remain forbidden
 `litellm_provider`, when present, must match the dialect default (`openai` for
 both OpenAI dialects, `anthropic`, or `gemini`); it does not load an adapter.
 
-Other legacy kwargs, including endpoint/timeout overrides, credentials, retries,
-and SDK controls, remain startup errors with migration hints. Other unsupported
+Redundant `litellm_kwargs.api_base` is accepted only when its suffix-expanded
+generation URL equals the provider's; `litellm_kwargs.timeout` must equal the
+effective provider timeout, including the default. They create no separate
+runtime endpoint or timeout. Divergent values fail startup; the declared provider
+base remains unchanged for token-count capability checks.
+
+Other legacy kwargs, including credentials, retries, and SDK controls, remain
+startup errors with migration hints. Other unsupported
 tables (`[catalog]`, `[llama_cpp]`, `[discovery_cache]`, `[capabilities.*]`, …)
 and unknown keys also fail startup rather than being silently ignored.
 

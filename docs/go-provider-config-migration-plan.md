@@ -419,3 +419,10 @@ effective provider timeout, including its default. Divergence fails startup with
 guidance to use the provider-level setting. These aliases never create a second
 endpoint or timeout, and never change native/translated/retry behavior. Credential,
 SDK, retry, fallback, YAML, and per-route dialect features remain outside this slice.
+
+Implementation is integrated via `2110544`, with nine independent contracts via
+`d958a76`. `internal/endpoint.GenerationEndpoint` is the single suffix derivation;
+config compares its outputs and discards redundant aliases, while transport keeps
+its existing UpstreamURL signature. No additional Provider state was introduced.
+Full seven-package race tests and vet pass; combined conformance and independent
+boundary review are pending.
