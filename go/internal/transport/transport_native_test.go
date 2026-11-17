@@ -112,7 +112,7 @@ func TestOutboundNativeGeminiAndResponses(t *testing.T) {
 	in.Set("X-Goog-Api-Key", "client-key")
 	in.Set("X-Session-Id", "sess")
 	in.Set("Idempotency-Key", "k")
-	out := OutboundHeaders(in, gem, config.DialectGemini, "", false)
+	out := OutboundHeaders(in, gem, config.DialectGemini, "", "", false)
 	if out["X-Custom"] != "keep" {
 		t.Fatalf("native custom header lost: %v", out)
 	}
@@ -125,7 +125,7 @@ func TestOutboundNativeGeminiAndResponses(t *testing.T) {
 		}
 	}
 	resp := &config.Provider{Name: "r", Dialect: config.DialectOpenAIResponses, BaseURL: "https://x", APIKey: "s", Headers: map[string]string{}}
-	out = OutboundHeaders(in, resp, config.DialectOpenAIResponses, "", false)
+	out = OutboundHeaders(in, resp, config.DialectOpenAIResponses, "", "", false)
 	if out["Authorization"] != "Bearer s" {
 		t.Fatalf("responses auth wrong: %v", out)
 	}

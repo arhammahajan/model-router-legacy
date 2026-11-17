@@ -30,7 +30,7 @@ func sessProvider() *config.Provider {
 func TestOutboundEmitsSingleSessionNative(t *testing.T) {
 	p := sessProvider()
 	in := http.Header{"Session-Id": {"s1"}, "Content-Type": {"application/json"}}
-	out := OutboundHeaders(in, p, "messages", "s1", true)
+	out := OutboundHeaders(in, p, "messages", "", "s1", true)
 	if out["X-Session-Out"] != "s1" {
 		t.Fatalf("must emit selected identity: %v", out)
 	}
@@ -57,7 +57,7 @@ func TestOutboundEmitsSingleSessionNative(t *testing.T) {
 func TestOutboundNoSessionForwardsNothing(t *testing.T) {
 	p := sessProvider()
 	in := http.Header{"Session-Id": {"s1"}, "X-Opencode-Session": {"o1"}}
-	out := OutboundHeaders(in, p, "messages", "", false)
+	out := OutboundHeaders(in, p, "messages", "", "", false)
 	for name := range out {
 		switch name {
 		case "Session-Id", "X-Session-Out", "X-Opencode-Session":
@@ -70,7 +70,7 @@ func TestOutboundStaticCannotSmuggleSecondIdentity(t *testing.T) {
 	p := sessProvider()
 	p.Headers = map[string]string{"X-Session-Out": "static", "X-Opencode-Session": "static"}
 	in := http.Header{"Session-Id": {"s1"}}
-	out := OutboundHeaders(in, p, "messages", "s1", true)
+	out := OutboundHeaders(in, p, "messages", "", "s1", true)
 	if out["X-Session-Out"] != "s1" {
 		t.Fatalf("selection must win over statics: %v", out)
 	}
@@ -82,7 +82,7 @@ func TestOutboundStaticCannotSmuggleSecondIdentity(t *testing.T) {
 func TestOutboundBridgedEmitsSessionWithOptInsOnly(t *testing.T) {
 	p := sessProvider() // anthropic destination
 	in := http.Header{"Session-Id": {"s1"}, "Openai-Beta": {"assistants=v2"}, "X-Custom": {"c"}}
-	out := OutboundHeaders(in, p, "chat", "s1", true)
+	out := OutboundHeaders(in, p, "chat", "", "s1", true)
 	if out["X-Session-Out"] != "s1" {
 		t.Fatalf("bridged emission: %v", out)
 	}
@@ -94,7 +94,7 @@ func TestOutboundBridgedEmitsSessionWithOptInsOnly(t *testing.T) {
 func TestOutboundNominatedSessionDroppedAuthIntact(t *testing.T) {
 	p := sessProvider()
 	in := http.Header{"X-Session-Out": {"smuggled"}, "Connection": {"x-session-out"}}
-	out := OutboundHeaders(in, p, "messages", "real1", true)
+	out := OutboundHeaders(in, p, "messages", "", "real1", true)
 	if out["X-Session-Out"] != "real1" {
 		t.Fatalf("nomination must not smuggle, selection wins: %v", out)
 	}
@@ -111,7 +111,7 @@ func TestOutboundSelectionFlagGatesEmission(t *testing.T) {
 	// nothing. Only a real selection authorizes an upstream identity.
 	p := sessProvider()
 	in := http.Header{"Session-Id": {"s1"}}
-	out := OutboundHeaders(in, p, "messages", "smuggled", false)
+	out := OutboundHeaders(in, p, "messages", "", "smuggled", false)
 	for name := range out {
 		switch name {
 		case "Session-Id", "X-Session-Out", "X-Opencode-Session":

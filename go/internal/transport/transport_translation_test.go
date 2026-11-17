@@ -25,12 +25,12 @@ func legacyProvider(dialect string) *config.Provider {
 func TestTranslatedLegacyOnlyOnTranslated(t *testing.T) {
 	p := legacyProvider(config.DialectAnthropic)
 	// Native: same dialect ingress must not carry legacy.
-	native := OutboundHeaders(http.Header{}, p, "messages", "", false)
+	native := OutboundHeaders(http.Header{}, p, "messages", "", "", false)
 	if _, ok := native["X-Legacy"]; ok {
 		t.Fatalf("native must not carry legacy translation headers: %v", native)
 	}
 	// Translated: chat ingress to anthropic must carry legacy.
-	bridged := OutboundHeaders(http.Header{}, p, "chat", "", false)
+	bridged := OutboundHeaders(http.Header{}, p, "chat", "", "", false)
 	if bridged["X-Legacy"] != "legacy" {
 		t.Fatalf("translated must carry legacy: %v", bridged)
 	}
@@ -58,7 +58,7 @@ func TestTranslatedPrecedenceAllCases(t *testing.T) {
 	in.Set("Anthropic-Beta", "inbound-beta")
 	in.Set("X-Inbound-Optin", "inbound")
 	// Anthropic dest, chat ingress => translated; inbound X-* non-opt-in drops.
-	out := OutboundHeaders(in, p, "chat", "", false)
+	out := OutboundHeaders(in, p, "chat", "", "", false)
 	if out["X-Shared"] != "prov" {
 		t.Fatalf("provider.headers must beat legacy: %v", out)
 	}
@@ -91,7 +91,7 @@ func TestTranslatedStaticDoubleCredentialsScrub(t *testing.T) {
 		},
 		Timeout: 5,
 	}
-	out := OutboundHeaders(http.Header{}, p, "chat", "", false)
+	out := OutboundHeaders(http.Header{}, p, "chat", "", "", false)
 	if out["X-Api-Key"] != "real-key" {
 		t.Fatalf("single selected credential missing: %v", out)
 	}
@@ -118,13 +118,13 @@ func TestTranslatedWrongOptinClientIsolation(t *testing.T) {
 	p.TranslatedHeaders["Openai-Beta"] = "legacy-openai"
 	in := http.Header{}
 	in.Set("Openai-Beta", "client-openai")
-	out := OutboundHeaders(in, p, "chat", "", false)
+	out := OutboundHeaders(in, p, "chat", "", "", false)
 	if v := out["Openai-Beta"]; v != "legacy-openai" {
 		t.Fatalf("legacy trusted openai-beta must survive (provider trusts), inbound wrong-dialect must not win: got %q in %v", v, out)
 	}
 	// Without legacy, wrong-dialect inbound must drop.
 	p2 := &config.Provider{Name: "up", Dialect: config.DialectAnthropic, BaseURL: "https://x", APIKey: "k", Timeout: 5}
-	out2 := OutboundHeaders(in, p2, "chat", "", false)
+	out2 := OutboundHeaders(in, p2, "chat", "", "", false)
 	if _, ok := out2["Openai-Beta"]; ok {
 		t.Fatalf("wrong-dialect inbound must drop without legacy: %v", out2)
 	}
@@ -143,7 +143,7 @@ func TestTranslatedSessionAllSourceIsolation(t *testing.T) {
 		Timeout:              5,
 	}
 	in := http.Header{"Session-Id": {"s1"}, "X-Session-Out": {"smuggled"}}
-	out := OutboundHeaders(in, p, "chat", "real1", true)
+	out := OutboundHeaders(in, p, "chat", "", "real1", true)
 	if out["X-Session-Out"] != "real1" {
 		t.Fatalf("selection must win over all statics: %v", out)
 	}
@@ -183,7 +183,7 @@ func TestTranslatedRetryIdentityStable(t *testing.T) {
 	p := legacyProvider(config.DialectOpenAIChat)
 	p.BaseURL = up.URL
 	retry := config.Retry{MaxAttempts: 3, Statuses: []int{429}, ConnectErrors: true, BackoffBase: 0.001, BackoffMax: 0.002, Deadline: 5}
-	hdrs := OutboundHeaders(http.Header{}, p, "messages", "", false)
+	hdrs := OutboundHeaders(http.Header{}, p, "messages", "", "", false)
 	if hdrs["X-Legacy"] != "legacy" {
 		t.Fatalf("translated fixture must carry legacy: %v", hdrs)
 	}

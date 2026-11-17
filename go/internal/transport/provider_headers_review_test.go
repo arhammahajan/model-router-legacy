@@ -43,7 +43,7 @@ func TestReviewFourLayerPrecedence(t *testing.T) {
 	in.Set("Session-Id", "s1")
 	in.Set("X-Sess-Out", "smuggled")
 
-	out := OutboundHeaders(in, p, "chat", "real1", true)
+	out := OutboundHeaders(in, p, "chat", "", "real1", true)
 	if out["Anthropic-Beta"] != "prov" {
 		t.Fatalf("provider must beat legacy+inbound: %v", out)
 	}
@@ -79,7 +79,7 @@ func TestReviewNativeAndCountTokensIgnoreLegacy(t *testing.T) {
 	in.Set("Anthropic-Beta", "inbound")
 
 	for _, ingress := range []string{"messages", "count_tokens"} {
-		out := OutboundHeaders(in, p, ingress, "", false)
+		out := OutboundHeaders(in, p, ingress, "", "", false)
 		if _, ok := out["X-Legacy-Only"]; ok {
 			t.Fatalf("%s must not carry legacy: %v", ingress, out)
 		}
@@ -110,7 +110,7 @@ func TestReviewClientIsolationWithLegacy(t *testing.T) {
 	in.Set("Openai-Beta", "client-wrong-dialect")
 	in.Set("Anthropic-Beta", "inbound-optin")
 
-	out := OutboundHeaders(in, p, "chat", "", false)
+	out := OutboundHeaders(in, p, "chat", "", "", false)
 	for name := range out {
 		lower := strings.ToLower(name)
 		if lower == "x-nominated" {
@@ -138,7 +138,7 @@ func TestReviewClientIsolationWithLegacy(t *testing.T) {
 	}
 	in2 := http.Header{}
 	in2.Set("Anthropic-Beta", "inbound-only")
-	out2 := OutboundHeaders(in2, p2, "chat", "", false)
+	out2 := OutboundHeaders(in2, p2, "chat", "", "", false)
 	if out2["Anthropic-Beta"] != "inbound-only" {
 		t.Fatalf("inbound opt-in without legacy/provider contention must forward: %v", out2)
 	}
@@ -163,7 +163,7 @@ func TestReviewAuthScrubAllLayers(t *testing.T) {
 		},
 		Timeout: 5,
 	}
-	out := OutboundHeaders(http.Header{}, p, "chat", "", false)
+	out := OutboundHeaders(http.Header{}, p, "chat", "", "", false)
 	if out["X-Api-Key"] != "real-key" {
 		t.Fatalf("single selected credential missing: %v", out)
 	}
@@ -200,7 +200,7 @@ func TestReviewFramingEnforcedOverLegacy(t *testing.T) {
 		},
 		Timeout: 5,
 	}
-	out := OutboundHeaders(http.Header{}, p, "chat", "", false)
+	out := OutboundHeaders(http.Header{}, p, "chat", "", "", false)
 	if out["Content-Type"] != "application/json" {
 		t.Fatalf("Content-Type must be enforced: %v", out)
 	}

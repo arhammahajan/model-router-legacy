@@ -253,9 +253,16 @@ func AuthHeaders(p *config.Provider) map[string]string {
 //   - All auth names are scrubbed before the selected configured credential
 //     is applied, so provider statics cannot leave a second credential.
 //   - Framing (Content-Type/Accept-Encoding) is enforced last.
-func OutboundHeaders(inbound http.Header, p *config.Provider, ingress, sessionID string, hasSession bool) map[string]string {
+//
+// ingress is the server ingress label ("chat", "responses", "messages",
+// "count_tokens" or "gemini"); dest is the actual egress destination dialect
+// (model.EffectiveDialect(provider)). Provider stays configuration identity:
+// AuthHeaders(p) keeps the provider-owned choice even when dest differs.
+func OutboundHeaders(inbound http.Header, p *config.Provider, ingress, dest string, sessionID string, hasSession bool) map[string]string {
 	nominated := connectionNominated(inbound)
-	dest := p.Dialect
+	if dest == "" {
+		dest = p.Dialect
+	}
 	src := ingressDialect(ingress)
 	native := dest == src
 
