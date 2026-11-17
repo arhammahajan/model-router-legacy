@@ -64,9 +64,9 @@
       "paths": {
         "status": "completed",
         "output.0.content.0.text": "hello",
-        "usage.prompt_tokens": 7,
-        "usage.completion_tokens": 3,
-        "usage.total_tokens": 10
+        "usage.total_tokens": 10,
+        "usage.input_tokens": 7,
+        "usage.output_tokens": 3
       }
     }
   }
