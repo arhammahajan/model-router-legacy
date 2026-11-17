@@ -187,7 +187,7 @@ func TestRRResolveAliasDisabledDynamicDestVsIdentity(t *testing.T) {
 	)
 	cfg.Server.AllowDynamicRoutes = true
 	admitted, err := capability.ValidateOverrides(map[string]any{
-		"real-resp": map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"low", "medium"}}}},
+		"real-resp":  map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"low", "medium"}}}},
 		"alias-resp": map[string]any{"reasoning": map[string]any{"effort": map[string]any{"values": []any{"high"}}}},
 	})
 	if err != nil {

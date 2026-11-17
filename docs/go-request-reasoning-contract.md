@@ -1,6 +1,9 @@
 # Go request-reasoning contract (M4 design freeze, request vertical only)
 
-Status: design only. No runtime. Owns ONLY this file. Base: local main
+Status: frozen design. The first Chat-to-Responses named-effort runtime unit
+is accepted (412 external cases, 78 runner tests, full 11-package race suite,
+independent review). Remaining controls and mappings are deferred. Baseline
+source inventory below describes local main
 `98acf8c`. Source: stable `git show HEAD:model_router/{reasoning,protocol,
 app,adapters,client_compat,constants,discovery,config}.py`,
 `HEAD:model_router/gemini.py`; stable HEAD only (working tree user-modified,

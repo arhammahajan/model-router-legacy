@@ -10,7 +10,7 @@ import (
 // known-empty vs unknown, literal preservation, and clone ownership.
 // No Python working tree, no network, no env.
 
-func rrBool(v bool) *bool { b := v; return &b }
+func rrBool(v bool) *bool    { b := v; return &b }
 func rrStr(s string) *string { v := s; return &v }
 
 func rrPut(t *testing.T, c *Contract, path string, v Value) {

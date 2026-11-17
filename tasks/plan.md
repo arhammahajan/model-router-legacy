@@ -284,10 +284,12 @@ preserving the observation instant and TTL.
 The request-reasoning contract is frozen in `docs/go-request-reasoning-contract.md`.
 Chat-to-Responses named effort is integrated through closed request controls,
 canonical capability checks, and actual target wire encoding. Full race and
-runner tests and 412/412 external cases pass; independent review is pending. Native
+runner tests and 412/412 external cases pass; independent review found no reachable
+bugs and its regression tests pass. Next is named Responses effort to ordinary Chat
+destinations through the shared planner. Native
 llama mutation, other target mappings, and compatibility admission follow separately.
 Full M4 parity remains incomplete.
-The accepted baseline passes 399 external cases plus 78 runner units; the
+The accepted baseline passes 412 external cases plus 78 runner units; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
