@@ -149,11 +149,21 @@ No session store or generated identities are introduced; bearer compatibility
 remains separate and rejected when enabled.
 
 `[[models]]`: `name`, `provider`, `model`, `aliases`, `metadata` (retained
-table, served on `GET /v1/models`), `enabled` (boolean, defaults true).
+table, served on `GET /v1/models`), `enabled` (boolean, defaults true), and
+optional `dialect` (`openai-chat`, `openai-responses`, `anthropic`, or `gemini`).
 `enabled = false` reserves the name and aliases while refusing routing with
 404, including dynamic-route fallback; disabled entries are omitted from
-the model list and readiness count. Per-route `dialect` overrides remain
-startup rejections; declare the route under a matching-dialect provider.
+the model list and readiness count. Route `dialect` selects the actual upstream
+protocol; omitted or provider-equal values inherit the provider default. Aliases
+share the route destination. Catalog, llama, and dynamic routes inherit their
+provider default.
+
+The effective route destination controls dispatch, URL construction, codecs,
+native forwarding, translated headers, and session-body consumption. Credentials
+remain provider-owned: a Chat-default provider still sends its configured Bearer
+credential on an Anthropic route. An override does not confer token-count support;
+both the route destination and the provider's counting policy must allow it.
+Diagnostics continue to report the configured provider dialect.
 
 Providers also accept `litellm_kwargs.headers` and `extra_headers` for translated
 traffic only. Header precedence is case-insensitive: legacy `headers`, then
@@ -164,7 +174,8 @@ values validate even when overridden; static session identities remain forbidden
 both OpenAI dialects, `anthropic`, or `gemini`); it does not load an adapter.
 
 Redundant `litellm_kwargs.api_base` is accepted only when its suffix-expanded
-generation URL equals the provider's; `litellm_kwargs.timeout` must equal the
+generation URL equals the provider's for its default and every configured route
+destination, including disabled routes; `litellm_kwargs.timeout` must equal the
 effective provider timeout, including the default. They create no separate
 runtime endpoint or timeout. Divergent values fail startup; the declared provider
 base remains unchanged for token-count capability checks.

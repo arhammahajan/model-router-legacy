@@ -244,9 +244,9 @@ groups, and seven readiness migrations are integrated. Independent review and
 root scheduling/authentication/source-count/UTF-8 corrections pass the full
 ten-package race suite and 311/311 external cases. The explicit per-route
 dialect override contract is reviewed: effective destination controls dispatch
-and codecs while credentials remain provider-owned. Implementation is delegated;
-thirty independent wire contracts are integrated (eight baseline controls pass,
-22 override cases are red at startup pending implementation).
+and codecs while credentials remain provider-owned. Implementation and thirty
+independent wire contracts are integrated. The full ten-package race suite,
+vet, and formatting pass; external acceptance and independent review are pending.
 Full M4 parity remains incomplete.
 The accepted baseline passes 311 external cases plus 78 runner units. The new
 override contracts are a separate pending partition; the runner remains the
