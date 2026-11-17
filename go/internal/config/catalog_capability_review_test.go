@@ -66,12 +66,12 @@ func TestCatalogCapReviewAdmissionOptIn(t *testing.T) {
 		t.Fatal("opt-in must report a validated asset")
 	}
 	for name, stanza := range map[string]string{
-		"empty string":   "metadata_source = \"\"\n",
-		"other name":     "metadata_source = \"other\"\n",
-		"wrong type int": "metadata_source = 7\n",
+		"empty string":    "metadata_source = \"\"\n",
+		"other name":      "metadata_source = \"other\"\n",
+		"wrong type int":  "metadata_source = 7\n",
 		"wrong type bool": "metadata_source = true\n",
-		"padded value":   "metadata_source = \" opencode-go-v1\"\n",
-		"case changed":   "metadata_source = \"OpenCode-Go-V1\"\n",
+		"padded value":    "metadata_source = \" opencode-go-v1\"\n",
+		"case changed":    "metadata_source = \"OpenCode-Go-V1\"\n",
 	} {
 		p := writeCatalogCapTOML(t, stanza)
 		_, err := Load(p)
