@@ -306,26 +306,27 @@ func TestAnthropicToChatTopKStrictRejectLossyDrop(t *testing.T) {
 	}
 }
 
-// EXPECTED: thinking.disabled is a loss (strict 400, lossy drop + header).
-// Current decoder ignores it. KNOWN PENDING codec dependency.
-func TestAnthropicToChatThinkingDisabledIsLoss(t *testing.T) {
-	h := newBridgeHarness(t, bridgeCfg(t))
-	req := `{"model":"bridge-chat","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"disabled"}}`
-	status, _, data := postBridge(t, h.router.URL+"/v1/messages", req, nil)
-	if status != 400 || !strings.Contains(string(data), "thinking") {
-		t.Fatalf("strict thinking.disabled must 400 translation_loss, got %d %s", status, data)
-	}
-	h.mu.Lock()
-	calls := h.calls
-	h.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("strict refusal must precede upstream I/O")
-	}
-	h2 := newBridgeHarness(t, bridgeCfg(t))
-	req2 := `{"model":"bridge-lossy","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"disabled"}}`
-	status, headers, _ := postBridge(t, h2.router.URL+"/v1/messages", req2, nil)
-	if status != 200 || headers.Get("X-Model-Router-Loss") == "" {
-		t.Fatalf("lossy thinking.disabled must 200 with loss header, got %d", status)
+// Disabled thinking maps exactly to named none when capabilities are unknown.
+// Both strict and lossy providers use the same planner and emit no loss header.
+func TestAnthropicToChatThinkingDisabledExact(t *testing.T) {
+	for _, model := range []string{"bridge-chat", "bridge-lossy"} {
+		h := newBridgeHarness(t, bridgeCfg(t))
+		req := `{"model":"` + model + `","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"disabled"}}`
+		status, headers, data := postBridge(t, h.router.URL+"/v1/messages", req, nil)
+		if status != 200 || headers.Get("X-Model-Router-Loss") != "" {
+			t.Fatalf("exact disabled intent must succeed without loss: %d %s", status, data)
+		}
+		h.mu.Lock()
+		calls := h.calls
+		body := append([]byte(nil), h.lastBody...)
+		h.mu.Unlock()
+		var upstream map[string]json.RawMessage
+		if err := json.Unmarshal(body, &upstream); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 || string(upstream["reasoning_effort"]) != `"none"` || upstream["thinking"] != nil {
+			t.Fatalf("disabled intent must use the Chat wire once: calls=%d body=%s", calls, body)
+		}
 	}
 }
 

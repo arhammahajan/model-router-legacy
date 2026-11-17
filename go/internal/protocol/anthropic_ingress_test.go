@@ -197,10 +197,10 @@ func TestAnthropicDecodeLossyRejectsMalformed(t *testing.T) {
 	decodeAnthropicExpect(t, base+`,"thinking":{"type":"enabled","budget_tokens":1024}}`, 400)
 	decodeAnthropicExpect(t, base+`,"thinking":{"type":"mystery"}}`, 400)
 	// Well-formed unbridged fields are diagnosed losses, not errors.
-	// Corrected: thinking:{type:disabled} is a diagnosed opt-out loss, not a silent accept.
+	// Disabled thinking is a typed Off intent; the other unbridged fields still lose.
 	g, losses := mustDecodeAnthropic(t, base+`,"service_tier":"auto","metadata":{"user_id":"u1"},"thinking":{"type":"disabled"}}`)
-	if len(losses) != 3 {
-		t.Fatalf("expected 3 losses, got %v", losses)
+	if len(losses) != 2 || !g.Reasoning.IsNone() || g.Reasoning.Origin() != "thinking" {
+		t.Fatalf("expected two unrelated losses and a disabled intent, got %v %+v", losses, g.Reasoning)
 	}
 	if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
 		t.Fatalf("strict must refuse, got %v", rerr)

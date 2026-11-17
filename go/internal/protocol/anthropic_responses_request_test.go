@@ -113,10 +113,13 @@ func TestAFRLossesDestinationSpecific(t *testing.T) {
 		"top_k":5,"stop_sequences":["halt"],"thinking":{"type":"disabled"},
 		"metadata":{"user_id":"u1"},"service_tier":"auto"}`)
 	fields := lossFields(losses)
-	for _, f := range []string{"top_k", "stop_sequences", "thinking", "metadata", "service_tier"} {
+	for _, f := range []string{"top_k", "stop_sequences", "metadata", "service_tier"} {
 		if !fields[f] {
 			t.Fatalf("missing loss %s: %v", f, losses)
 		}
+	}
+	if fields["thinking"] || !g.Reasoning.IsNone() {
+		t.Fatalf("disabled thinking is retained for the shared planner: %v %+v", losses, g.Reasoning)
 	}
 	if len(g.Stop) != 0 {
 		t.Fatalf("stop must be dropped for Responses, got %v", g.Stop)

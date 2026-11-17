@@ -252,16 +252,16 @@ func TestReverseTopKLossAndValidation(t *testing.T) {
 	}
 }
 
-func TestReverseThinkingDisabledLoss(t *testing.T) {
-	_, losses, rerr := DecodeAnthropicRequest([]byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`), DefaultLimits())
+func TestReverseThinkingDisabledIntent(t *testing.T) {
+	g, losses, rerr := DecodeAnthropicRequest([]byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`), DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("decode: %v", rerr)
 	}
-	if len(losses) != 1 || losses[0].Field != "thinking" {
-		t.Fatalf("disabled thinking must be single loss, got %v", losses)
+	if len(losses) != 0 || !g.Reasoning.IsNone() || g.Reasoning.Origin() != "thinking" {
+		t.Fatalf("disabled thinking must retain its intent without a decode loss: %v %+v", losses, g.Reasoning)
 	}
-	if _, rerr := EnforcePolicy(losses, false); rerr == nil {
-		t.Fatalf("strict must refuse thinking opt-out")
+	if _, rerr := EnforcePolicy(losses, false); rerr != nil {
+		t.Fatalf("disabled intent alone must not refuse before planning: %v", rerr)
 	}
 	// disabled with extras is malformed, including wrong types
 	for _, raw := range []string{
@@ -279,13 +279,13 @@ func TestReverseThinkingDisabledLoss(t *testing.T) {
 	} {
 		decodeAnthropicExpect(t, raw, 400)
 	}
-	// null extras mean absent: still a single opt-out loss
-	_, losses2, rerr := DecodeAnthropicRequest([]byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled","budget_tokens":null,"display":null}}`), DefaultLimits())
+	// Null extras mean absent and keep the same disabled intent.
+	g2, losses2, rerr := DecodeAnthropicRequest([]byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled","budget_tokens":null,"display":null}}`), DefaultLimits())
 	if rerr != nil {
 		t.Fatalf("null extras must be absent: %v", rerr)
 	}
-	if len(losses2) != 1 {
-		t.Fatalf("null extras must keep single loss: %v", losses2)
+	if len(losses2) != 0 || !g2.Reasoning.IsNone() {
+		t.Fatalf("null extras must retain disabled intent without a loss: %v %+v", losses2, g2.Reasoning)
 	}
 }
 

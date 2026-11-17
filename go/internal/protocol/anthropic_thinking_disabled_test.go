@@ -53,8 +53,6 @@ func TestAnthropicDisabledDecodeChatResponses(t *testing.T) {
 }
 
 func TestAnthropicDisabledDecodeGeminiKeepsLoss(t *testing.T) {
-	raw := `{"model":"m","messages":[{"role":"user","parts":[{"text":"hi"}]}],"thinking":{"type":"disabled"}}`
-	_ = raw
 	body := `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`
 	g, losses, rerr := DecodeAnthropicForGemini([]byte(body), DefaultLimits())
 	if rerr != nil {
