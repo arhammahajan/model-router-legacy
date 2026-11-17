@@ -96,6 +96,8 @@ Architecture correction (priority before further feature expansion):
 - [ ] M4 portable legacy provider headers/default adapter: implementation and
   independent external contracts delegated; legacy headers affect translation
   only, preserve native behavior, and use the shared transport emission seam.
+  Eleven independent contracts are ready but held outside main until the
+  implementation lands (ten new-key red cases plus one passing control).
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
