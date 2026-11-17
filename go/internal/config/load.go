@@ -207,17 +207,6 @@ func parseJSONStrict(raw []byte) (map[string]any, error) {
 	return out, nil
 }
 
-// rawNumber preserves an exact overflowing integer token for opaque
-// metadata/schema only; it marshals as the raw digits without quotes.
-type rawNumber string
-
-func (n rawNumber) MarshalJSON() ([]byte, error) {
-	if len(n) == 0 {
-		return []byte("0"), nil
-	}
-	return []byte(n), nil
-}
-
 func isMetadataPath(path string) bool {
 	if path == "metadata" || strings.HasSuffix(path, ".metadata") {
 		return true
@@ -249,7 +238,6 @@ func normalizeJSONValue(v any, path string) (any, error) {
 				return nil, err
 			}
 			out[i] = nv
-			_ = i
 		}
 		return out, nil
 	case json.Number:
@@ -265,7 +253,7 @@ func normalizeJSONValue(v any, path string) (any, error) {
 			return i, nil
 		} else {
 			if isMetadataPath(path) {
-				return rawNumber(s), nil
+				return n, nil
 			}
 			return nil, fmt.Errorf("config: unsupported numeric value")
 		}

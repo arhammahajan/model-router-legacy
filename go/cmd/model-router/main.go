@@ -43,7 +43,7 @@ func (s *stringSlice) Set(v string) error {
 	return nil
 }
 
-func findDefaultConfig() (string, bool, bool) {
+func findDefaultConfig() (string, bool) {
 	for _, name := range []string{
 		"router.toml",
 		"router.json",
@@ -53,20 +53,16 @@ func findDefaultConfig() (string, bool, bool) {
 		"config.yaml",
 	} {
 		if st, err := os.Stat(name); err == nil && !st.IsDir() {
-			lower := strings.ToLower(name)
-			if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
-				return name, true, true
-			}
-			return name, true, false
+			return name, true
 		}
 	}
-	return "", false, false
+	return "", false
 }
 
 func run(args []string) int {
 	fs := flag.NewFlagSet("model-router", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "path to router.toml")
-	cfgAlias := fs.String("c", "", "alias of --config")
+	fs.StringVar(cfgPath, "c", "", "alias of --config")
 	hostOverride := fs.String("host", "", "override server.host")
 	portOverride := fs.Int("port", 0, "override server.port")
 	var apiKeys stringSlice
@@ -90,11 +86,16 @@ func run(args []string) int {
 		}
 		return 2
 	}
-	_ = verbose
 	if *showVersion {
 		fmt.Println("model-router-go", server.BuildVersion)
 		return 0
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "model-router: unexpected positional arguments")
+		return 2
+	}
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
 	check := *checkReady || *checkAlias
 	if *validate && check {
 		fmt.Fprintf(os.Stderr, "model-router: --validate-config and --check-readiness/--check are mutually exclusive\n")
@@ -106,17 +107,14 @@ func run(args []string) int {
 		return 2
 	}
 	resolved := *cfgPath
-	if resolved == "" {
-		resolved = *cfgAlias
+	if resolved == "" && (provided["config"] || provided["c"]) {
+		fmt.Fprintln(os.Stderr, "model-router: --config must be a non-empty path")
+		return 2
 	}
 	if resolved == "" {
-		def, found, isYAML := findDefaultConfig()
+		def, found := findDefaultConfig()
 		if !found {
 			fmt.Fprintf(os.Stderr, "model-router: No config found; pass --config /path/to/router.toml\n")
-			return 2
-		}
-		if isYAML {
-			fmt.Fprintf(os.Stderr, "model-router: YAML configs need PyYAML. use TOML/JSON: %s\n", def)
 			return 2
 		}
 		resolved = def
@@ -129,7 +127,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
 		return 2
 	}
-	if *hostOverride != "" {
+	if provided["host"] {
 		trimmed := strings.TrimSpace(*hostOverride)
 		if trimmed == "" {
 			fmt.Fprintf(os.Stderr, "model-router: --host must be a non-empty string\n")
@@ -137,7 +135,7 @@ func run(args []string) int {
 		}
 		cfg.Server.Host = trimmed
 	}
-	if *portOverride != 0 {
+	if provided["port"] {
 		if *portOverride < 1 || *portOverride > 65535 {
 			fmt.Fprintf(os.Stderr, "model-router: --port must be between 1 and 65535\n")
 			return 2
@@ -171,6 +169,10 @@ func run(args []string) int {
 	} else if cfg.Server.BearerSessionCompat && len(cfg.Server.APIKeys) > 0 {
 		fmt.Fprintf(os.Stderr, "model-router: server.bearer_session_compat requires unauthenticated client access\n")
 		return 2
+	}
+	if *verbose {
+		fmt.Fprintf(os.Stderr, "model-router: debug config_loaded providers=%d configured_models=%d catalog=%t llama=%t cache=%t\n",
+			len(cfg.Providers), len(cfg.Models), cfg.Catalog != nil, cfg.Llama != nil, cfg.DiscoveryCache != nil)
 	}
 	if *validate {
 		// No App/probes/network/cache I/O: config validation only.
