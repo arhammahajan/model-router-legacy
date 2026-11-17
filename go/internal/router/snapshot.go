@@ -9,6 +9,7 @@ package router
 import (
 	"strings"
 
+	"github.com/model-router/model-router-go/internal/catalog"
 	"github.com/model-router/model-router-go/internal/config"
 )
 
@@ -139,6 +140,7 @@ func (s *Snapshot) Resolve(name string) (*config.Model, *config.Provider, Resolv
 	}
 	if s.allowDynamic {
 		if prov, id, ok := strings.Cut(name, "/"); ok {
+			id = catalog.StripModelID(id)
 			if p, exists := s.providers[prov]; exists && id != "" {
 				m := config.Model{Name: name, Provider: prov, Upstream: id}
 				return &m, copyProvider(p), Found
