@@ -123,6 +123,8 @@ Architecture correction (priority before further feature expansion):
 - [x] Independent catalog snapshot/fetch/lifecycle review integrated. Its one
   routing finding is fixed: dynamic upstream IDs use exact Python stripping,
   reject blanks before upstream I/O, and retain embedded path segments.
+- [ ] Llama-only discovery and multi-source publication contract: source review
+  delegated before implementation; persistence remains a subsequent slice.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
