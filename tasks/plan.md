@@ -257,15 +257,17 @@ capability-first sequencing: freeze and implement useful trusted capability
 read paths and typed effort support before enabling the complete compatibility
 path. The bounded capability contract is reviewed: first deliver canonical
 listing with unknown upstream facts, validated sparse overrides, conflict
-evidence, and snapshot-derived freshness. Implementation is delegated; 18
-independent HTTP contracts are integrated as a separate expected-red partition
-(ten missing rendered facts, eight config admission failures). Runner units
-remain 78/78 green. Reviewed catalog/llama capability acquisition and typed
+evidence, and snapshot-derived freshness. Initial implementation and 18
+independent HTTP contracts are integrated; the first external run is 359/359,
+with 78 runner units green. Root fixed caller-owned config overrides escaping
+the pinned snapshot; the full eleven-package race suite passes. Acceptance
+is held for closed semantic types and independent review. Reviewed catalog/llama
+capability acquisition and typed
 effort mappings follow separately; no compatibility flag admission is implemented.
 Full M4 parity remains incomplete.
-The accepted baseline passes 341 external cases plus 78 runner units; 18 new
-capability contracts await implementation. The runner remains the source of
-truth for totals. Route override acceptance is complete.
+The last accepted baseline passes 341 external cases plus 78 runner units;
+the provisional capability slice passes all 359 external cases. The runner
+remains the source of truth for totals. Route override acceptance is complete.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
 one opt-in search backend with fake-service conformance: filters, backend errors, duplicate call

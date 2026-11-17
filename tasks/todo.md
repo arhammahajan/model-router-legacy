@@ -175,10 +175,12 @@ Architecture correction (priority before further feature expansion):
   unknown upstream facts, validated overrides, and snapshot freshness together;
   conflict evidence remains visible and raw metadata.router is never trusted.
 - [ ] Implement canonical capability listing and independent HTTP contracts;
-  implementation is delegated; 18 independent fixtures are integrated.
-  Ten are red on missing canonical metadata.router paths and eight on config
-  admission, as expected before implementation; 78 runner units pass. Conflict
-  regressions pin the exact displaced value/source/kind. Source acquisition
+  initial implementation and 18 independent fixtures are integrated; the first
+  external run passes 359/359 and 78 runner units pass. Root reproduced and
+  fixed config overrides escaping pinned snapshot ownership; the full
+  eleven-package race suite passes. Acceptance is held for closed semantic
+  types and independent review. Conflict regressions pin displaced evidence.
+  Source acquisition
   and typed effort mapping are separate followups; bearer compatibility stays
   startup-rejected until its full enabled path is supported and reviewed.
 

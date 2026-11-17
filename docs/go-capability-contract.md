@@ -1,6 +1,9 @@
 # Go capability-contract (M4 design freeze, source-grounded)
 
-Status: root-reviewed first read-path slice; no runtime implementation claimed.
+Status: first implementation and independent fixtures integrated provisionally.
+Initial wire checks pass 359/359; root fixed config override ownership and the
+eleven-package race suite passes. Acceptance awaits semantic-type corrections
+and independent review. No source capability acquisition or effort admission.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` and
 `git show HEAD:router_metadata/__init__.py` only. No live `router.toml` /
 env / credential / cache / log reads. Root-owned

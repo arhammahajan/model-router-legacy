@@ -181,9 +181,18 @@ runtime endpoint or timeout. Divergent values fail startup; the declared provide
 base remains unchanged for token-count capability checks.
 
 Other legacy kwargs, including credentials, retries, and SDK controls, remain
-startup errors with migration hints. Other unsupported
-tables (`[capabilities.*]`, …)
-and unknown keys also fail startup rather than being silently ignored.
+startup errors with migration hints. Unsupported tables and unknown keys also
+fail startup rather than being silently ignored.
+
+`[capabilities.overrides.<canonical-public-name>]` admits sparse validated
+capability assertions. `GET /v1/models` renders a canonical `metadata.router`
+contract from configured routing facts and these overrides, with source
+freshness from the pinned snapshot. Unknown upstream support remains null;
+explicit false is distinct. Raw display `metadata.router` is overwritten,
+and other metadata retains exact numeric values. Alias keys do not override
+their canonical route; absent-name overrides validate for later discovery.
+This first listing slice is under review. Catalog/llama capability acquisition
+and request-effort controls remain separate followups.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
 `refresh_seconds` (default 300s), `model_providers` (exact ID → configured provider),
