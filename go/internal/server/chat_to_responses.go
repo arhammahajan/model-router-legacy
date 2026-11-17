@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -14,10 +15,13 @@ import (
 // serveChatToResponses bridges POST /v1/chat/completions to an
 // openai-responses upstream. The request path is decode -> plan -> enforce
 // policy -> encode once: the Chat body is decoded into the typed IR with the
-// Responses-destination loss plan, losses are enforced against the provider
-// compatibility only (the client cannot select lossy), and the plan is
-// encoded once as a Responses request for the upstream model. No upstream
-// I/O happens before the policy decision.
+// Responses-destination loss plan, the pinned snapshot's canonical capability
+// facts plan the closed effort target, losses are enforced against the
+// provider compatibility only (the client cannot select lossy), and the plan
+// is encoded once as a Responses request for the upstream model. No upstream
+// I/O happens before the policy decision. The same pinned snapshot supplies
+// route, provider and capability facts; the handler never repins or trusts
+// metadata.router.
 //
 // The response path reuses the shared transport with the upstream /responses
 // endpoint. JSON responses translate to Chat Completions with the public
@@ -27,19 +31,23 @@ import (
 // 502. After commitment the status is kept and the stream terminates without
 // a synthetic success marker: no [DONE], no fabricated finish_reason, and no
 // error frame beyond what the translator already emitted.
-func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatForResponses(body, lim)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	planned, planLosses := protocol.PlanChatEffortToResponses(gen.Reasoning, caps, snap.HasLlamaProvider(p.Name))
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, model.Upstream)
+	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, planned, model.Upstream)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status

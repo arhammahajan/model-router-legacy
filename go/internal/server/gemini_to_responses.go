@@ -48,7 +48,7 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, model.Upstream)
+	upstreamBody, rerr := protocol.EncodeResponsesRequest(gen, protocol.AbsentResponsesReasoning(), model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectGemini, *rerr)
 		return rerr.Status

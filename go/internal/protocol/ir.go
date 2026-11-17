@@ -105,6 +105,9 @@ type Generation struct {
 	StreamIncludeUsage bool
 	// ExtraTopK carries extra_body.top_k (Anthropic native) to the encoder.
 	ExtraTopK *int
+	// Reasoning carries the closed validated Chat effort control
+	// (absent when no reasoning_effort was supplied).
+	Reasoning ReasoningIntent
 }
 
 // Limits bounds all translation buffers.

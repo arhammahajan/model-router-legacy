@@ -73,7 +73,7 @@ func TestGeminiForResponsesToolsEncodeExplicitFalse(t *testing.T) {
 	if g.Choice == nil || g.Choice.Mode != "any" {
 		t.Fatalf("ANY must map to any, got %+v", g.Choice)
 	}
-	wire, rerr := EncodeResponsesRequest(g, "upstream-model")
+	wire, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "upstream-model")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}
@@ -112,7 +112,7 @@ func TestGeminiForResponsesHistoryExact(t *testing.T) {
 	if !g.Stream {
 		t.Fatalf("stream mode must come from the method")
 	}
-	wire, rerr := EncodeResponsesRequest(g, "up")
+	wire, rerr := EncodeResponsesRequest(g, AbsentResponsesReasoning(), "up")
 	if rerr != nil {
 		t.Fatalf("encode: %v", rerr)
 	}

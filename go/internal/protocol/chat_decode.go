@@ -116,6 +116,10 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 	}
 	g.Model = model
 
+	// Closed Chat effort control for the Responses destination. Other
+	// destinations retain their existing diagnosed-loss behavior.
+	var cfrEffortLevel *string
+
 	// stream: explicit bool only; null is a type error, not false.
 	if rawStream, ok := top["stream"]; ok {
 		if strings.TrimSpace(string(rawStream)) == "null" {
@@ -178,6 +182,16 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 				}
 				if isNull(top[key]) {
 					continue // explicit null means absent.
+				}
+				if key == "reasoning_effort" && pol.dest == chatDestResponses {
+					var s string
+					if err := json.Unmarshal(top[key], &s); err != nil || s == "" {
+						return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+							Msg: "'reasoning_effort' must be a string"}
+					}
+					v := s
+					cfrEffortLevel = &v
+					continue
 				}
 				if rerr := pol.validateLoss(key, top[key], loseDrop); rerr != nil {
 					return nil, nil, rerr
@@ -362,6 +376,7 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 	// for the encoder, while the Responses and Gemini destinations
 	// diagnose it (never forwarded as a foreign topK).
 	var extraTopK *int
+	var cfrHasThinking bool
 	if rawEB, ok := top["extra_body"]; ok && !isNull(rawEB) {
 		var eb map[string]json.RawMessage
 		if err := json.Unmarshal(rawEB, &eb); err != nil {
@@ -393,6 +408,9 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 				if rerr := validateThinking(v); rerr != nil {
 					return nil, nil, rerr
 				}
+				if pol.dest == chatDestResponses {
+					cfrHasThinking = true
+				}
 				loseDrop("extra_body."+k, "no reviewed bridge mapping")
 			default:
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
@@ -402,6 +420,21 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 	}
 
 	// messages: destination-neutral text-plus-ordinary-tools scope.
+	// Chat effort + thinking conflict fails pre-I/O in both modes for the
+	// migrated Responses destination, even though thinking alone remains a
+	// diagnosed loss.
+	if pol.dest == chatDestResponses && cfrEffortLevel != nil && cfrHasThinking {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: "Unsupported or invalid reasoning_effort for translation: reasoning effort cannot be combined with a thinking object"}
+	}
+	if cfrEffortLevel != nil {
+		if intent, ok := NewEffortReasoning(*cfrEffortLevel); ok {
+			g.Reasoning = intent
+		} else {
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: "'reasoning_effort' must be a string"}
+		}
+	}
 	rawMsgs, ok := top["messages"]
 	if !ok || isNull(rawMsgs) {
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,

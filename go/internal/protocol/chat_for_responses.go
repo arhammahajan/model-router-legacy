@@ -342,7 +342,7 @@ func cfrValidateLossField(key string, raw json.RawMessage, lose func(string, str
 		return mustBool()
 	case "modalities":
 		return mustStrArray()
-	case "reasoning_effort", "verbosity", "prompt_cache_key", "prompt_cache_retention",
+	case "verbosity", "prompt_cache_key", "prompt_cache_retention",
 		"safety_identifier", "service_tier", "user":
 		return mustStr(true)
 	case "response_format":

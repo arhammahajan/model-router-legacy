@@ -32,9 +32,10 @@ import (
 	"strings"
 )
 
-// EncodeResponsesRequest renders the IR as a Responses request body. The
-// upstream model ID replaces the public ingress model.
-func EncodeResponsesRequest(gen *Generation, upstreamModel string) ([]byte, *RouterError) {
+// EncodeResponsesRequest renders the IR plus the planned Responses
+// reasoning target as a Responses request body. The upstream model ID
+// replaces the public ingress model.
+func EncodeResponsesRequest(gen *Generation, planned PlannedResponsesReasoning, upstreamModel string) ([]byte, *RouterError) {
 	input, rerr := rencBuildInput(gen)
 	if rerr != nil {
 		return nil, rerr
@@ -89,6 +90,11 @@ func EncodeResponsesRequest(gen *Generation, upstreamModel string) ([]byte, *Rou
 	}
 	if gen.ParallelToolCalls != nil {
 		body["parallel_tool_calls"] = *gen.ParallelToolCalls
+	}
+	if planned.IsPresent() {
+		if effort, ok := planned.Effort(); ok {
+			body["reasoning"] = map[string]any{"effort": effort}
+		}
 	}
 	out, err := json.Marshal(body)
 	if err != nil {

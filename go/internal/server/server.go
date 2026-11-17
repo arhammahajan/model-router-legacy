@@ -578,10 +578,26 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	var modelName string
 	_ = json.Unmarshal(probe["model"], &modelName)
-	model, provider, rerr := s.resolveModel(modelName)
-	if rerr != nil {
-		status = rerr.Status
-		s.writeChatError(w, *rerr)
+	// One pinned snapshot supplies route, provider and canonical
+	// capability facts for the whole request; never repin afterwards.
+	snap := s.reg.Current()
+	rawModel, rawProvider, fault := snap.Resolve(modelName)
+	var model *config.Model
+	var provider *config.Provider
+	var resolveErr *protocol.RouterError
+	switch fault {
+	case router.Found:
+		model, provider = rawModel, rawProvider
+	case router.UnmappedCatalog:
+		resolveErr = &protocol.RouterError{Status: 404, Code: "model_endpoint_unknown",
+			Msg: fmt.Sprintf("Model %q is listed by the catalog but its endpoint compatibility is unknown. Configure catalog.model_providers or an explicit [[models]] route after reviewing the provider endpoint.", modelName)}
+	default:
+		resolveErr = &protocol.RouterError{Status: 404, Code: "model_not_found",
+			Msg: fmt.Sprintf("Model %q is not served by this router", modelName)}
+	}
+	if resolveErr != nil {
+		status = resolveErr.Status
+		s.writeChatError(w, *resolveErr)
 		return
 	}
 	dest := model.EffectiveDialect(provider)
@@ -601,7 +617,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if dest == config.DialectOpenAIResponses {
-		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, effBody, sess)
+		status = s.serveChatToResponses(w, r.WithContext(ctx), provider, model, effBody, sess, snap)
 		return
 	}
 	if dest == config.DialectGemini {
