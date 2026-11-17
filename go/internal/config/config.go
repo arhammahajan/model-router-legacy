@@ -30,7 +30,6 @@ import (
 
 	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/endpoint"
-	"github.com/pelletier/go-toml/v2"
 )
 
 // Dialects spoken by upstreams and ingress endpoints.
@@ -206,33 +205,6 @@ func (p *Provider) EffectiveKey() string {
 // IsLossy reports whether the provider opts into diagnosed approximation.
 func (p *Provider) IsLossy() bool { return p.Lossy }
 
-// Load reads, parses and validates path.
-//
-// Order of operations (mirroring the Python baseline): default credential
-// files are loaded first (existing environment wins), the file is parsed as
-// TOML, then ${ENV_VAR} expansion applies to parsed string values, then the
-// strict schema validates. Missing/empty variables are startup errors naming
-// the variable, never its value.
-func Load(path string) (*Config, error) {
-	loadDefaultCredentials()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
-	}
-	var doc map[string]any
-	if err := toml.Unmarshal(raw, &doc); err != nil {
-		// go-toml errors name keys/positions, never values.
-		return nil, fmt.Errorf("config: invalid TOML: %v", err)
-	}
-	if doc == nil {
-		doc = map[string]any{}
-	}
-	if err := expandEnvValues(doc, "config"); err != nil {
-		return nil, err
-	}
-	return buildConfig(doc)
-}
-
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // expandEnvValues applies ${ENV_VAR} substitution to every string value in
@@ -300,75 +272,7 @@ func expandString(s, where string) (string, error) {
 	return out, nil
 }
 
-// --- credential files ---
-
-var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// cutInlineComment strips a trailing ` # comment` (any whitespace before
-// `#`), mirroring the baseline. A `#` without preceding whitespace is kept.
-func cutInlineComment(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '#' && i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
-			return strings.TrimRight(s[:i], " \t")
-		}
-	}
-	return s
-}
-
-// defaultEnvFiles mirrors the Python baseline: ~/.config/ai/credentials.env
-// (or $XDG_CONFIG_HOME/ai/credentials.env) is loaded automatically; existing
-// environment variables win.
-func defaultEnvFiles() []string {
-	var out []string
-	seen := map[string]bool{}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		p := filepath.Join(xdg, "ai", "credentials.env")
-		seen[p] = true
-		out = append(out, p)
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		p := filepath.Join(home, ".config", "ai", "credentials.env")
-		if !seen[p] {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func loadDefaultCredentials() {
-	for _, path := range defaultEnvFiles() {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			// Optional leading `export`, exactly like the baseline.
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-			key, raw, found := strings.Cut(line, "=")
-			key = strings.TrimSpace(key)
-			if !found || !envKeyPattern.MatchString(key) {
-				continue // malformed lines are skipped, like the baseline
-			}
-			value := strings.TrimSpace(raw)
-			if len(value) >= 2 && value[0] == value[len(value)-1] &&
-				(value[0] == '\'' || value[0] == '"') {
-				value = value[1 : len(value)-1]
-			} else {
-				value = cutInlineComment(value)
-			}
-			if _, exists := os.LookupEnv(key); !exists {
-				_ = os.Setenv(key, value)
-			}
-		}
-	}
-}
-
-// --- strict decoding helpers over the TOML-decoded document ---
+// --- strict decoding helpers over the decoded document ---
 //
 // go-toml decodes integers as int64, floats as float64, booleans as bool,
 // strings as string, arrays as []any and tables as map[string]any. The
@@ -1046,7 +950,7 @@ func litellmKwargsHint(where, key string) string {
 
 func fillLitellmKwargs(p *Provider, t map[string]any, where string) error {
 	v, ok := t["litellm_kwargs"]
-	if !ok {
+	if !ok || v == nil {
 		return nil
 	}
 	tab, ok := asTable(v)
@@ -1364,6 +1268,9 @@ func resolveCredential(where string, keys map[string]any) (string, error) {
 		}
 	}
 	if v, ok := keys["api_key"]; ok {
+		if v == nil {
+			return "", fmt.Errorf("%s: 'api_key' cannot be null; omit it for an unauthenticated upstream", where)
+		}
 		s, ok := asString(v)
 		if !ok {
 			return "", fmt.Errorf("%s: 'api_key' must be a string (omit it for an unauthenticated upstream)", where)
@@ -1498,6 +1405,9 @@ func fillModel(i int, m map[string]any, providers map[string]*Provider) (*Model,
 		}
 	}
 	if v, ok := m["metadata"]; ok {
+		if v == nil {
+			return model, nil
+		}
 		tab, ok := asTable(v)
 		if !ok {
 			return nil, fmt.Errorf("%s: 'metadata' must be a table", where)

@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,23 +34,63 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+type stringSlice []string
+
+func (s *stringSlice) String() string { return strings.Join(*s, ",") }
+
+func (s *stringSlice) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func findDefaultConfig() (string, bool, bool) {
+	for _, name := range []string{
+		"router.toml",
+		"router.json",
+		"config.toml",
+		"config.json",
+		"router.yaml",
+		"config.yaml",
+	} {
+		if st, err := os.Stat(name); err == nil && !st.IsDir() {
+			lower := strings.ToLower(name)
+			if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+				return name, true, true
+			}
+			return name, true, false
+		}
+	}
+	return "", false, false
+}
+
 func run(args []string) int {
 	fs := flag.NewFlagSet("model-router", flag.ContinueOnError)
-	cfgPath := fs.String("config", "router.toml", "path to router.toml")
+	cfgPath := fs.String("config", "", "path to router.toml")
+	cfgAlias := fs.String("c", "", "alias of --config")
 	hostOverride := fs.String("host", "", "override server.host")
 	portOverride := fs.Int("port", 0, "override server.port")
+	var apiKeys stringSlice
+	fs.Var(&apiKeys, "api-key", "Require this router API key (repeatable). Overrides config.")
+	var envFiles stringSlice
+	fs.Var(&envFiles, "env-file", "Load KEY=value credentials from this file before reading the config (repeatable). Existing environment variables win.")
+	noDefaultEnv := fs.Bool("no-default-env", false, "Do not auto-load ~/.config/ai/credentials.env")
 	validate := fs.Bool("validate-config", false, "validate configuration and exit")
 	checkReady := fs.Bool("check-readiness", false, "validate configuration and route availability and exit")
 	checkAlias := fs.Bool("check", false, "alias of --check-readiness")
 	offline := fs.Bool("offline", false, "forbid network work (only with --validate-config or --check-readiness)")
 	showVersion := fs.Bool("version", false, "print version and exit")
+	verbose := fs.Bool("verbose", false, "Enable router debug logs (no dependency body logging)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: model-router [--config PATH] [--validate-config] [--check-readiness] [--version]\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return 2
 	}
+	_ = verbose
 	if *showVersion {
 		fmt.Println("model-router-go", server.BuildVersion)
 		return 0
@@ -64,13 +105,37 @@ func run(args []string) int {
 		fs.Usage()
 		return 2
 	}
-	cfg, err := config.Load(*cfgPath)
+	resolved := *cfgPath
+	if resolved == "" {
+		resolved = *cfgAlias
+	}
+	if resolved == "" {
+		def, found, isYAML := findDefaultConfig()
+		if !found {
+			fmt.Fprintf(os.Stderr, "model-router: No config found; pass --config /path/to/router.toml\n")
+			return 2
+		}
+		if isYAML {
+			fmt.Fprintf(os.Stderr, "model-router: YAML configs need PyYAML. use TOML/JSON: %s\n", def)
+			return 2
+		}
+		resolved = def
+	}
+	cfg, err := config.LoadWithOptions(resolved, config.LoadOptions{
+		NoDefaultEnv: *noDefaultEnv,
+		EnvFiles:     []string(envFiles),
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "model-router: %v\n", err)
 		return 2
 	}
 	if *hostOverride != "" {
-		cfg.Server.Host = *hostOverride
+		trimmed := strings.TrimSpace(*hostOverride)
+		if trimmed == "" {
+			fmt.Fprintf(os.Stderr, "model-router: --host must be a non-empty string\n")
+			return 2
+		}
+		cfg.Server.Host = trimmed
 	}
 	if *portOverride != 0 {
 		if *portOverride < 1 || *portOverride > 65535 {
@@ -78,6 +143,34 @@ func run(args []string) int {
 			return 2
 		}
 		cfg.Server.Port = *portOverride
+	}
+	if len(apiKeys) > 0 {
+		trimmed := make([]string, 0, len(apiKeys))
+		for _, k := range apiKeys {
+			t := strings.TrimSpace(k)
+			if t == "" {
+				fmt.Fprintf(os.Stderr, "model-router: --api-key must be a non-empty string\n")
+				return 2
+			}
+			trimmed = append(trimmed, t)
+		}
+		seen := map[string]bool{}
+		deduped := trimmed[:0]
+		for _, k := range trimmed {
+			if !seen[k] {
+				seen[k] = true
+				deduped = append(deduped, k)
+			}
+		}
+		cfg.Server.APIKeys = deduped
+		cfg.Server.AuthMode = "required"
+		if cfg.Server.BearerSessionCompat {
+			fmt.Fprintf(os.Stderr, "model-router: server.bearer_session_compat requires unauthenticated client access\n")
+			return 2
+		}
+	} else if cfg.Server.BearerSessionCompat && len(cfg.Server.APIKeys) > 0 {
+		fmt.Fprintf(os.Stderr, "model-router: server.bearer_session_compat requires unauthenticated client access\n")
+		return 2
 	}
 	if *validate {
 		// No App/probes/network/cache I/O: config validation only.
