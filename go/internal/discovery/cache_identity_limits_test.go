@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/model-router/model-router-go/internal/config"
@@ -108,16 +107,26 @@ func TestLimitsRouteOnlyEncoding(t *testing.T) {
 	if !ok {
 		t.Fatal("encode must succeed")
 	}
-	text := string(payload)
-	if strings.Contains(text, "99") || strings.Contains(text, "context_window") || strings.Contains(text, "limit_overrides") {
-		t.Fatalf("route-only file must not persist facts/keys/limits: %s", text)
+	var doc struct {
+		Identity string                                `json:"identity"`
+		Llama    map[string]map[string]json.RawMessage `json:"llama"`
 	}
-	var doc map[string]any
 	if err := json.Unmarshal(payload, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc["identity"] != store.identity {
+	if doc.Identity != store.identity {
 		t.Fatal("encoded identity must match the store fingerprint")
+	}
+	unit := doc.Llama["0"]
+	if len(doc.Llama) != 1 || len(unit) != 2 || unit["succeeded_at"] == nil {
+		t.Fatalf("llama cache unit must contain only models and succeeded_at: %s", payload)
+	}
+	var models []map[string]json.RawMessage
+	if err := json.Unmarshal(unit["models"], &models); err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || len(models[0]) != 2 || string(models[0]["id"]) != `"m1"` || string(models[0]["aliases"]) != "[]" {
+		t.Fatalf("route-only file must contain only model IDs and aliases: %s", payload)
 	}
 	if err := os.WriteFile(cfg.DiscoveryCache.Path, payload, 0o600); err != nil {
 		t.Fatal(err)
