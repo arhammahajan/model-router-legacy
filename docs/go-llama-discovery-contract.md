@@ -1,7 +1,7 @@
 # Go Llama-Discovery Contract (M4-llama slice)
 
-Status: reviewed implementation contract, no code. Base `80b5a8b` plus root API corrections.
-Owns only this file. Creates no other files; changes no other docs/tasks/config/tests.
+Status: implemented; independent boundary review in progress. The contract was
+frozen at `047b97c`; runtime integration starts at `861d2d0`.
 Persistence (`[discovery_cache]`), capability/limit enrichment, full model shapes,
 diagnostics detail, per-route `dialect`, `bearer_session_compat` stay deferred with
 startup rejection preserved.
@@ -186,7 +186,8 @@ Behavior: parallel per-server probes under a bounded semaphore
 timeout context covering its complete health/models/props probe, not just one
 GET's Client.Timeout. The fleet has no separate shared bound
 that cancels later waves when the first eight use one interval: the finite sweep is
-`waves=ceil(n/workers)` and a startup fleet bound (when used) covers all waves;
+`waves=ceil(n/workers)` and a startup fleet bound (when used) covers all waves
+plus one second for scheduling/publication, saturating at the largest duration;
 explicit `ctx` cancellation still stops everything promptly. Per-server result or
 value-free error; retain previous good routes per unreachable server (stale kept);
 publish one validated `LlamaLayer` via `PublishLlama`; backoff uses the shared math;

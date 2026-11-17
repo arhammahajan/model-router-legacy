@@ -129,10 +129,12 @@ Architecture correction (priority before further feature expansion):
   listing rows. Typed per-server states distinguish initial failure, successful
   empty discovery, and stale retained routes.
 - [ ] Implement llama discovery and transactional catalog+llama publication;
-  implementation is delegated in an isolated worktree. The 23 independent
-  external contracts are integrated in their red phase: current Go rejects
-  `[llama_cpp]` before probing; runner units remain 78/78 green. No llama runtime
-  support is claimed yet. Persistence follows.
+  implementation and 23 independent external contracts are integrated.
+  First combined external run passes 298/298; root corrected losing-row alias
+  publication, case-insensitive header precedence, fleet deadline races, and
+  retained worker state on rejected publication. Full nine-package race tests
+  pass after these corrections. Independent boundary review is in progress;
+  persistence follows.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

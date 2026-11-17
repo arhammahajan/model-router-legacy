@@ -171,7 +171,7 @@ base remains unchanged for token-count capability checks.
 
 Other legacy kwargs, including credentials, retries, and SDK controls, remain
 startup errors with migration hints. Other unsupported
-tables (`[llama_cpp]`, `[discovery_cache]`, `[capabilities.*]`, …)
+tables (`[discovery_cache]`, `[capabilities.*]`, …)
 and unknown keys also fail startup rather than being silently ignored.
 
 `[catalog]` supports `url`, trusted fetch-only `headers`, `timeout` (default 30s),
@@ -195,6 +195,29 @@ staleness does not remove usable routes. `--validate-config` remains offline;
 keeps the current 0/1 exit shapes. Shutdown closes admission, cancels/joins the
 worker, drains active requests within the existing bound, and closes idle pools.
 The catalog-only slice is integrated and independently reviewed.
+
+`[llama_cpp]` now supports configured `servers`/`ports`, trusted global and
+server headers and credentials, `prefix`, `aliases`, `compatibility` (`strict`
+or `lossy`), probe `timeout` (default 2s), and `refresh_seconds` (default 30s).
+Llama-only configurations need no static providers. Each server is probed at
+`/health`, `/v1/models`, and optional `/props?autoload=false`; every valid model
+ID is eligible regardless of load status. Canonical rows precede aliases within
+each server; aliases resolve without adding listing rows. Explicit reservations
+win over llama routes, which win over catalog routes.
+
+Generated providers use trusted configuration, Chat endpoints, and the existing
+600s generation timeout; the probe timeout is separate. Trusted server headers
+override global headers case-insensitively and apply to generation too. A first
+failed probe does not activate dynamic routing; a successful empty list does.
+Later failures retain routes but exclude the unreachable provider from readiness.
+Listing metadata is the row's metadata mapping, with no inferred capabilities.
+Explicit `context_fallback` and non-empty `limit_overrides` remain startup errors.
+
+Startup and CLI readiness refresh catalog then llama. The fixed pool probes at
+most eight llama servers concurrently under whole-probe deadlines; the fleet
+bound covers all waves plus scheduling overhead. Both sources publish complete
+snapshots without overwriting each other's layer. Shutdown cancels and joins
+both workers. The llama slice is integrated; independent review is in progress.
 
 ## Translation scope (Chat ↔ Anthropic)
 
@@ -698,7 +721,7 @@ no provider-opaque ids or signatures beyond exact preservation of supplied
 call ids, no thought controls), translated responses carry the public model
 name as the downstream model identifier (not native ids), and only the
 reviewed harness paths are covered — no full-feature-matrix or production
-validation is claimed. Also deferred: llama discovery and persistence;
+validation is claimed. Also deferred: discovery persistence;
 bearer-session harness compatibility; reasoning and media/tool variants beyond ordinary function
 tools; search replacement and the harness-native tool matrix; full CLI
 parity. The M4.1 static snapshot, disabled-reserved routes, model-list auth,
@@ -706,7 +729,8 @@ and usable readiness rule are integrated.
 Snapshots copy their inputs and returned route data; all ingress uses the
 same resolver. Fifteen independent external M4.1 contracts pass.
 Diagnostics stays deferred to preserve the Python schema. Catalog refresh and
-immutable publication are integrated; llama discovery remains deferred.
+immutable publication are integrated; llama discovery is integrated with its
+independent boundary review in progress.
 Provider session affinity is integrated;
 all 22 independent affinity contracts pass. CLI readiness still uses
 the current exit codes 0/1 rather than Python's full 0/3/4 contract.
@@ -729,10 +753,11 @@ python3 conformance/run.py --backend go --go-bin /tmp/model-router-go  # runner 
 python3 conformance/test_run.py                          # 78 runner tests
 ```
 
-The runner reports 275 accepted external cases and remains the source of the
+The runner reports 298 passing external cases and remains the source of the
 count. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
-legacy provider headers/aliases, and catalog routing. It also passes 78 runner
+legacy provider headers/aliases, catalog routing, and llama discovery. The llama
+slice's independent boundary review is in progress. It also passes 78 runner
 unit tests, fresh Go race tests, build, vet and formatting checks. The final
 30 Anthropic↔Gemini contracts are integrated and routed (commits 223d3a9+ff183b2,
 corrected codecs 5a5c975, contracts 2e8f5e3+968143b+cdbfdd3). Reviewed coverage

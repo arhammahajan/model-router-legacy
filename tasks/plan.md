@@ -223,12 +223,13 @@ full nine-package race tests pass. Independent catalog review is accepted with
 its one dynamic-ID whitespace finding corrected. The llama contract is now
 reviewed, including trusted generated providers, typed per-server activation and
 reachability, and transactional publication preserving concurrent source layers.
-Implementation is delegated in an isolated worktree; 23 independent llama
-contracts are integrated in their red phase, blocked at current Go startup
-rejection of `[llama_cpp]`. No llama runtime support is claimed yet. Persistence
-remains separate.
-The current accepted suite is
-275 external cases plus 78 runner units; the
+Implementation and 23 independent llama contracts are integrated. The first
+combined external run passes 298/298. Root corrections cover losing-row aliases,
+case-insensitive trusted headers, fleet deadlines, and worker-state rollback;
+the full nine-package race suite passes afterward. Independent boundary review
+is in progress. Persistence remains separate.
+The current suite passes 298 external cases plus 78 runner units, including the
+llama slice under independent review; the
 runner remains the source of truth for totals.
 
 Milestone 5 — tool expansion (reviewed harness-native tool matrix per ingress×destination;
