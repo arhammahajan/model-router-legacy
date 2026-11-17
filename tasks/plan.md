@@ -282,8 +282,9 @@ do not advertise Go's still-unimplemented effort conversion.
 Go review timestamps render epoch seconds instead of Python's bundled ISO text,
 preserving the observation instant and TTL.
 The request-reasoning contract is frozen in `docs/go-request-reasoning-contract.md`.
-The next runtime unit is Chat-to-Responses named effort through closed request
-controls, canonical capability checks, and actual target wire encoding. Native
+Chat-to-Responses named effort is integrated through closed request controls,
+canonical capability checks, and actual target wire encoding. Full race and
+runner tests pass; external acceptance and independent review are pending. Native
 llama mutation, other target mappings, and compatibility admission follow separately.
 Full M4 parity remains incomplete.
 The accepted baseline passes 399 external cases plus 78 runner units; the

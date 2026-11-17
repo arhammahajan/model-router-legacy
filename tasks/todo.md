@@ -205,8 +205,10 @@ Architecture correction (priority before further feature expansion):
 - [x] Freeze typed request reasoning controls and exact loss-planning contract
   (`docs/go-request-reasoning-contract.md`): closed controls, typed target plans,
   same-snapshot capabilities; native passthrough and private output-state refusals stay unchanged.
-- [ ] Implement the first request-reasoning vertical: Chat -> Responses named
+- [x] Integrate the first request-reasoning vertical: Chat -> Responses named
   effort, canonical capability checks, exact wire emission, and replaced-loss deletion.
+  Thirteen independent wire contracts integrated; full race (11 packages), vet,
+  and 78 runner units pass. External acceptance and independent review pending.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)
