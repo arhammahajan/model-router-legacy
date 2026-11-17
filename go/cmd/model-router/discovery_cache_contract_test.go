@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // Route-only discovery cache contract (M4 slice, go-discovery-persistence-contract).
@@ -345,7 +344,8 @@ func TestDiscoveryCacheContractValidateConfigNoIO(t *testing.T) {
 		t.Fatalf("validate must not create cache file")
 	}
 	// Closed-port catalog + validate with live URL configured: no probe.
-	cfg2 := dccWriteCfg(t, srv.URL, nil, filepath.Join(t.TempDir(), "v2.json"), "")
+	cache2 := filepath.Join(t.TempDir(), "v2.json")
+	cfg2 := dccWriteCfg(t, srv.URL, nil, cache2, "")
 	before := hits.Load()
 	if code := run([]string{"--config", cfg2, "--validate-config"}); code != 0 {
 		t.Fatalf("validate must exit 0, got %d", code)
@@ -353,8 +353,8 @@ func TestDiscoveryCacheContractValidateConfigNoIO(t *testing.T) {
 	if hits.Load() != before {
 		t.Fatalf("validate must not probe catalog")
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(cfg2), "v2.json")); !os.IsNotExist(err) {
-		// cache path is elsewhere; just ensure no stray file next to cfg
+	if _, err := os.Stat(cache2); !os.IsNotExist(err) {
+		t.Fatal("validate must not create the configured cache file")
 	}
 }
 
@@ -375,7 +375,6 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 		}
 		return c, cp, h
 	}
-	_ = time.Now // keep time import if unused in future edits
 	mutate := func(t *testing.T, cachePath string, fn func(m map[string]any)) {
 		t.Helper()
 		m := dccReadCache(t, cachePath)
@@ -410,19 +409,6 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 		healthy.Store(true)
 		srv := dccCatalogSrv(t, &hits, &payload, &healthy)
 		defer srv.Close()
-		base := "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n[retry]\nmax_attempts = 1\n"
-		mk := func(keyLine string) string {
-			body := base + "[providers.up]\ndialect = \"anthropic\"\nbase_url = \"http://127.0.0.1:9\"\n" + keyLine
-			body += "[catalog]\nurl = " + fmt.Sprintf("%q", srv.URL) + "\ntimeout = 1\nrefresh_seconds = 0\n[catalog.model_providers]\n\"cat-a\" = \"up\"\n"
-			cp := filepath.Join(t.TempDir(), "dc.json")
-			body += "[discovery_cache]\npath = " + fmt.Sprintf("%q", cp) + "\nmax_age_seconds = 3600\n"
-			p := filepath.Join(t.TempDir(), "router.toml")
-			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return p
-		}
-		_ = mk
 		cp := filepath.Join(t.TempDir(), "dc.json")
 		cfgA := dccWriteCfg(t, srv.URL, nil, cp, "")
 		// Inject a credential into the provider after seeding by rewriting cfg.
@@ -430,7 +416,10 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 			t.Fatalf("seed must exit 0, got %d", code)
 		}
 		// Rewrite same cfg but with an api_key (rotation changes identity).
-		raw, _ := os.ReadFile(cfgA)
+		raw, err := os.ReadFile(cfgA)
+		if err != nil {
+			t.Fatal(err)
+		}
 		rotated := strings.Replace(string(raw),
 			"base_url = \"http://127.0.0.1:9\"",
 			"base_url = \"http://127.0.0.1:9\"\napi_key = \"rotated-secret-001\"", 1)
@@ -438,27 +427,8 @@ func TestDiscoveryCacheContractInvalidCachesIgnored(t *testing.T) {
 		if err := os.WriteFile(cfgB, []byte(rotated), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Point rotated cfg at the same cache file.
-		rawB, _ := os.ReadFile(cfgB)
-		_ = rawB
-		// dccWriteCfg already fixed cp; cfgB has a different TempDir path for cache,
-		// so patch it to reuse cp.
-		b2, _ := os.ReadFile(cfgB)
-		lines := strings.Replace(string(b2), filepath.Base(cp), filepath.Base(cp), 1)
-		_ = lines
-		// Simplest: copy cp content expectation by rewriting cache path line.
-		// Rebuild cfgB manually with same cp.
-		var b strings.Builder
-		b.WriteString("[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n[retry]\nmax_attempts = 1\n")
-		b.WriteString("[providers.up]\ndialect = \"anthropic\"\nbase_url = \"http://127.0.0.1:9\"\napi_key = \"rotated-secret-001\"\n")
-		fmt.Fprintf(&b, "[catalog]\nurl = %q\ntimeout = 1\nrefresh_seconds = 0\n[catalog.model_providers]\n\"cat-a\" = \"up\"\n", srv.URL)
-		fmt.Fprintf(&b, "[discovery_cache]\npath = %q\nmax_age_seconds = 3600\n", cp)
-		cfgC := filepath.Join(t.TempDir(), "routerC.toml")
-		if err := os.WriteFile(cfgC, []byte(b.String()), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		healthy.Store(false)
-		if code := run([]string{"--config", cfgC, "--check-readiness"}); code != 1 {
+		if code := run([]string{"--config", cfgB, "--check-readiness"}); code != 1 {
 			t.Fatalf("rotated credential must invalidate cache (->1), got %d", code)
 		}
 	})
@@ -597,11 +567,14 @@ func TestDiscoveryCacheContractPrefixLocalAliasRoundtrip(t *testing.T) {
 		t.Fatalf("cache must exist: %v", err)
 	}
 	s := string(raw)
-	if strings.Contains(s, "p-local-llama") && !strings.Contains(s, `"local"`) {
-		t.Fatalf("cache must store raw upstream id, not renamed: %s", s)
+	if strings.Contains(s, "p-local-llama") || !strings.Contains(s, `"local"`) {
+		t.Fatalf("cache must store raw upstream id local, not renamed: %s", s)
 	}
 	if !strings.Contains(s, `"m1"`) {
 		t.Fatalf("cache must store raw llama id m1: %s", s)
+	}
+	if !strings.Contains(s, `"p-extra"`) {
+		t.Fatalf("cache must preserve the full prefixed alias: %s", s)
 	}
 	for _, leak := range []string{srv.URL} {
 		if strings.Contains(s, leak) {
