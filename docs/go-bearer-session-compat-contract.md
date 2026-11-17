@@ -4,7 +4,8 @@ Status: F1-F8 runtime and 41 independent external contracts are integrated.
 Root regression fixes preserve null message boundaries and validate marked
 Chat content blocks; canonical hashing streams into SHA256 with bounded storage.
 Full 518-case external suite, 78 runner units, eleven-package race suite, vet,
-and formatting pass. Independent runtime review is pending.
+and formatting pass. Independent runtime review found no reachable F1-F8 bugs;
+its five-package regression suite is integrated and race-clean.
 Source: stable Python HEAD via `git show HEAD:model_router/*.py` +
 HEAD:router_metadata/__init__.py only (HEAD:gemini.py stable git-show only,
 never working-tree gemini). No live env/creds/cache/log reads.
@@ -289,4 +290,4 @@ sessions keep affinity, no shared state.
   (terminal Go policy, §6); disabled effort header still stripped;
   byte-identity only for untouched bodies; STALE claims (no capabilities /
   no generation / no Go map) removed by this revision.
-- Open choices: none. Independent runtime review is pending.
+- Open choices: none. Independent runtime review is accepted.

@@ -255,7 +255,8 @@ Architecture correction (priority before further feature expansion):
   ACP canonical hashing streams through bounded storage; marked system merges
   preserve surrogate code units and exact unrelated numbers. Full 518-case
   external suite, 78 runner units, full eleven-package race suite, vet, and
-  formatting pass. Independent runtime review is pending.
+  formatting pass. Independent runtime review found no reachable F1-F8 bugs;
+  its five-package adversarial regressions are integrated and race-clean.
 
 - [x] Slice 1: scaffold (`go/` module, CLI, /livez, /readyz)
 - [x] Slice 2: config subset (parse/validate/reject-unsupported)

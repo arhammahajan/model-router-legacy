@@ -898,7 +898,8 @@ The runner reports 518 passing external cases and remains the source of the
 count. This includes 41 keyless bearer-compatibility contracts. Root regressions
 cover marked-Chat shape/null boundaries, exact surrogate-preserving system
 merges, and streamed canonical session hashing. Independent compatibility
-runtime review is pending. The suite includes native
+runtime review found no reachable issues; its regression tests pass under race
+detection. The suite includes native
 and translated protocol contracts, static registry, affinity, response/event IR,
 legacy provider headers/aliases, catalog routing, llama discovery, diagnostics,
 explicit route dialect overrides, and canonical capability listing/overrides.
