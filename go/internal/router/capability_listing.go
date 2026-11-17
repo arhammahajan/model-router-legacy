@@ -9,8 +9,16 @@
 package router
 
 import (
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 )
+
+// CapabilityOverrides returns copied operator facts from this pinned snapshot.
+func (s *Snapshot) CapabilityOverrides(name string) map[string]any {
+	return capability.CloneOverrides(map[string]map[string]any{
+		name: s.capabilityOverrides[name],
+	})[name]
+}
 
 // ListedModel is one canonical listing row with its provider and source.
 type ListedModel struct {

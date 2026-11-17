@@ -101,6 +101,19 @@ func ValidateOverrides(raw any) (map[string]map[string]any, error) {
 	return result, nil
 }
 
+// CloneOverrides copies validated overrides across the snapshot ownership boundary.
+func CloneOverrides(values map[string]map[string]any) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(values))
+	for name, fields := range values {
+		cp := make(map[string]any, len(fields))
+		for path, value := range fields {
+			cp[path] = copyAny(value)
+		}
+		out[name] = cp
+	}
+	return out
+}
+
 // ApplyOverrides ports router_metadata.apply_overrides.
 func ApplyOverrides(c *Contract, values map[string]any) {
 	keys := make([]string, 0, len(values))

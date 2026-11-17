@@ -446,7 +446,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	for _, lm := range snap.ListedModels() {
 		effDialect := lm.Model.EffectiveDialect(lm.Provider)
 		base := capability.Empty(effDialect)
-		overrides := s.cfg.CapabilityOverrides[lm.Model.Name]
+		overrides := snap.CapabilityOverrides(lm.Model.Name)
 		var discovery map[string]any
 		switch lm.Source {
 		case "llama":

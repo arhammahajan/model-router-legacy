@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/catalog"
 	"github.com/model-router/model-router-go/internal/config"
 )
@@ -27,6 +28,7 @@ import (
 // Alias totals are pinned for readiness/provider counts, which count
 // effective named map keys including aliases.
 type Snapshot struct {
+	capabilityOverrides map[string]map[string]any
 	// index resolves explicit public name or alias -> models position.
 	index map[string]int
 	// models holds all explicit routes in config order (enabled and
@@ -80,18 +82,19 @@ type Snapshot struct {
 // the source config cannot alter the snapshot.
 func New(cfg *config.Config) *Snapshot {
 	s := &Snapshot{
-		index:           make(map[string]int, len(cfg.Models)*2),
-		providers:       make(map[string]*config.Provider, len(cfg.Providers)),
-		allowDynamic:    cfg.Server.AllowDynamicRoutes,
-		llamaIndex:      map[string]int{},
-		unreachable:     map[string]struct{}{},
-		catalogIndex:    map[string]int{},
-		unmapped:        map[string]struct{}{},
-		llamaServers:    map[string]ServerEvent{},
-		llamaProviders:  map[string]struct{}{},
-		explicitAliases: map[string]int{},
-		llamaAliases:    map[string]int{},
-		llamaAt:         map[string]Wall{},
+		capabilityOverrides: capability.CloneOverrides(cfg.CapabilityOverrides),
+		index:               make(map[string]int, len(cfg.Models)*2),
+		providers:           make(map[string]*config.Provider, len(cfg.Providers)),
+		allowDynamic:        cfg.Server.AllowDynamicRoutes,
+		llamaIndex:          map[string]int{},
+		unreachable:         map[string]struct{}{},
+		catalogIndex:        map[string]int{},
+		unmapped:            map[string]struct{}{},
+		llamaServers:        map[string]ServerEvent{},
+		llamaProviders:      map[string]struct{}{},
+		explicitAliases:     map[string]int{},
+		llamaAliases:        map[string]int{},
+		llamaAt:             map[string]Wall{},
 	}
 	for name, p := range cfg.Providers {
 		s.providers[name] = copyProvider(p)
