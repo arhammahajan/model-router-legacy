@@ -34,12 +34,19 @@ func newAnthropicMessageID() string {
 // terminal are the same HTTP body's unread remainder (body closed, never
 // another generation). Truncation, missing usage, duplicate markers, or
 // unrepresentable events fail without a synthetic success marker.
+//
+// Lossy compatibility (AllowPrivateReasoningDrop true) drops substantive
+// delta.reasoning_content and the known gateway usage extensions
+// (cost, opencode) at decode, and projects the Chat-source reasoning
+// breakdown for Anthropic (aggregate output_tokens preserved). False keeps
+// the strict 502s. Responses/Gemini accounting unchanged.
 type ChatToAnthropicSSETranslator struct {
 	PublicModel string
 	Limits      Limits
 	// AllowPrivateReasoningDrop drops substantive provider-private
-	// delta.reasoning_content (lossy compatibility). False keeps the
-	// strict 502. Absent/null/empty is exact in both modes.
+	// delta.reasoning_content and the known gateway usage extensions
+	// (lossy compatibility), and projects Chat reasoning for Anthropic.
+	// False keeps the strict 502. Absent/null/empty is exact in both modes.
 	AllowPrivateReasoningDrop bool
 }
 
@@ -49,6 +56,6 @@ type ChatToAnthropicSSETranslator struct {
 func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
 	dec := NewChatStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
-	enc := NewAnthropicEventEncoder(t.PublicModel, t.Limits)
+	enc := NewAnthropicEventEncoderWithPolicy(t.PublicModel, t.Limits, t.AllowPrivateReasoningDrop)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
 }

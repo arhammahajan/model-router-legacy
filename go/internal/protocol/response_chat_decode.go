@@ -58,9 +58,11 @@ func DecodeChatResponse(raw []byte, lim Limits) (Response, *RouterError) {
 }
 
 // DecodeChatResponseWithPolicy parses one Chat complete response with
-// narrow private-reasoning policy: allowPrivateDrop drops substantive
-// reasoning_content, false keeps the strict 502. Absent/null/empty is
-// exact in both modes; malformed is 502 in both modes.
+// narrow lossy compatibility policy: allowPrivateDrop drops substantive
+// reasoning_content and, when true, also drops the known gateway usage
+// extensions (usage.cost, usage.opencode with its closed billing/tokens
+// shape) after bounded validation. False keeps the strict 502 for both.
+// Absent/null/empty is exact in both modes.
 func DecodeChatResponseWithPolicy(raw []byte, lim Limits, allowPrivateDrop bool) (Response, *RouterError) {
 	return decodeChatResponse(raw, lim, allowPrivateDrop)
 }
@@ -126,7 +128,7 @@ func decodeChatResponse(raw []byte, lim Limits, allowPrivateDrop bool) (Response
 	if !ok || isNull(rawUsage) {
 		return Response{}, bad
 	}
-	buckets, rerr := parseChatUsageBuckets(rawUsage)
+	buckets, rerr := parseChatUsageBucketsWithPolicy(rawUsage, lim, allowPrivateDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -416,7 +418,24 @@ func decodeChatAssistantMessageWithPolicy(choiceRaw json.RawMessage, lim Limits,
 // closed here because no target renders them; target-divergent shares
 // (cached, cache_write, reasoning, text) are carried for the target
 // gate. Zero known buckets are harmless everywhere.
+//
+// Strict: unknown top-level members (cost, opencode) fail closed.
+// Lossy (parseChatUsageBucketsWithPolicy with allowLossy true) drops the
+// two known gateway members after bounded validation; all other unknown
+// or nonzero unmapped members still fail.
 func parseChatUsageBuckets(raw json.RawMessage) (chatUsageBuckets, *RouterError) {
+	return parseChatUsageBucketsWithPolicy(raw, DefaultLimits(), false)
+}
+
+// parseChatUsageBucketsWithPolicy validates one Chat usage object with
+// narrow gateway policy: allowLossy drops the known DeepSeek-class gateway
+// extensions (usage.cost, usage.opencode with its closed billing/tokens
+// shape) after bounded validation; false keeps the strict 502. Gateway
+// bytes are dropped, never carried: authoritative top scalar equations
+// still govern, with no reliance on optional gateway accounting. Nonzero
+// media shares and any other unknown members fail in both modes with
+// value-free paths.
+func parseChatUsageBucketsWithPolicy(raw json.RawMessage, lim Limits, allowLossy bool) (chatUsageBuckets, *RouterError) {
 	var b chatUsageBuckets
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
@@ -426,9 +445,26 @@ func parseChatUsageBuckets(raw json.RawMessage) (chatUsageBuckets, *RouterError)
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"prompt_tokens": true, "completion_tokens": true, "total_tokens": true,
 		"prompt_tokens_details": true, "completion_tokens_details": true,
+		"cost": allowLossy, "opencode": allowLossy,
 	}, "response.usage")
 	if rerr != nil {
 		return b, rerr
+	}
+	// Lossy gateway drop: validated then discarded. Strict never reaches
+	// here because the allowlist above rejects the members.
+	if allowLossy {
+		var rawCost, rawOpencode json.RawMessage
+		if v, ok := obj["cost"]; ok {
+			rawCost = v
+		}
+		if v, ok := obj["opencode"]; ok {
+			rawOpencode = v
+		}
+		if len(rawCost) != 0 || len(rawOpencode) != 0 {
+			if rerr := validateChatGatewayUsage(rawCost, rawOpencode, lim); rerr != nil {
+				return b, rerr
+			}
+		}
 	}
 	for _, k := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 		rawN, ok := obj[k]

@@ -303,8 +303,10 @@ func TranslateChatJSONToResponsesWithPlan(raw []byte, publicModel string, lim Li
 }
 
 // TranslateChatJSONToResponsesWithPlanAndPolicy decodes one Chat
-// response with narrow private-reasoning policy (allowPrivateDrop drops
-// substantive reasoning_content) and renders the Responses envelope.
+// response with narrow lossy compatibility policy (allowPrivateDrop drops
+// substantive reasoning_content and the known gateway usage extensions)
+// and renders the Responses envelope. Reasoning accounting still travels
+// natively.
 func TranslateChatJSONToResponsesWithPlanAndPolicy(raw []byte, publicModel string, lim Limits, plan *ToolPlan, allowPrivateDrop bool) ([]byte, *RouterError) {
 	resp, rerr := DecodeChatResponseWithPolicy(raw, lim, allowPrivateDrop)
 	if rerr != nil {

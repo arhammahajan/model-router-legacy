@@ -26,6 +26,10 @@
 //     are untouched. Dropped bytes are never buffered, never emitted
 //     as TextFragment, never added to usage, and never used to invent
 //     tool or continuation state.
+//   - The same lossy flag also drops the known gateway usage extensions
+//     (usage.cost, usage.opencode) after bounded validation; see
+//     response_chat_usage_gateway.go. Gateway bytes never enter the IR
+//     and never affect authoritative totals.
 //   - Terminal gating is unchanged: finish plus authoritative usage
 //     plus [DONE] remain required; truncation or contradictory state
 //     never becomes a synthetic success.

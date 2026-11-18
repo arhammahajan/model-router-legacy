@@ -23,7 +23,17 @@ import (
 // EncodeAnthropicResponse renders a source-validated canonical Response
 // as an Anthropic Messages response for the public model name.
 func EncodeAnthropicResponse(resp Response, publicModel string) ([]byte, *RouterError) {
-	if rerr := CheckRepresentable(resp, DialectAnthropic); rerr != nil {
+	return EncodeAnthropicResponseWithPolicy(resp, publicModel, false)
+}
+
+// EncodeAnthropicResponseWithPolicy renders a source-validated Response
+// as Anthropic Messages with narrow lossy policy:
+// allowChatReasoningDrop drops the Chat-source scalar reasoning breakdown
+// for Anthropic, preserving aggregate output_tokens (output_tokens stays
+// completion). Responses/Gemini reasoning and strict Anthropic are
+// unchanged; only source==Chat with dest==Anthropic is affected.
+func EncodeAnthropicResponseWithPolicy(resp Response, publicModel string, allowChatReasoningDrop bool) ([]byte, *RouterError) {
+	if rerr := CheckRepresentableWithPolicy(resp, DialectAnthropic, allowChatReasoningDrop); rerr != nil {
 		return nil, rerr
 	}
 	stop, rerr := anthropicResponseStop(resp)
@@ -195,12 +205,15 @@ func TranslateChatJSONToAnthropic(raw []byte, publicModel string, lim Limits) ([
 }
 
 // TranslateChatJSONToAnthropicWithPolicy converts one Chat response
-// with narrow private-reasoning policy: allowPrivateDrop drops
-// substantive reasoning_content, false keeps the strict 502.
+// with narrow lossy compatibility policy: allowPrivateDrop drops
+// substantive reasoning_content at decode, drops the known gateway usage
+// extensions (cost, opencode) after validation, and projects the
+// Chat-source reasoning breakdown for Anthropic (aggregate output_tokens
+// preserved). False keeps the strict 502s.
 func TranslateChatJSONToAnthropicWithPolicy(raw []byte, publicModel string, lim Limits, allowPrivateDrop bool) ([]byte, *RouterError) {
 	resp, rerr := DecodeChatResponseWithPolicy(raw, lim, allowPrivateDrop)
 	if rerr != nil {
 		return nil, rerr
 	}
-	return EncodeAnthropicResponse(resp, publicModel)
+	return EncodeAnthropicResponseWithPolicy(resp, publicModel, allowPrivateDrop)
 }

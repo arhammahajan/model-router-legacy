@@ -124,8 +124,10 @@ func NewChatStreamDecoder(lim Limits) *ChatStreamDecoder {
 }
 
 // NewChatStreamDecoderWithPolicy creates the Chat source stream decoder
-// with narrow private-reasoning policy: allowPrivateDrop drops
-// substantive delta.reasoning_content, false keeps the strict 502.
+// with narrow lossy compatibility policy: allowPrivateDrop drops
+// substantive delta.reasoning_content and, when true, also drops the known
+// gateway usage extensions (usage.cost, usage.opencode) after bounded
+// validation. False keeps the strict 502 for both.
 func NewChatStreamDecoderWithPolicy(lim Limits, allowPrivateDrop bool) *ChatStreamDecoder {
 	return &ChatStreamDecoder{lim: lim, allowPrivateDrop: allowPrivateDrop, slots: map[int]*chatStreamSlot{}}
 }
@@ -365,7 +367,8 @@ func (d *ChatStreamDecoder) observeEnvelope(top map[string]json.RawMessage) *Rou
 
 // handleUsage validates terminal accounting exactly once, after the finish
 // marker. Buckets are carried with Chat provenance for the target gate; no
-// target-specific refusal lives here.
+// target-specific refusal lives here. Lossy gateway extensions are dropped
+// per the decoder policy (d.allowPrivateDrop).
 func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage) *RouterError {
 	if !d.sawFinish {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent usage before completion"}
@@ -373,7 +376,7 @@ func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage) *RouterError {
 	if d.hasUsage {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent duplicate usage"}
 	}
-	b, rerr := parseChatUsageBuckets(raw)
+	b, rerr := parseChatUsageBucketsWithPolicy(raw, d.lim, d.allowPrivateDrop)
 	if rerr != nil {
 		return rerr
 	}

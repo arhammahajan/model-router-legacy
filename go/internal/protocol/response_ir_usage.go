@@ -318,7 +318,24 @@ func (u ResponseUsage) ValidateAuthoritative() *RouterError {
 // Responses reasoning travels to Chat and Gemini. Likewise a blanket
 // "cache creation refuses in Chat" rule is wrong: Anthropic creation
 // counts into the Chat prompt today.
+//
+// Strict: nonzero reasoning refuses in Anthropic for every source.
+// Lossy (CheckRepresentableWithPolicy with allowChatReasoningForAnthropic
+// true) projects the Chat-source reasoning breakdown for Anthropic: the
+// breakdown is dropped while aggregate output_tokens is preserved
+// (output_tokens stays completion). Responses/Gemini accounting and strict
+// Anthropic are unchanged; only source==Chat with dest==Anthropic is
+// affected.
 func CheckRepresentable(resp Response, dest Dialect) *RouterError {
+	return CheckRepresentableWithPolicy(resp, dest, false)
+}
+
+// CheckRepresentableWithPolicy enforces the destination contract with
+// narrow lossy policy: allowChatReasoningForAnthropic drops the
+// Chat-source scalar reasoning breakdown for the Anthropic target,
+// preserving aggregate output_tokens. All other source/destination
+// combinations behave strictly.
+func CheckRepresentableWithPolicy(resp Response, dest Dialect, allowChatReasoningForAnthropic bool) *RouterError {
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no %s representation", what, string(dest))}
@@ -349,7 +366,7 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 		return unrep("response.stop_reason")
 	}
 
-	if rerr := CheckUsageRepresentable(resp.Usage, source, dest); rerr != nil {
+	if rerr := CheckUsageRepresentableWithPolicy(resp.Usage, source, dest, allowChatReasoningForAnthropic); rerr != nil {
 		return rerr
 	}
 
@@ -479,19 +496,42 @@ func CheckRepresentable(resp Response, dest Dialect) *RouterError {
 // CheckUsageRepresentable applies source-aware target policy to validated
 // usage facts, including initial snapshots. It does not invent content or
 // finish state merely to reuse the complete-response policy.
+//
+// Strict: nonzero reasoning refuses in Anthropic for every source.
+// Lossy (allowChatReasoningForAnthropic true) projects Chat-source
+// reasoning for Anthropic: the breakdown is dropped, aggregate
+// output_tokens (completion) is preserved. Responses/Gemini accounting
+// and strict Anthropic are unchanged.
 func CheckUsageRepresentable(usage ResponseUsage, source, dest Dialect) *RouterError {
+	return CheckUsageRepresentableWithPolicy(usage, source, dest, false)
+}
+
+// CheckUsageRepresentableWithPolicy applies source-aware target policy
+// with narrow lossy policy: allowChatReasoningForAnthropic drops the
+// Chat-source scalar reasoning breakdown for the Anthropic target,
+// preserving aggregate output_tokens. Only source==Chat with
+// dest==Anthropic is affected; Responses/Gemini reasoning and strict
+// Anthropic still refuse.
+func CheckUsageRepresentableWithPolicy(usage ResponseUsage, source, dest Dialect, allowChatReasoningForAnthropic bool) *RouterError {
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: fmt.Sprintf("Upstream response feature %q has no %s representation", what, string(dest))}
 	}
 	nonzero := func(n *int) bool { return n != nil && *n != 0 }
 	// Scalar reasoning accounting: refuses only where no reviewed
-	// mapping exists. Anthropic has no reasoning usage field: folding
-	// reasoning into output_tokens would misreport the text total, so
-	// every source refuses there (Chat->Anthropic, Responses->Anthropic
-	// proven). Chat and Responses reasoning travel to Chat, Gemini
-	// (thoughts), and Responses natively.
+	// mapping exists. Anthropic has no reasoning usage field. Strict
+	// refuses every source there (Chat->Anthropic, Responses->Anthropic
+	// proven). Lossy projects Chat reasoning for Anthropic by dropping
+	// the breakdown while preserving aggregate output_tokens; Responses
+	// reasoning still refuses in Anthropic even in lossy, and Gemini
+	// thoughts still refuse outside Gemini. Chat and Responses reasoning
+	// travel to Chat, Gemini (thoughts), and Responses natively.
 	if nonzero(usage.Reasoning) && dest == DialectAnthropic {
-		return unrep("response.usage.reasoning_tokens")
+		if !(allowChatReasoningForAnthropic && source == DialectChat) {
+			return unrep("response.usage.reasoning_tokens")
+		}
+		// Lossy Chat->Anthropic: fall through, breakdown dropped,
+		// aggregate preserved by the target encoders (output_tokens stays
+		// completion).
 	}
 	// Gemini-provenance thoughts: only Gemini renders thoughtsTokenCount
 	// natively today. (Gemini source decode refuses nonzero thoughts, so

@@ -50,6 +50,11 @@ import (
 type AnthropicEventEncoder struct {
 	publicModel string
 	lim         Limits
+	// allowChatReasoningDrop projects the Chat-source reasoning breakdown
+	// for Anthropic (aggregate output_tokens preserved). False keeps the
+	// strict 502. Responses/Gemini accounting unchanged; only
+	// source==Chat with dest==Anthropic is affected.
+	allowChatReasoningDrop bool
 
 	msgID     string
 	committed bool
@@ -88,17 +93,26 @@ type AnthropicEventEncoder struct {
 
 // NewAnthropicEventEncoder creates the Anthropic target stream encoder
 // for one generation. Public model stamps message_start; lim bounds
-// encoded frames.
+// encoded frames. Strict: Chat-source reasoning refuses in Anthropic.
 func NewAnthropicEventEncoder(publicModel string, lim Limits) *AnthropicEventEncoder {
+	return NewAnthropicEventEncoderWithPolicy(publicModel, lim, false)
+}
+
+// NewAnthropicEventEncoderWithPolicy creates the Anthropic target stream
+// encoder with narrow lossy policy: allowChatReasoningDrop drops the
+// Chat-source scalar reasoning breakdown, preserving aggregate
+// output_tokens. Responses/Gemini and strict Anthropic unchanged.
+func NewAnthropicEventEncoderWithPolicy(publicModel string, lim Limits, allowChatReasoningDrop bool) *AnthropicEventEncoder {
 	return &AnthropicEventEncoder{
-		publicModel: publicModel,
-		lim:         lim,
-		msgID:       newAnthropicMessageID(),
-		anthIdx:     map[ItemID]int{},
-		kinds:       map[ItemID]BlockKind{},
-		toolName:    map[ItemID]string{},
-		toolCall:    map[ItemID]CallID{},
-		minted:      map[CallID]struct{}{},
+		publicModel:            publicModel,
+		lim:                    lim,
+		allowChatReasoningDrop: allowChatReasoningDrop,
+		msgID:                  newAnthropicMessageID(),
+		anthIdx:                map[ItemID]int{},
+		kinds:                  map[ItemID]BlockKind{},
+		toolName:               map[ItemID]string{},
+		toolCall:               map[ItemID]CallID{},
+		minted:                 map[CallID]struct{}{},
 	}
 }
 
@@ -248,7 +262,7 @@ func (e *AnthropicEventEncoder) startUsage() (map[string]any, *RouterError) {
 	if err := u.ValidateAuthoritative(); err != nil {
 		return nil, err
 	}
-	if err := CheckUsageRepresentable(u, e.source, DialectAnthropic); err != nil {
+	if err := CheckUsageRepresentableWithPolicy(u, e.source, DialectAnthropic, e.allowChatReasoningDrop); err != nil {
 		return nil, err
 	}
 	return encodeAnthropicUsage(u)
@@ -419,10 +433,12 @@ func (e *AnthropicEventEncoder) encodeIdentity(v ProviderIdentityEvent) *EncodeE
 
 // encodeCompletion validates the truthful event summary against the
 // shared destination contract, then emits block stops, the authoritative
-// message_delta, and message_stop. The summary reuses CheckRepresentable
-// plus the shared stop/usage mapping; argument bytes are never inspected
-// by the Anthropic gate, so tool items carry EmptyArgs placeholders
-// while identities, kinds, usage, finish, and malformed counts are exact.
+// message_delta, and message_stop. The summary reuses
+// CheckRepresentableWithPolicy plus the shared stop/usage mapping;
+// argument bytes are never inspected by the Anthropic gate, so tool items
+// carry EmptyArgs placeholders while identities, kinds, usage, finish,
+// and malformed counts are exact. Lossy Chat reasoning is projected by
+// dropping the breakdown and preserving aggregate output_tokens.
 func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), complete CompletionEvent) *EncodeError {
 	if !e.hasStart {
 		return anthropicEncodeFail("Upstream sent content before the response start")
@@ -463,7 +479,7 @@ func (e *AnthropicEventEncoder) encodeCompletion(w io.Writer, flush func(), comp
 		ModelOrigin:       e.modelOrigin,
 		RouterMintedCalls: e.minted,
 	}
-	if rerr := CheckRepresentable(summary, DialectAnthropic); rerr != nil {
+	if rerr := CheckRepresentableWithPolicy(summary, DialectAnthropic, e.allowChatReasoningDrop); rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
 	}
 	stop, rerr := anthropicResponseStop(summary)
