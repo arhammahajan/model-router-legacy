@@ -251,9 +251,13 @@ func TestAnthGemBudgetEncodeWire(t *testing.T) {
 	if strings.Contains(string(out2), "thinkingBudget") || strings.Contains(string(out2), "thinkingConfig") {
 		t.Fatalf("dropped must emit nothing: %s", out2)
 	}
-	// Named/Off are internal misuse.
-	if _, rerr := EncodeGeminiRequestWithPlan(g, NamedEffortTarget("low")); rerr == nil || rerr.Status != 500 {
-		t.Fatalf("named must be 500 misuse: %v", rerr)
+	// Named now encodes the exact official thinkingLevel (reviewed
+	// Chat/Responses effort -> Gemini unit); Off stays internal misuse
+	// (the shared planner drops it pre-I/O, never encodes it).
+	if out, rerr := EncodeGeminiRequestWithPlan(g, NamedEffortTarget("low")); rerr != nil {
+		t.Fatalf("named must encode thinkingLevel: %v", rerr)
+	} else if !strings.Contains(string(out), `"thinkingLevel":"LOW"`) {
+		t.Fatalf("named wire must carry LOW: %s", out)
 	}
 	if _, rerr := EncodeGeminiRequestWithPlan(g, OffEffortTarget()); rerr == nil || rerr.Status != 500 {
 		t.Fatalf("off must be 500 misuse: %v", rerr)

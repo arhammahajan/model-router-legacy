@@ -138,8 +138,8 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 			if isNull(top[key]) {
 				continue // explicit null means absent.
 			}
-			if dest != responsesDestChat {
-				// Non-Chat destinations retain the current hard refusal in
+			if dest != responsesDestChat && dest != responsesDestGemini {
+				// Non-Chat/Gemini destinations retain the current hard refusal in
 				// both modes: never silently disabled.
 				if _, isObj := responsesNullableObject(top[key]); !isObj {
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -147,6 +147,12 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 				}
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 					Msg: "Responses reasoning requires a same-protocol route"}
+			}
+			if dest == responsesDestGemini {
+				if rerr := decodeResponsesReasoningForGemini(top[key], &g.Reasoning); rerr != nil {
+					return nil, nil, rerr
+				}
+				continue
 			}
 			if rerr := decodeResponsesReasoningForChat(top[key], &g.Reasoning); rerr != nil {
 				return nil, nil, rerr
@@ -572,6 +578,67 @@ func responsesNullableObject(raw json.RawMessage) (map[string]json.RawMessage, b
 // drop or partial admission). A well-formed effort becomes the closed
 // Responses-origin intent; otherwise the intent stays absent.
 func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) *RouterError {
+	obj, isObj := responsesNullableObject(raw)
+	if !isObj {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: "'reasoning' must be an object or null"}
+	}
+	if len(obj) == 0 {
+		return nil // empty object: no control.
+	}
+	var effort *string
+	var hasSummary, hasGenerateSummary bool
+	for k, v := range obj {
+		switch k {
+		case "effort", "summary", "generate_summary":
+		default:
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "reasoning."+k)}
+		}
+		if isNull(v) {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil || s == "" {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("'reasoning.%s' must be a string", k)}
+		}
+		switch k {
+		case "effort":
+			v := s
+			effort = &v
+		case "summary":
+			hasSummary = true
+		case "generate_summary":
+			hasGenerateSummary = true
+		}
+	}
+	if hasSummary || hasGenerateSummary {
+		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			Msg: "Responses reasoning requires a same-protocol route"}
+	}
+	if effort != nil {
+		intent, ok := NewResponsesEffort(*effort)
+		if !ok {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "'reasoning.effort' must be a string"}
+		}
+		*out = intent
+	}
+	return nil
+}
+
+// decodeResponsesReasoningForGemini validates the closed Responses reasoning
+// object for the Gemini destination ONLY. Null and empty objects are handled
+// by the caller contract (absent). The shape mirrors
+// decodeResponsesReasoningForChat: known nested members must be non-empty
+// strings, unknown nested members are closed-shape 400s in both modes, and
+// well-formed summary/generate_summary controls have no Gemini mapping and
+// are refused pre-I/O in both modes even when effort is present. A
+// well-formed effort becomes the closed Responses-origin intent; otherwise
+// the intent stays absent.
+func decodeResponsesReasoningForGemini(raw json.RawMessage, out *ReasoningIntent) *RouterError {
 	obj, isObj := responsesNullableObject(raw)
 	if !isObj {
 		return &RouterError{Status: 400, Code: CodeInvalidRequest,

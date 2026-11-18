@@ -107,14 +107,17 @@ func TestRCDecodeSummariesRetainRefusalBothModes(t *testing.T) {
 		if rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidGeneration {
 			t.Fatalf("summary must retain hard refusal: %s got %v", raw, rerr)
 		}
-		// Other destinations retain the same hard refusal for effort.
-		for _, dec := range []func([]byte, Limits) (*Generation, []Loss, *RouterError){
-			DecodeResponsesForAnthropic, DecodeResponsesForGemini,
-		} {
-			_, _, rerr2 := dec([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium"}}`), DefaultLimits())
-			if rerr2 == nil || rerr2.Status != 400 || rerr2.Code != CodeInvalidGeneration {
-				t.Fatalf("other dest must retain refusal: %s got %v", raw, rerr2)
-			}
+		// Anthropic retains the hard refusal for effort; Gemini decodes
+		// effort into the closed intent (summaries still refuse there).
+		_, _, rerr2 := DecodeResponsesForAnthropic([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium"}}`), DefaultLimits())
+		if rerr2 == nil || rerr2.Status != 400 || rerr2.Code != CodeInvalidGeneration {
+			t.Fatalf("anthropic dest must retain refusal: %s got %v", raw, rerr2)
+		}
+		if g, losses, rerr3 := DecodeResponsesForGemini([]byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium"}}`), DefaultLimits()); rerr3 != nil || len(losses) != 0 || !g.Reasoning.IsPresent() {
+			t.Fatalf("gemini dest must decode effort: %s got %v %v", raw, rerr3, losses)
+		}
+		if _, _, rerr4 := DecodeResponsesForGemini([]byte(raw), DefaultLimits()); rerr4 == nil || rerr4.Status != 400 {
+			t.Fatalf("gemini summary must refuse: %s got %v", raw, rerr4)
 		}
 	}
 }

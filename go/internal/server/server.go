@@ -590,7 +590,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if dest == config.DialectGemini {
 		r2 := r.WithContext(ctx)
 		r2.Header = compatHdr
-		status = s.serveChatToGemini(w, r2, provider, model, effBody, sess)
+		status = s.serveChatToGemini(w, r2, provider, model, effBody, sess, snap)
 		return
 	}
 	status = 400

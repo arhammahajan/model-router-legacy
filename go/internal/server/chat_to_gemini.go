@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -32,19 +33,32 @@ import (
 // 502. After commitment the status is kept and the stream terminates without
 // a synthetic success marker: no [DONE], no fabricated finish chunk, and no
 // error frame beyond what the translator already emitted.
-func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+func (s *Server) serveChatToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeChatForGemini(body, lim)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
+	// Same pinned snapshot plans the closed Chat effort intent for the
+	// Gemini destination: exact
+	// generationConfig.thinkingConfig.thinkingLevel only on explicit
+	// reasoning.effort.supported=true plus the exact gemini native
+	// descriptor plus the reviewed known enum plus the official wire enum,
+	// otherwise a diagnosed drop. Strict refuses pre-I/O via EnforcePolicy,
+	// lossy drops and reports. No model-name, family or URL heuristic is
+	// ever consulted. Numeric budgets keep their existing exact
+	// thinkingBudget path; native same-protocol stays raw bypass.
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, protocol.OrdinaryGeminiRoute())
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeGeminiRequest(gen)
+	upstreamBody, rerr := protocol.EncodeGeminiRequestWithPlan(gen, planned)
 	if rerr != nil {
 		s.writeChatError(w, *rerr)
 		return rerr.Status

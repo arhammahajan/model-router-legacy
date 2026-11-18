@@ -44,13 +44,16 @@ func EncodeGeminiRequest(g *Generation) ([]byte, *RouterError) {
 }
 
 // EncodeGeminiRequestWithPlan renders the IR with the typed planned Gemini
-// effort. Only Absent (emit nothing) and Budget (exact
-// generationConfig.thinkingConfig.thinkingBudget per the verified primary
+// effort. Only Absent (emit nothing), Budget (exact
+// generationConfig.thinkingConfig.thinkingBudget) and Named (exact
+// generationConfig.thinkingConfig.thinkingLevel per the verified primary
 // GenerateContent REST contract
 // https://ai.google.dev/api/generate-content) are admitted; any other
 // planned target is internal misuse. The planner owns the trusted
-// capability gates (supported/min/max plus the exact BudgetNative
-// descriptor and int32 range); the encoder owns the exact wire member.
+// capability gates (supported plus the exact native descriptor plus the
+// reviewed known enum plus the official wire enum for Named; supported/min/
+// max plus the exact BudgetNative descriptor and int32 range for Budget);
+// the encoder owns the exact wire members.
 func EncodeGeminiRequestWithPlan(g *Generation, planned PlannedEffort) ([]byte, *RouterError) {
 	return encodeGeminiRequest(g, planned)
 }
@@ -121,9 +124,10 @@ func encodeGeminiRequest(g *Generation, planned PlannedEffort) ([]byte, *RouterE
 		genCfg["stopSequences"] = g.Stop
 	}
 	// The typed target renders directly: Budget emits the exact
-	// thinkingBudget; Absent emits nothing. Named/Off never reach the
-	// Gemini encoder via the shared planner (dropped pre-I/O), so they
-	// fail as internal misuse rather than guessing a wire mapping.
+	// thinkingBudget, Named emits the exact official thinkingLevel
+	// (uppercase conversion); Absent emits nothing. Off never reaches the
+	// Gemini encoder via the shared planner (dropped pre-I/O), so it fails
+	// as internal misuse rather than guessing a wire mapping.
 	switch planned.Kind() {
 	case EffortAbsent:
 	case EffortBudget:
@@ -135,7 +139,20 @@ func encodeGeminiRequest(g *Generation, planned PlannedEffort) ([]byte, *RouterE
 			genCfg = map[string]any{}
 		}
 		genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": budget}
-	case EffortNamed, EffortOff:
+	case EffortNamed:
+		level, ok := planned.Effort()
+		if !ok {
+			return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
+		}
+		wire, ok := GeminiThinkingLevelWire(level)
+		if !ok {
+			return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
+		}
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": wire}
+	case EffortOff:
 		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
 	}
 	if genCfg != nil {

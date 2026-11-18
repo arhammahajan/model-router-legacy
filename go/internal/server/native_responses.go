@@ -57,7 +57,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mode == "responses_to_gemini" {
-		status = s.serveResponsesToGemini(w, r, p.provider, p.model, effBody, sess)
+		status = s.serveResponsesToGemini(w, r, p.provider, p.model, effBody, sess, p.snap)
 		return
 	}
 	if mode != "native" {

@@ -152,9 +152,13 @@ func droppedEffortLoss(field, reason string) Loss {
 // for Chat, otherwise ordinary/Strata effort/enum checks; Gemini drops),
 // then explicit Budget gates (budget-supported/min/max only, never effort
 // gates; LlamaCpp Chat maps exactly, Gemini maps exactly only on the
-// pinned native fact, everything else drops), then Named checks (effort
-// support plus known enum before the runtime mapping; derived Llama budget
-// tables are never gated on budget support/bounds; Gemini drops). Unknown
+// pinned native thinkingBudget fact, everything else drops), then Named
+// checks: Gemini maps exactly only on explicit effort support plus the
+// exact thinkingLevel native descriptor plus the reviewed known enum plus
+// the official wire enum (otherwise diagnosed drop); other destinations
+// check effort support plus known enum before the runtime mapping; derived
+// Llama budget tables are never gated on budget support/bounds; Off never
+// maps to Gemini). Unknown
 // (nil) facts are neutral except for the Gemini native fact, which needs
 // an explicit supported=true plus the exact native descriptor; explicit
 // false and known-enum mismatch diagnose a dropped loss. A known-empty
@@ -253,10 +257,35 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "native thinking budget requires a native route")}
 	}
 
-	if scope.Target == TargetGemini {
-		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "no reviewed Gemini thinking mapping for this control")}
-	}
 	level, _ := intent.Level()
+	if scope.Target == TargetGemini {
+		// Gemini generateContent renders the exact thinkingLevel only on
+		// the pinned canonical facts: explicit reasoning.effort.supported=true
+		// plus EffortNative protocol gemini at
+		// generationConfig.thinkingConfig.thinkingLevel (verified primary
+		// GenerateContent REST contract:
+		// https://ai.google.dev/api/generate-content) plus the reviewed
+		// known effort.values enum containing the requested literal, plus
+		// the current official wire enum (exact uppercase conversion).
+		// Unknown/false/alternate descriptors, unknown/known-empty/enum
+		// mismatch and unreviewed literals diagnose a dropped loss, never a
+		// clamp, guess or model-name heuristic. Off ("none") never reaches
+		// here (handled above).
+		if caps.EffortSupported == nil || !*caps.EffortSupported {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model capability is unsupported")}
+		}
+		if caps.EffortNative == nil || caps.EffortNative.Protocol() != "gemini" ||
+			caps.EffortNative.Path() != "generationConfig.thinkingConfig.thinkingLevel" {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model effort control is unsupported")}
+		}
+		if !caps.EffortValues.Set || !containsEffort(caps.EffortValues.List, level) {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "effort is outside the model's known values")}
+		}
+		if _, ok := GeminiThinkingLevelWire(level); !ok {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "no reviewed Gemini thinking mapping for this control")}
+		}
+		return NamedEffortTarget(level), nil
+	}
 	if caps.EffortSupported != nil && !*caps.EffortSupported {
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model capability is unsupported")}
 	}
@@ -272,6 +301,31 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return planLlamaEffort(intent)
 	}
 	return NamedEffortTarget(level), nil
+}
+
+// GeminiThinkingLevelWire maps a closed Chat/Responses effort literal to
+// the current official Gemini generateContent thinkingLevel wire enum
+// (verified primary REST contract
+// https://ai.google.dev/api/generate-content: THINKING_LEVEL_UNSPECIFIED,
+// MINIMAL, LOW, MEDIUM, HIGH, XHIGH). Mapping is exact uppercase conversion
+// only; THINKING_LEVEL_UNSPECIFIED is never emitted (absent) and any other
+// literal is unreviewed. The planner gates emission on the pinned
+// capability facts; the encoder owns this exact member.
+func GeminiThinkingLevelWire(level string) (string, bool) {
+	switch level {
+	case "minimal":
+		return "MINIMAL", true
+	case "low":
+		return "LOW", true
+	case "medium":
+		return "MEDIUM", true
+	case "high":
+		return "HIGH", true
+	case "xhigh":
+		return "XHIGH", true
+	default:
+		return "", false
+	}
 }
 
 func planLlamaEffort(intent ReasoningIntent) (PlannedEffort, []Loss) {
