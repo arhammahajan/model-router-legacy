@@ -334,6 +334,20 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 					return nil, bad
 				}
 			}
+		case "top_logprobs":
+			// Live OpenCode Responses upstream echoes the request control as
+			// 0 on ordinary generations (observed in completed JSON and in
+			// created SSE). Zero/absent/null are exact absent controls (no
+			// logprobs to carry); nonzero requests logprobs with no
+			// representation; malformed fails invalid. Shared by full and
+			// all stream envelope phases via this helper.
+			n, rerr := responseInt(v)
+			if rerr != nil {
+				return nil, bad
+			}
+			if n != 0 {
+				return nil, unrep("response.top_logprobs")
+			}
 		case "tools":
 			var arr []json.RawMessage
 			if err := json.Unmarshal(v, &arr); err != nil {
