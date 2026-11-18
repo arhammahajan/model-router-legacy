@@ -1,9 +1,9 @@
 # Finish the Go rewrite
 
-The runtime at `810ef10` passes all 606 HTTP conformance cases. Build, vet,
-and the twelve-package race suite pass. The follow-up search budget fix at
-`6d59b1a` passes the focused race tests. The conformance runner has 78 passing
-self-tests.
+The runtime at `30ef437` passes all 610 HTTP conformance cases, 78 runner
+self-tests, build, vet, and the twelve-package race suite. Two local builds
+produced matching checksums for all four release targets. The extracted Linux
+amd64 executable passed its CLI and HTTP smoke tests.
 The user requested completion on 2026-11-18. Historical slice evidence remains
 in `todo.md`; the current work is tracked here and in
 [`go-rewrite-completion-gates.md`](../docs/go-rewrite-completion-gates.md).
@@ -19,14 +19,14 @@ in `todo.md`; the current work is tracked here and in
 - [x] Carry Anthropic disabled thinking through the shared reasoning planner.
   Fifteen independent HTTP cases and four-package review regressions pass;
   malformed-input guards and other-destination policy remain explicit.
-- [ ] Complete the remaining reviewed request reasoning and media conversions;
-  keep private state and unsupported wire semantics explicit.
-  Chat and Gemini translate user inline images in both directions. Replayed
-  model images are diagnosed as losses. Gemini audio and PDF inputs translate
-  to Chat. Anthropic enabled-thinking budgets translate to confirmed llama.cpp
-  Chat routes and to Gemini routes with a trusted native budget capability.
-  Chat and Responses named effort translate to Gemini's explicitly supported
-  thinking levels. Remaining reviewed image and PDF destinations are in progress.
+- [x] Verify the reviewed request reasoning and media conversions.
+  Gemini user inline images and PDFs translate to Chat, Anthropic, and
+  Responses. Chat inline images translate to Gemini. Gemini WAV and MP3
+  translate to Chat. Anthropic enabled-thinking budgets translate to confirmed
+  llama.cpp Chat routes and to Gemini routes with a trusted budget capability.
+  Chat and Responses named effort translate to Gemini when the route declares
+  the matching level capability. Unsupported wire semantics retain their
+  documented refusals or losses. [Go route contracts](../go/README.md)
 - [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
   supplied-value validation and key overrides. Independent config/CLI review
   found no reachable issues; regressions pass under race detection.
@@ -69,8 +69,9 @@ in `todo.md`; the current work is tracked here and in
   a dummy config, extracted-binary CLI/HTTP/auth/shutdown smoke checks and CI.
   All four targets cross-compile. Linux amd64 smoke and repeated-build byte
   equality pass; other target runtime checks await CI. No live cutover claim.
-- [ ] Run the full offline protocol/harness contract and failure matrix after
-  the remaining runtime changes, with independent reviews and race checks.
+- [x] Run the full offline protocol and harness wire-contract suite after
+  the last runtime changes. Coverage includes the stream failure matrix,
+  independent streamed-search review, and fake upstreams for media and tools.
 - [x] Document configuration migration, isolated staging, and rollback.
 - [ ] Record actual deployment/harness acceptance separately. Real provider
   credentials, launcher availability and paid generations require concrete
