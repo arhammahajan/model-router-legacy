@@ -1,8 +1,8 @@
 # Finish the Go rewrite
 
-The runtime at `c332dfe` passes the 576-case HTTP suite and the full
-eleven-package race suite. Build and vet pass. The conformance runner has
-78 passing self-tests.
+The runtime at `a482605` passes the 580-case HTTP suite. The executable
+admission test synchronization at `959fd56` passes the twelve-package race
+suite. Build and vet pass, and the conformance runner has 78 passing self-tests.
 The user requested completion on 2026-11-18. Historical slice evidence remains
 in `todo.md`; the current work is tracked here and in
 [`go-rewrite-completion-gates.md`](../docs/go-rewrite-completion-gates.md).
@@ -56,8 +56,8 @@ in `todo.md`; the current work is tracked here and in
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
   The complete Responses-to-Chat path passes fake-service tests for binding,
-  continuation, usage, and citations. Independent review and source-facing
-  streaming remain open.
+  continuation, usage, and citations. The independent complete-path review
+  passes. Source-facing streaming is in progress.
 
 ## Release and acceptance
 
@@ -67,7 +67,7 @@ in `todo.md`; the current work is tracked here and in
   equality pass; other target runtime checks await CI. No live cutover claim.
 - [ ] Run the full offline protocol/harness contract and failure matrix after
   the remaining runtime changes, with independent reviews and race checks.
-- [ ] Complete config migration and rollback instructions for the final subset.
+- [x] Document configuration migration, isolated staging, and rollback.
 - [ ] Record actual deployment/harness acceptance separately. Real provider
   credentials, launcher availability and paid generations require concrete
   deployment authorization. Offline checks do not imply a live cutover.
