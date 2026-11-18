@@ -264,7 +264,7 @@ func parseAnthropicStreamUsage(raw json.RawMessage, what string, requireInput, r
 	}
 	for k := range obj {
 		if anthropicNullAbsent[k] {
-			if v := obj[k]; !isNull(v) {
+			if v := obj[k]; !isNull(v) && !anthropicEmptyUsageEcho(k, v, u.creation) {
 				return u, anthropicStreamUnrep(what + "." + k)
 			}
 		}

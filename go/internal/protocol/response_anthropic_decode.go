@@ -391,6 +391,34 @@ var anthropicNullAbsent = map[string]bool{
 	"speed": true, "inference_geo": true,
 }
 
+// anthropicEmptyUsageEcho recognizes zero-valued breakdowns that carry no
+// billing or thinking information. Unknown fields remain unsupported.
+func anthropicEmptyUsageEcho(key string, raw json.RawMessage, creation int) bool {
+	var keys []string
+	switch key {
+	case "cache_creation":
+		if creation != 0 {
+			return false
+		}
+		keys = []string{"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"}
+	case "output_tokens_details":
+		keys = []string{"thinking_tokens"}
+	default:
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		n, rerr := responseInt(fields[key])
+		if rerr != nil || n != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // parseAnthropicIRUsage validates one Anthropic usage object and returns its
 // scalar components with presence. input_tokens and output_tokens are
 // required as non-null integers (a complete Message needs both); the cache
@@ -440,9 +468,13 @@ func parseAnthropicIRUsage(raw json.RawMessage) (anthropicIRUsage, *RouterError)
 			u.read = &n
 		}
 	}
+	creation := 0
+	if u.creation != nil {
+		creation = *u.creation
+	}
 	for k := range obj {
 		if anthropicNullAbsent[k] {
-			if v := obj[k]; !isNull(v) {
+			if v := obj[k]; !isNull(v) && !anthropicEmptyUsageEcho(k, v, creation) {
 				return u, unrep("response.usage." + k)
 			}
 		}

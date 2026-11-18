@@ -177,3 +177,30 @@ func TestAnthropicStreamStopDetailsMismatch(t *testing.T) {
 	asFail(t, mk(`{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"unknown"}}`))
 	asFail(t, mk(`{"stop_reason":"refusal","stop_details":{"type":"other"}}`))
 }
+
+func TestAnthropicObservedZeroUsageBreakdowns(t *testing.T) {
+	const cache = `{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0}`
+	const thinking = `{"thinking_tokens":0}`
+	raw := anthStopDetailsRaw("end_turn", `[{"type":"text","text":"OK"}]`,
+		`{"input_tokens":14,"output_tokens":4,"cache_creation_input_tokens":0,"cache_creation":`+cache+`,"output_tokens_details":`+thinking+`}`, "")
+	resp, rerr := DecodeAnthropicResponse([]byte(raw), DefaultLimits())
+	if rerr != nil || *resp.Usage.Prompt != 14 || *resp.Usage.Completion != 4 {
+		t.Fatalf("zero breakdowns must keep authoritative counters: %v %v", resp.Usage, rerr)
+	}
+	for _, usage := range []string{
+		`{"input_tokens":14,"output_tokens":4,"cache_creation_input_tokens":1,"cache_creation":` + cache + `}`,
+		`{"input_tokens":14,"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}`,
+		`{"input_tokens":14,"output_tokens":4,"output_tokens_details":{"thinking_tokens":null}}`,
+		`{"input_tokens":14,"output_tokens":4,"output_tokens_details":{"future":0}}`,
+	} {
+		raw := anthStopDetailsRaw("end_turn", `[{"type":"text","text":"OK"}]`, usage, "")
+		if _, rerr := DecodeAnthropicResponse([]byte(raw), DefaultLimits()); rerr == nil {
+			t.Fatalf("unsupported breakdown accepted: %s", usage)
+		}
+	}
+	streamUsage := `{"input_tokens":14,"output_tokens":4,"cache_creation_input_tokens":0,"cache_creation":` + cache + `,"output_tokens_details":` + thinking + `}`
+	parsed, rerr := parseAnthropicStreamUsage([]byte(streamUsage), "message_delta.usage", true, true)
+	if rerr != nil || parsed.input != 14 || parsed.output != 4 {
+		t.Fatalf("stream zero breakdowns must keep authoritative counters: %v %v", parsed, rerr)
+	}
+}
