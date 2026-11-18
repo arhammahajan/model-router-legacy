@@ -262,7 +262,7 @@ func decodeChatAssistantMessageWithPolicy(choiceRaw json.RawMessage, lim Limits,
 	msg, rerr := chatResponseObject(rawMsg, map[string]bool{
 		"role": true, "content": true, "tool_calls": true, "refusal": true,
 		"audio": true, "function_call": true, "annotations": true, "name": true,
-		"reasoning_content": true,
+		"reasoning_content": true, "reasoning": true, "reasoning_details": true,
 	}, "response.choices[0].message")
 	if rerr != nil {
 		return "", "", nil, 0, rerr
@@ -299,6 +299,41 @@ func decodeChatAssistantMessageWithPolicy(choiceRaw json.RawMessage, lim Limits,
 		}
 		// Empty string is exact; substantive is dropped when allowed.
 		// Never projected to text, never retained.
+	}
+	// Measured native kimi-class complete shape: `reasoning` (private
+	// string) plus `reasoning_details` (bounded reasoning.text entries).
+	// Same policy as reasoning_content: absent/null/empty is exact,
+	// malformed or unknown variants refuse in both modes, substantive
+	// is strict-502 unless the provider lossy drop applies. Dropped
+	// bytes never become text, refusal, or tool state.
+	if rawR, ok := msg["reasoning"]; ok && !isNull(rawR) {
+		_, nonempty, rerr := validateChatReasoningContent(rawR, "response.choices[0].message.reasoning")
+		if rerr != nil {
+			return "", "", nil, 0, rerr
+		}
+		if nonempty {
+			var s string
+			if err := json.Unmarshal(rawR, &s); err != nil {
+				return "", "", nil, 0, bad
+			}
+			if len(s) > lim.MaxArgsChars {
+				return "", "", nil, 0, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+			}
+			if !allowPrivateDrop {
+				return "", "", nil, 0, unrep("response.choices[0].message.reasoning")
+			}
+		}
+		// Empty string is exact; substantive is dropped when allowed.
+	}
+	if rawRD, ok := msg["reasoning_details"]; ok && !isNull(rawRD) {
+		nonempty, rerr := validateChatReasoningDetails(rawRD, lim, "response.choices[0].message.reasoning_details")
+		if rerr != nil {
+			return "", "", nil, 0, rerr
+		}
+		if nonempty && !allowPrivateDrop {
+			return "", "", nil, 0, unrep("response.choices[0].message.reasoning_details")
+		}
+		// Empty array is exact; substantive entries drop when allowed.
 	}
 	if rawC, ok := msg["content"]; ok && !isNull(rawC) {
 		var s string

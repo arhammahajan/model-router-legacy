@@ -347,3 +347,183 @@ func TestChatReasoningContentTranslatorsDropNeverProject(t *testing.T) {
 		t.Fatalf("responses output missing completed: %s", outR.String())
 	}
 }
+
+// --- Native kimi-class complete reasoning/reasoning_details ---
+//
+// Measured live kimi Chat complete message:
+// {"role":"assistant","content":string,"refusal":null,
+//  "reasoning":string,
+//  "reasoning_details":[{"type":"reasoning.text","text":string,
+//  "format":string,"index":int}]}
+// with detail text equal to reasoning. Same policy as reasoning_content:
+// absent/null/empty is exact, substantive is strict-502 and lossy-dropped,
+// malformed or unknown variants refuse in both modes. Dropped bytes never
+// enter the IR, the logs, or continuation state.
+
+func chatKimiReasonRaw(content, reasoning, details string) string {
+	return `{"id":"chatcmpl-9","object":"chat.completion","created":1,"model":"up",` +
+		`"choices":[{"index":0,"message":{"role":"assistant","content":` + content +
+		`,"refusal":null,"reasoning":` + reasoning + `,"reasoning_details":` + details + `},"finish_reason":"stop"}],` +
+		`"usage":` + chatReasonUsage() + `}`
+}
+
+func TestChatKimiReasoningCompleteExact(t *testing.T) {
+	// Null/empty reasoning with null/empty details is exact in both modes.
+	for _, tc := range [][2]string{
+		{`null`, `null`},
+		{`""`, `null`},
+		{`null`, `[]`},
+		{`""`, `[]`},
+	} {
+		raw := chatKimiReasonRaw(`"hi"`, tc[0], tc[1])
+		for _, policy := range []bool{false, true} {
+			resp, rerr := DecodeChatResponseWithPolicy([]byte(raw), DefaultLimits(), policy)
+			if rerr != nil {
+				t.Fatalf("reasoning=%s details=%s policy=%v must decode: %v", tc[0], tc[1], policy, rerr)
+			}
+			if len(resp.Items) != 1 {
+				t.Fatalf("reasoning=%s details=%s items = %#v", tc[0], tc[1], resp.Items)
+			}
+			if tx, ok := resp.Items[0].(TextItem); !ok || tx.Text != "hi" {
+				t.Fatalf("reasoning=%s text wrong: %#v", tc[0], resp.Items[0])
+			}
+		}
+	}
+}
+
+func TestChatKimiReasoningCompleteStrictVsLossy(t *testing.T) {
+	secret := "kimi-private-thought-xyz"
+	detail := `[{"type":"reasoning.text","text":"` + secret + `","format":"general","index":0}]`
+	// Live shape: substantive reasoning alongside matching details.
+	raw := chatKimiReasonRaw(`"visible"`, `"`+secret+`"`, detail)
+	_, rerr := DecodeChatResponse([]byte(raw), DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("strict live shape must 502, got %v", rerr)
+	}
+	if !strings.Contains(rerr.Msg, "response.choices[0].message.reasoning") || !strings.Contains(rerr.Msg, "has no representation") {
+		t.Fatalf("strict error must name the field path: %q", rerr.Msg)
+	}
+	if strings.Contains(rerr.Msg, secret) {
+		t.Fatalf("strict error echoes private content: %q", rerr.Msg)
+	}
+	// Details-only substantive names the details path instead.
+	rawDetails := chatKimiReasonRaw(`"visible"`, `""`, detail)
+	_, rerr = DecodeChatResponse([]byte(rawDetails), DefaultLimits())
+	if rerr == nil || rerr.Status != 502 {
+		t.Fatalf("strict details-only must 502, got %v", rerr)
+	}
+	if !strings.Contains(rerr.Msg, "response.choices[0].message.reasoning_details") {
+		t.Fatalf("strict details error must name the details path: %q", rerr.Msg)
+	}
+	if strings.Contains(rerr.Msg, secret) {
+		t.Fatalf("strict details error echoes private content: %q", rerr.Msg)
+	}
+	// Lossy: drops both, keeps visible text, usage, finish; never projects.
+	for _, rawLossy := range []string{raw, rawDetails} {
+		resp, rerr := DecodeChatResponseWithPolicy([]byte(rawLossy), DefaultLimits(), true)
+		if rerr != nil {
+			t.Fatalf("lossy live shape must decode: %v", rerr)
+		}
+		if len(resp.Items) != 1 {
+			t.Fatalf("lossy items = %#v, want one text", resp.Items)
+		}
+		if tx, ok := resp.Items[0].(TextItem); !ok || tx.Text != "visible" {
+			t.Fatalf("lossy text wrong: %#v", resp.Items[0])
+		}
+		if rerr := resp.Usage.ValidateAuthoritative(); rerr != nil {
+			t.Fatalf("lossy usage not authoritative: %v", rerr)
+		}
+		if resp.Finish.Kind != FinishStop {
+			t.Fatalf("lossy finish wrong: %+v", resp.Finish)
+		}
+		for _, fn := range []func(Response, string) ([]byte, *RouterError){
+			func(r Response, p string) ([]byte, *RouterError) { return EncodeAnthropicResponse(r, p) },
+			func(r Response, p string) ([]byte, *RouterError) { return EncodeResponsesResponse(r, p) },
+			func(r Response, p string) ([]byte, *RouterError) { return EncodeGeminiResponse(r, p) },
+			func(r Response, p string) ([]byte, *RouterError) { return EncodeChatResponse(r, p) },
+		} {
+			out, rerr := fn(resp, "public")
+			if rerr != nil {
+				continue // some targets may refuse other provenance; only check leakage
+			}
+			if strings.Contains(string(out), secret) {
+				t.Fatalf("encoded output leaks private reasoning: %s", out)
+			}
+		}
+	}
+}
+
+func TestChatKimiReasoningCompleteMalformedForeign(t *testing.T) {
+	// Malformed types are 502 invalid in both modes.
+	for _, tc := range [][2]string{
+		{`5`, `null`},
+		{`true`, `null`},
+		{`[]`, `null`},
+		{`{"a":1}`, `null`},
+		{`null`, `5`},
+		{`null`, `true`},
+		{`null`, `{}`},
+		{`null`, `"x"`},
+		{`null`, `[5]`},
+		{`null`, `[{}]`},
+		{`null`, `[{"text":"x","format":"general","index":0}]`},                 // missing type
+		{`null`, `[{"type":"reasoning.text","format":"general","index":0}]`},    // missing text
+		{`null`, `[{"type":"reasoning.text","text":"x","index":0}]`},            // missing format
+		{`null`, `[{"type":"reasoning.text","text":"x","format":"general"}]`}, // missing index
+		{`null`, `[{"type":"reasoning.text","text":5,"format":"general","index":0}]`},
+		{`null`, `[{"type":"reasoning.text","text":"x","format":"general","index":"0"}]`},
+		{`null`, `[{"type":"reasoning.text","text":"x","format":"general","index":-1}]`},
+		{`null`, `[{"type":"reasoning.text","text":"x","format":"general","index":0},{"type":"reasoning.text","text":"y","format":"general","index":0}]`}, // duplicate index
+	} {
+		raw := chatKimiReasonRaw(`"hi"`, tc[0], tc[1])
+		if _, rerr := DecodeChatResponse([]byte(raw), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("strict reasoning=%s details=%s must 502, got %v", tc[0], tc[1], rerr)
+		}
+		if _, rerr := DecodeChatResponseWithPolicy([]byte(raw), DefaultLimits(), true); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("lossy reasoning=%s details=%s must 502, got %v", tc[0], tc[1], rerr)
+		}
+	}
+	// Unknown variants stay closed in both modes, even lossy.
+	for _, details := range []string{
+		`[{"type":"reasoning.other","text":"x","format":"general","index":0}]`,
+		`[{"type":"reasoning.text","text":"x","format":"general","index":0,"extra":1}]`,
+	} {
+		raw := chatKimiReasonRaw(`"hi"`, `null`, details)
+		if _, rerr := DecodeChatResponse([]byte(raw), DefaultLimits()); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("strict unknown %s must 502, got %v", details, rerr)
+		} else if !strings.Contains(rerr.Msg, "has no representation") {
+			t.Fatalf("unknown must name path: %q", rerr.Msg)
+		}
+		if _, rerr := DecodeChatResponseWithPolicy([]byte(raw), DefaultLimits(), true); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("lossy unknown %s must 502, got %v", details, rerr)
+		}
+	}
+}
+
+func TestChatKimiReasoningCompleteBounds(t *testing.T) {
+	// Oversized private strings refuse in both modes (size bound, value-free).
+	big := strings.Repeat("r", DefaultLimits().MaxArgsChars+1)
+	raw := chatKimiReasonRaw(`"hi"`, `"`+big+`"`, `null`)
+	for _, policy := range []bool{false, true} {
+		if _, rerr := DecodeChatResponseWithPolicy([]byte(raw), DefaultLimits(), policy); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("policy=%v oversized reasoning must 502, got %v", policy, rerr)
+		}
+	}
+	bigDetail := `[{"type":"reasoning.text","text":"` + big + `","format":"general","index":0}]`
+	raw = chatKimiReasonRaw(`"hi"`, `null`, bigDetail)
+	for _, policy := range []bool{false, true} {
+		if _, rerr := DecodeChatResponseWithPolicy([]byte(raw), DefaultLimits(), policy); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("policy=%v oversized detail text must 502, got %v", policy, rerr)
+		}
+	}
+	// Entry-count bound is enforced through Limits in both modes.
+	small := DefaultLimits()
+	small.MaxToolCalls = 1
+	raw = chatKimiReasonRaw(`"hi"`, `null`,
+		`[{"type":"reasoning.text","text":"a","format":"general","index":0},{"type":"reasoning.text","text":"b","format":"general","index":1}]`)
+	for _, policy := range []bool{false, true} {
+		if _, rerr := DecodeChatResponseWithPolicy([]byte(raw), small, policy); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("policy=%v over-count details must 502, got %v", policy, rerr)
+		}
+	}
+}
