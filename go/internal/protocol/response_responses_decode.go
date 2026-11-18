@@ -219,7 +219,7 @@ func decodeResponsesResponseWithPolicy(raw []byte, lim Limits, allowPrivateDrop 
 	if !ok || isNull(rawUsage) {
 		return Response{}, bad
 	}
-	usage, rerr := parseResponsesIRUsage(rawUsage)
+	usage, rerr := parseResponsesIRUsage(rawUsage, allowPrivateDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}

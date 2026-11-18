@@ -103,7 +103,7 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateResponsesJSONToGemini(res.Body, call.name, lim)
+		translated, rerr := protocol.TranslateResponsesJSONToGeminiWithPolicy(res.Body, call.name, lim, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectGemini, *rerr)
 			return rerr.Status
@@ -121,7 +121,7 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 		s.writeJSON(w, 200, translated)
 		return 200
 	}
-	return s.copyGeminiToResponsesStream(w, r, res, call.name, alt == "sse", lossHeader)
+	return s.copyGeminiToResponsesStream(w, r, res, call.name, alt == "sse", lossHeader, p.IsLossy())
 }
 
 // copyGeminiToResponsesStream translates an upstream Responses SSE stream
@@ -129,14 +129,14 @@ func (s *Server) serveGeminiToResponses(w http.ResponseWriter, r *http.Request, 
 // copy flow. The caller selects the Responses->Gemini translator from the
 // client framing; commitment, deadlines and truncation semantics live in
 // copyGeminiDownstream.
-func (s *Server) copyGeminiToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string) int {
+func (s *Server) copyGeminiToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string, allowPrivateDrop bool) int {
 	lim := protocol.DefaultLimits()
 	var translate func(io.Reader, io.Writer, func()) *protocol.RouterError
 	if sse {
-		tr := &protocol.ResponsesToGeminiSSETranslator{PublicModel: publicModel, Limits: lim}
+		tr := &protocol.ResponsesToGeminiSSETranslator{PublicModel: publicModel, Limits: lim, AllowPrivateReasoningDrop: allowPrivateDrop}
 		translate = tr.Translate
 	} else {
-		tr := &protocol.ResponsesToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
+		tr := &protocol.ResponsesToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim, AllowPrivateReasoningDrop: allowPrivateDrop}
 		translate = tr.Translate
 	}
 	return s.copyGeminiDownstream(w, r, res, sse, lossHeader, translate)

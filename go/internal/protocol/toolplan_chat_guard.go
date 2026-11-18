@@ -48,7 +48,11 @@ func (p *ToolPlan) CheckResponsesFamilyForChat(resp Response) *RouterError {
 // family contract after decode and before encode. A nil plan declares
 // no custom tools.
 func TranslateResponsesJSONToChatWithPlan(raw []byte, publicModel string, lim Limits, plan *ToolPlan) ([]byte, *RouterError) {
-	resp, rerr := DecodeResponsesResponse(raw, lim)
+	return TranslateResponsesJSONToChatWithPlanAndPolicy(raw, publicModel, lim, plan, false)
+}
+
+func TranslateResponsesJSONToChatWithPlanAndPolicy(raw []byte, publicModel string, lim Limits, plan *ToolPlan, allowPrivateDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeResponsesResponseWithPolicy(raw, lim, allowPrivateDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

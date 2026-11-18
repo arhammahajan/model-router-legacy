@@ -40,11 +40,7 @@ func responsesUsageObject(raw json.RawMessage, allowed map[string]bool, what str
 // Reasoning. Totals must be exact with overflow checks. Unknown null
 // members are accepted as newer defaults; unknown non-null members and
 // any nonzero unmapped detail fail closed with neutral diagnostics.
-func parseResponsesIRUsage(raw json.RawMessage) (ResponseUsage, *RouterError) {
-	return parseResponsesIRUsageWithPolicy(raw, false)
-}
-
-func parseResponsesIRUsageWithPolicy(raw json.RawMessage, allowBillingDrop bool) (ResponseUsage, *RouterError) {
+func parseResponsesIRUsage(raw json.RawMessage, allowBillingDrop bool) (ResponseUsage, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,

@@ -45,12 +45,15 @@ func reasonFullRaw(reasoningFrag, msgText string, usage string) string {
 		`"output":` + out + `,"usage":` + usage + `}`
 }
 
-func reasonUsage() string { return `{"input_tokens":7,"output_tokens":3,"total_tokens":10,"output_tokens_details":{"reasoning_tokens":2}}` }
+func reasonUsage() string {
+	return `{"input_tokens":7,"output_tokens":3,"total_tokens":10,"output_tokens_details":{"reasoning_tokens":2}}`
+}
 
 func TestResponsesReasoningFullMeasuredStrictVsLossy(t *testing.T) {
 	secret := "enc-opaque-blob-xyz-123"
 	reason := `{"id":"rs_1","type":"reasoning","status":"completed","summary":[],"encrypted_content":"` + secret + `"}`
-	raw := reasonFullRaw(reason, "hi", reasonUsage())
+	usage := strings.TrimSuffix(reasonUsage(), "}") + `,"cost":0,"opencode":` + gatewayValidOpencode() + "}"
+	raw := reasonFullRaw(reason, "hi", usage)
 	// Strict refuses naming the item path only.
 	_, rerr := DecodeResponsesResponse([]byte(raw), DefaultLimits())
 	if rerr == nil || rerr.Status != 502 {
@@ -229,6 +232,7 @@ func reasonMeasuredFrames(t *testing.T, enc string) []Frame {
 	usage := map[string]any{
 		"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
 		"output_tokens_details": map[string]any{"reasoning_tokens": 2},
+		"cost":                  0, "opencode": json.RawMessage(gatewayValidOpencode()),
 	}
 	resp := rsRespID(t, "resp_7", "gpt-4o", "completed",
 		[]any{reasonOut("rs_1", enc), rsMsgOut("msg_1", "hi")}, usage, "")

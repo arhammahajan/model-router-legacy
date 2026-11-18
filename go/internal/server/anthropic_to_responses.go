@@ -85,7 +85,7 @@ func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Reques
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateResponsesJSONToAnthropic(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateResponsesJSONToAnthropicWithPolicy(res.Body, model.Name, lim, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectAnthropic, *rerr)
 			return rerr.Status
@@ -98,7 +98,7 @@ func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Reques
 		s.writeJSON(w, 200, translated)
 		return 200
 	}
-	return s.copyAnthropicToResponsesStream(w, r, res, model.Name, lossHeader)
+	return s.copyAnthropicToResponsesStream(w, r, res, model.Name, lossHeader, p.IsLossy())
 }
 
 // copyAnthropicToResponsesStream translates an upstream Responses SSE stream
@@ -106,7 +106,7 @@ func (s *Server) serveAnthropicToResponses(w http.ResponseWriter, r *http.Reques
 // downstream writes. It never buffers the whole generation and never
 // repairs/retries. The Anthropic downstream committer and single error-event
 // fallback are shared with the Chat-source path.
-func (s *Server) copyAnthropicToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string) int {
+func (s *Server) copyAnthropicToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, allowPrivateDrop bool) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -120,7 +120,7 @@ func (s *Server) copyAnthropicToResponsesStream(w http.ResponseWriter, r *http.R
 	}
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
-	tr := &protocol.ResponsesToAnthropicSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits()}
+	tr := &protocol.ResponsesToAnthropicSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits(), AllowPrivateReasoningDrop: allowPrivateDrop}
 	rerr := tr.Translate(tracker, committer, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))

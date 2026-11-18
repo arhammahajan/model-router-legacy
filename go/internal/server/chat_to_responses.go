@@ -83,7 +83,7 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateResponsesJSONToChatWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
+		translated, rerr := protocol.TranslateResponsesJSONToChatWithPlanAndPolicy(res.Body, model.Name, lim, gen.ToolPlan, p.IsLossy())
 		if rerr != nil {
 			s.writeChatError(w, *rerr)
 			return rerr.Status
@@ -96,7 +96,7 @@ func (s *Server) serveChatToResponses(w http.ResponseWriter, r *http.Request, p 
 		s.writeJSON(w, 200, translated)
 		return 200
 	}
-	return s.copyChatToResponsesStream(w, r, res, model.Name, gen.StreamIncludeUsage, lossHeader, gen.ToolPlan)
+	return s.copyChatToResponsesStream(w, r, res, model.Name, gen.StreamIncludeUsage, lossHeader, gen.ToolPlan, p.IsLossy())
 }
 
 // chatDownstreamCommitter is a minimal explicit lazy writer/commit wrapper
@@ -146,7 +146,7 @@ func (c *chatDownstreamCommitter) Write(p []byte) (int, error) {
 // writes. It never buffers the whole generation and never repairs/retries.
 // Post-commit failures terminate the stream without [DONE]; the translator
 // emits only reviewed Chat chunks, so the boundary adds no error frame.
-func (s *Server) copyChatToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, includeUsage bool, lossHeader string, plan *protocol.ToolPlan) int {
+func (s *Server) copyChatToResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, includeUsage bool, lossHeader string, plan *protocol.ToolPlan, allowPrivateDrop bool) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse.
@@ -160,7 +160,7 @@ func (s *Server) copyChatToResponsesStream(w http.ResponseWriter, r *http.Reques
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	tr := &protocol.ResponsesToChatSSETranslator{PublicModel: publicModel,
-		IncludeUsage: includeUsage, Limits: protocol.DefaultLimits(), Plan: plan}
+		IncludeUsage: includeUsage, Limits: protocol.DefaultLimits(), Plan: plan, AllowPrivateReasoningDrop: allowPrivateDrop}
 	rerr := tr.Translate(tracker, committer, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
