@@ -13,7 +13,7 @@
       "input": "Hi",
       "reasoning": {
         "effort": "medium",
-        "summary": "auto"
+        "summary": "detailed"
       }
     }
   },

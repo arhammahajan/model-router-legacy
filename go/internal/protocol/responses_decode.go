@@ -154,7 +154,7 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 				}
 				continue
 			}
-			if rerr := decodeResponsesReasoningForChat(top[key], &g.Reasoning); rerr != nil {
+			if rerr := decodeResponsesReasoningForChat(top[key], &g.Reasoning, loseDrop); rerr != nil {
 				return nil, nil, rerr
 			}
 		default:
@@ -572,12 +572,10 @@ func responsesNullableObject(raw json.RawMessage) (map[string]json.RawMessage, b
 // booleans and other types are malformed in both modes, and unknown nested
 // members are closed-shape errors in both modes (mirroring Python
 // _closed_generation_object, which requires exact str types and rejects
-// unknown keys before plan_reasoning). Well-formed summary or
-// generate_summary controls have no Chat mapping and retain the current
-// hard refusal in both modes, even when effort is also present (no silent
-// drop or partial admission). A well-formed effort becomes the closed
-// Responses-origin intent; otherwise the intent stays absent.
-func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) *RouterError {
+// unknown keys before plan_reasoning). Codex's automatic summary request
+// becomes a diagnosed loss. Explicit summary formats and generate_summary
+// require a Responses destination. Effort plans independently.
+func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent, loseDrop func(string, string)) *RouterError {
 	obj, isObj := responsesNullableObject(raw)
 	if !isObj {
 		return &RouterError{Status: 400, Code: CodeInvalidRequest,
@@ -587,7 +585,8 @@ func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) 
 		return nil // empty object: no control.
 	}
 	var effort *string
-	var hasSummary, hasGenerateSummary bool
+	var summary string
+	var hasGenerateSummary bool
 	for k, v := range obj {
 		switch k {
 		case "effort", "summary", "generate_summary":
@@ -609,12 +608,12 @@ func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) 
 			v := s
 			effort = &v
 		case "summary":
-			hasSummary = true
+			summary = s
 		case "generate_summary":
 			hasGenerateSummary = true
 		}
 	}
-	if hasSummary || hasGenerateSummary {
+	if (summary != "" && summary != "auto") || hasGenerateSummary {
 		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: "Responses reasoning requires a same-protocol route"}
 	}
@@ -625,6 +624,9 @@ func decodeResponsesReasoningForChat(raw json.RawMessage, out *ReasoningIntent) 
 				Msg: "'reasoning.effort' must be a string"}
 		}
 		*out = intent
+	}
+	if summary == "auto" {
+		loseDrop("reasoning.summary", "automatic reasoning summaries have no Chat mapping")
 	}
 	return nil
 }

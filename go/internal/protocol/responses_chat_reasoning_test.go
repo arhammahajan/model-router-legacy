@@ -53,6 +53,28 @@ func TestRCDecodeEffortExactNoLoss(t *testing.T) {
 	}
 }
 
+func TestResponsesAutomaticSummaryLossPreservesEffort(t *testing.T) {
+	raw := []byte(`{"model":"m","input":"Hi","reasoning":{"effort":"medium","summary":"auto"}}`)
+	gen, losses, rerr := DecodeResponsesRequest(raw, DefaultLimits())
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(losses) != 1 || losses[0].Field != "reasoning.summary" || losses[0].Action != "dropped" {
+		t.Fatalf("expected automatic summary loss, got %v", losses)
+	}
+	if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
+		t.Fatalf("strict route must reject the loss: %v", rerr)
+	}
+	planned, reasoningLosses := PlanEffort(gen.Reasoning, rcCaps(t, nil), OrdinaryRoute())
+	if len(reasoningLosses) != 0 {
+		t.Fatalf("unexpected effort loss: %v", reasoningLosses)
+	}
+	out, rerr := EncodeChatRequest(gen, planned, "upstream")
+	if rerr != nil || !strings.Contains(string(out), `"reasoning_effort":"medium"`) || strings.Contains(string(out), "summary") {
+		t.Fatalf("wanted only named effort on Chat wire, got %s, %v", out, rerr)
+	}
+}
+
 func TestRCDecodeNullEmptyNoControl(t *testing.T) {
 	for _, raw := range []string{
 		`{"model":"m","input":"Hi","reasoning":null}`,
