@@ -134,11 +134,11 @@ func chatToolChoice(g *Generation) any {
 
 // encodeChatMessages renders IR messages as Chat wire messages. Text blocks
 // keep their order by concatenation; tool calls and results keep theirs by
-// position. User Blocks (bounded image vertical) render as an ordered
-// content array of text and image_url data-URL blocks with exact MIME/data
-// preservation. Shapes the decoder never produces (results on a non-tool
-// message, text on a tool message, Blocks outside a user message) are
-// rejected rather than silently reordered.
+// position. User Blocks (bounded image/audio/PDF verticals) render as an
+// ordered content array of text, image_url data-URL, input_audio, and file
+// blocks with exact MIME/data preservation. Shapes the decoder never
+// produces (results on a non-tool message, text on a tool message, Blocks
+// outside a user message) are rejected rather than silently reordered.
 func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 	out := make([]any, 0, len(msgs))
 	for i, m := range msgs {
@@ -161,17 +161,36 @@ func encodeChatMessages(msgs []Message) ([]any, *RouterError) {
 			if len(m.Blocks) > 0 {
 				arr := make([]any, 0, len(m.Blocks))
 				for _, b := range m.Blocks {
-					if b.IsImage {
+					switch b.Kind {
+					case ContentKindImage:
 						arr = append(arr, map[string]any{
 							"type": "image_url",
 							"image_url": map[string]any{
 								"url": "data:" + b.Image.MIME + ";base64," + b.Image.Data,
 							},
 						})
-						continue
-					}
-					if b.Text != "" {
-						arr = append(arr, map[string]any{"type": "text", "text": b.Text})
+					case ContentKindAudio:
+						arr = append(arr, map[string]any{
+							"type": "input_audio",
+							"input_audio": map[string]any{
+								"data":   b.Audio.Data,
+								"format": b.Audio.Format,
+							},
+						})
+					case ContentKindFile:
+						arr = append(arr, map[string]any{
+							"type": "file",
+							"file": map[string]any{
+								"file_data": "data:" + b.File.MIME + ";base64," + b.File.Data,
+								"filename":  b.File.Filename,
+							},
+						})
+					case ContentKindText, "":
+						if b.Text != "" {
+							arr = append(arr, map[string]any{"type": "text", "text": b.Text})
+						}
+					default:
+						return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
 					}
 				}
 				out = append(out, map[string]any{"role": "user", "content": arr})

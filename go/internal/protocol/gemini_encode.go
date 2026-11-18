@@ -214,14 +214,20 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 			if len(m.Blocks) > 0 {
 				parts := make([]any, 0, len(m.Blocks))
 				for _, b := range m.Blocks {
-					if b.IsImage {
+					switch b.Kind {
+					case ContentKindImage:
 						parts = append(parts, map[string]any{"inlineData": map[string]any{
 							"mimeType": b.Image.MIME, "data": b.Image.Data,
 						}})
-						continue
-					}
-					if b.Text != "" {
-						parts = append(parts, map[string]any{"text": b.Text})
+					case ContentKindText, "":
+						if b.Text != "" {
+							parts = append(parts, map[string]any{"text": b.Text})
+						}
+					default:
+						// Chat->Gemini audio/file bridging is deferred to a
+						// separate reviewed unit; Blocks of those kinds never
+						// arise from the Chat->Gemini decoder.
+						return nil, nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
 					}
 				}
 				if len(parts) == 0 {

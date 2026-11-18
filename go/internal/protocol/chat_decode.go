@@ -1069,7 +1069,7 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 				if t != nil {
 					m.Texts = append(m.Texts, *t)
 					if t.Text != "" {
-						ordered = append(ordered, ContentBlock{Text: t.Text})
+						ordered = append(ordered, ContentBlock{Kind: ContentKindText, Text: t.Text})
 					}
 				}
 				if img != nil {
@@ -1267,7 +1267,7 @@ func decodeChatImageURLForGemini(prefix string, b map[string]json.RawMessage, lo
 	if hasDetail && detail != "auto" {
 		lose(prefix+".image_url.detail", "image detail has no Gemini equivalent")
 	}
-	return nil, &ContentBlock{IsImage: true, Image: *img}, nil
+	return nil, &ContentBlock{Kind: ContentKindImage, Image: *img}, nil
 }
 
 // validateMediaBlock checks a reviewed media wrapper: the member must be a

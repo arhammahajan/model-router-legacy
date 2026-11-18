@@ -27,7 +27,7 @@ func TestG11ImageOrderPreserved(t *testing.T) {
 	}
 	got := []string{}
 	for _, b := range g.Messages[0].Blocks {
-		if b.IsImage {
+		if b.Kind == ContentKindImage {
 			got = append(got, "img:"+b.Image.MIME)
 		} else {
 			got = append(got, "txt:"+b.Text)

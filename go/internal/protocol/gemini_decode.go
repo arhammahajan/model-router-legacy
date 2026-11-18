@@ -25,19 +25,21 @@
 // mixes text with functionResponse, has no exact destination
 // representation: reordering silently would change the conversation, so
 // mixed-order contents are rejected in both modes rather than guessed.
-// The bounded image vertical preserves user text/image interleave in
-// order: user Blocks hold text and image_url blocks exactly as sent for
-// the Chat destination; mixing that content with functionResponse in one
-// Content is still rejected in both modes.
+// The bounded media verticals preserve user text/media interleave in
+// order: user Blocks hold text, image_url, input_audio, and file blocks
+// exactly as sent for the Chat destination; mixing that content with
+// functionResponse in one Content is still rejected in both modes.
 //
-// Media rule (bounded G11 vertical): only user-role inlineData images in
-// the finite allowlist (image/png, image/jpeg, image/webp, image/gif)
-// bridge to Chat image_url data URLs with exact MIME/data preservation.
-// All other well-formed media (other MIME types, model-produced media,
-// fileData URI references, FunctionResponse parts) keeps the existing
-// diagnosed loss/refusal. Malformed inline shape, MIME syntax, or base64
+// Media rule (bounded image/audio/PDF verticals): only user-role inlineData
+// media in the finite sets (image/png, image/jpeg, image/webp, image/gif to
+// image_url; audio/wav, audio/x-wav, audio/wave to input_audio wav and
+// audio/mpeg, audio/mp3 to mp3; application/pdf to file) bridges to Chat
+// with exact MIME/data preservation and safe filename handling. All other
+// well-formed media (other MIME types, model-produced media, fileData URI
+// references, FunctionResponse parts) keeps the existing diagnosed
+// loss/refusal. Malformed inline shape, MIME syntax, base64, or displayName
 // is 400 pre-I/O in both modes; base64 is bounded by the existing
-// per-field limit and never decoded to pixels or fetched.
+// per-field limit and never decoded to pixels/audio or fetched.
 //
 // Identity policy (documented, scoped to one request): supplied
 // functionCall/functionResponse ids are opaque provider handles and are
@@ -571,16 +573,16 @@ func (d *gdecDecoder) modelTurn(ci int, parts []map[string]json.RawMessage) (*Me
 }
 
 // userTurn decodes one user content into tool messages plus at most one
-// user message. Text/image and functionResponse in the same content are
-// rejected rather than split in a guessed order. Ordered text/image
-// interleave bridges to Chat only; other destinations diagnose media as a
-// loss via loseDataPart.
+// user message. Text/media and functionResponse in the same content are
+// rejected rather than split in a guessed order. Ordered text/image/audio/
+// file interleave bridges to Chat only; other destinations diagnose media
+// as a loss via loseDataPart.
 func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Message, *RouterError) {
 	var out []Message
 	var sb strings.Builder
 	var ordered []ContentBlock
 	hasText := false
-	hasImage := false
+	hasMedia := false
 	hasResponse := false
 	for pi, p := range parts {
 		if p == nil {
@@ -624,19 +626,30 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 			if s != "" {
 				hasText = true
 				sb.WriteString(s)
-				ordered = append(ordered, ContentBlock{Text: s})
+				ordered = append(ordered, ContentBlock{Kind: ContentKindText, Text: s})
 			}
 		case "inlineData":
-			img, named, rerr := gdecValidateInlineImage(path, part["inlineData"], d.lim)
+			block, named, filenameFallback, rerr := gdecValidateInlineMedia(path, part["inlineData"], d.lim)
 			if rerr != nil {
 				return nil, rerr
 			}
-			if img != nil && d.dest == geminiDestChat {
-				if named {
-					d.lose(path+".inlineData.displayName", "image display names have no Chat equivalent", false)
+			if block != nil && d.dest == geminiDestChat {
+				switch block.Kind {
+				case ContentKindImage:
+					if named {
+						d.lose(path+".inlineData.displayName", "image display names have no Chat equivalent", false)
+					}
+				case ContentKindAudio:
+					if named {
+						d.lose(path+".inlineData.displayName", "audio display names have no Chat equivalent", false)
+					}
+				case ContentKindFile:
+					if filenameFallback {
+						d.lose(path+".inlineData.displayName", "PDF display name is not a safe filename; default filename used", false)
+					}
 				}
-				hasImage = true
-				ordered = append(ordered, ContentBlock{IsImage: true, Image: *img})
+				hasMedia = true
+				ordered = append(ordered, *block)
 				continue
 			}
 			d.lose(path+".inlineData", "media input has no reviewed bridge mapping", false)
@@ -655,11 +668,11 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 			}
 		}
 	}
-	if (hasText || hasImage) && hasResponse {
+	if (hasText || hasMedia) && hasResponse {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("'contents[%d]' mixes function responses with text or images; mixed order requires a same-protocol route", ci)}
+			Msg: fmt.Sprintf("'contents[%d]' mixes function responses with text or media; mixed order requires a same-protocol route", ci)}
 	}
-	if hasImage {
+	if hasMedia {
 		var texts []TextContent
 		if sb.Len() > 0 {
 			texts = []TextContent{{Text: sb.String()}}

@@ -6,6 +6,12 @@
 // allowlist, the MIME syntax rule, or the base64 canonicalization: this
 // file is the single owner so the two decoders cannot drift.
 //
+// The Gemini->Chat audio (WAV/MP3 MIME variants to input_audio) and PDF
+// (application/pdf to file) verticals reuse the same MIME syntax rule,
+// base64 canonicalization, and per-field bound from this file, so all media
+// directions share one validation/canonicalization policy. Image behavior
+// is preserved exactly.
+//
 // Source (verified November 2026, primary docs only; grounded from
 // HEAD:model_router/gemini.py):
 //
@@ -113,4 +119,94 @@ func splitImageDataURL(url string) (mime, data string, isData, malformed bool) {
 	}
 	mime = header[:len(header)-len(encoding)]
 	return mime, payload, true, false
+}
+
+// audioFormatByMIME is the finite WAV/MP3 MIME-variant set the Python
+// bridge carries as Chat input_audio (HEAD:model_router/gemini.py _AUDIO_FORMATS).
+// Keys are lowercased MIMEs; values are the Chat input_audio formats.
+var audioFormatByMIME = map[string]string{
+	"audio/wav":  "wav",
+	"audio/x-wav": "wav",
+	"audio/wave": "wav",
+	"audio/mpeg": "mp3",
+	"audio/mp3":  "mp3",
+}
+
+// pdfMIME is the single PDF MIME bridged to Chat file blocks.
+const pdfMIME = "application/pdf"
+
+// pdfDefaultFilename is the Chat filename when inlineData carries no safe
+// displayName (matches the Python bridge default).
+const pdfDefaultFilename = "document.pdf"
+
+// pdfFilenameOK is the safe Chat filename rule, mirroring the Python
+// bridge _FILENAME ([\w. -]{1,100}). \p{L}/\p{N} approximate Python's
+// Unicode \w; path separators, control characters, and other shells are
+// never preserved. An unsafe displayName falls back to the default with an
+// explicit loss rather than leaking the value or failing the request.
+var pdfFilenameOK = regexp.MustCompile(`^[\p{L}\p{N}_. \-]{1,100}$`)
+
+// validateAudioPayload checks a MIME/data pair for the bounded audio
+// vertical, reusing the shared MIME syntax rule, base64 canonicalization,
+// and per-field bound. Malformed MIME syntax or invalid/unbounded base64
+// is a 400; a well-formed but unlisted MIME returns (nil, nil) so the
+// caller records the existing diagnosed media loss. The returned
+// AudioContent carries the Chat format and standard padded base64.
+func validateAudioPayload(mimePath, dataPath, mime, data string, lim Limits) (*AudioContent, *RouterError) {
+	bad := func(msg string) *RouterError {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
+	if !imageMIME.MatchString(mime) {
+		return nil, bad("'" + mimePath + "' must be a media type")
+	}
+	if len(data) > lim.MaxArgsChars {
+		return nil, bad("'" + dataPath + "' exceeds the size bound")
+	}
+	canon, valid := canonicalImageBase64(data)
+	if !valid {
+		return nil, bad("'" + dataPath + "' must be base64")
+	}
+	if len(canon) > lim.MaxArgsChars {
+		return nil, bad("'" + dataPath + "' exceeds the size bound")
+	}
+	format, ok := audioFormatByMIME[strings.ToLower(mime)]
+	if !ok {
+		return nil, nil
+	}
+	return &AudioContent{Format: format, Data: canon}, nil
+}
+
+// validatePDFData checks a MIME/data pair for the bounded PDF vertical,
+// reusing the shared MIME syntax rule, base64 canonicalization, and
+// per-field bound. Malformed MIME syntax or invalid/unbounded base64 is a
+// 400; a well-formed but non-PDF MIME returns ("", false, nil) so the
+// caller records the existing diagnosed media loss. On success it returns
+// the standard padded base64 for the original bytes.
+func validatePDFData(mimePath, dataPath, mime, data string, lim Limits) (string, bool, *RouterError) {
+	bad := func(msg string) *RouterError {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
+	if !imageMIME.MatchString(mime) {
+		return "", false, bad("'" + mimePath + "' must be a media type")
+	}
+	if len(data) > lim.MaxArgsChars {
+		return "", false, bad("'" + dataPath + "' exceeds the size bound")
+	}
+	canon, valid := canonicalImageBase64(data)
+	if !valid {
+		return "", false, bad("'" + dataPath + "' must be base64")
+	}
+	if len(canon) > lim.MaxArgsChars {
+		return "", false, bad("'" + dataPath + "' exceeds the size bound")
+	}
+	if strings.ToLower(mime) != pdfMIME {
+		return "", false, nil
+	}
+	return canon, true, nil
+}
+
+// pdfSafeFilename reports whether a displayName is safe to preserve as the
+// Chat filename. The check is syntactic only and never echoes the value.
+func pdfSafeFilename(name string) bool {
+	return pdfFilenameOK.MatchString(name)
 }

@@ -58,13 +58,47 @@ type ImageContent struct {
 	Data string
 }
 
-// ContentBlock is one ordered user content element: either plain text or
-// one inline image. The slice preserves the Gemini part order so the Chat
-// wire array interleaves text and image_url blocks exactly.
+// AudioContent is one bounded inline audio for the Gemini->Chat audio
+// bridge (Chat input_audio only). Format is the Chat format ("wav" | "mp3")
+// mapped from the Gemini MIME; Data is standard padded base64 for the
+// original bytes. Audio is never fetched or decoded.
+type AudioContent struct {
+	Format string
+	Data   string
+}
+
+// FileContent is one bounded inline PDF for the Gemini->Chat file bridge
+// (Chat file blocks only). MIME is lowercased ("application/pdf"), Data is
+// standard padded base64, and Filename is the safe Chat filename (defaults
+// to "document.pdf"). File content is never fetched.
+type FileContent struct {
+	MIME     string
+	Data     string
+	Filename string
+}
+
+// ContentKind is the closed set of ordered user content variants. Blocks
+// preserve the Gemini part order so the Chat wire array interleaves text,
+// image_url, input_audio, and file blocks exactly.
+type ContentKind string
+
+const (
+	ContentKindText  ContentKind = "text"
+	ContentKindImage ContentKind = "image"
+	ContentKindAudio ContentKind = "audio"
+	ContentKindFile  ContentKind = "file"
+)
+
+// ContentBlock is one ordered user content element: plain text, inline
+// image, inline audio, or inline file. Kind is closed; Text is set only for
+// text blocks, Image only for image blocks, Audio only for audio blocks,
+// and File only for file blocks.
 type ContentBlock struct {
-	IsImage bool
-	Text    string       // when !IsImage
-	Image   ImageContent // when IsImage
+	Kind  ContentKind
+	Text  string       // when Kind == ContentKindText
+	Image ImageContent // when Kind == ContentKindImage
+	Audio AudioContent // when Kind == ContentKindAudio
+	File  FileContent  // when Kind == ContentKindFile
 }
 
 // ToolCall is one assistant-requested invocation with a stable identity.
@@ -93,11 +127,12 @@ type Message struct {
 	Texts     []TextContent
 	ToolCalls []ToolCall
 	Results   []ToolResult
-	// Blocks carries ordered text/image interleave for the bounded
-	// Gemini->Chat image vertical (user messages only). Nil when the
-	// message carries no image: text-only messages keep the historical
-	// Texts-only shape. Other destinations never receive Blocks; their
-	// decoders diagnose media as a loss before any I/O.
+	// Blocks carries ordered text/media interleave for the bounded
+	// Gemini->Chat media verticals (user messages only): text, image,
+	// audio, and PDF file blocks in Gemini part order. Nil when the
+	// message carries no bridged media: text-only messages keep the
+	// historical Texts-only shape. Other destinations never receive
+	// Blocks; their decoders diagnose media as a loss before any I/O.
 	Blocks []ContentBlock
 }
 
