@@ -73,10 +73,13 @@ in `todo.md`; the current work is tracked here and in
   the last runtime changes. Coverage includes the stream failure matrix,
   independent streamed-search review, and fake upstreams for media and tools.
 - [x] Document configuration migration, isolated staging, and rollback.
-- [ ] Record actual deployment/harness acceptance separately. Real provider
-  credentials, launcher availability and paid generations require concrete
-  deployment authorization. Offline checks do not imply a live cutover.
+- [x] Verify live launcher requests on staging and cut over the local user
+  service. Pi, Muse, Cline, and Antigravity completed live requests. Pi's
+  launcher also passed on port 4000 after the switch. All 27 model IDs
+  carried over. Antigravity passed with `gemini-4-argon`. Its saved default,
+  `gemini-3.8-flash`, was missing from both catalogs.
 
-No PR, push, service replacement or production cutover is implied by a local
-completion commit. Existing Python entry points and private configuration stay
-available throughout the migration.
+The local `model-router.service` uses a systemd drop-in to select Go. The
+original Python unit and configuration remain available for rollback. Remove
+the Go drop-in, reload the user manager, and restart the service to restore
+the previous launcher.
