@@ -1,14 +1,14 @@
 # Streaming counterpart to opt-in Responses→Chat search
 
 Scope: source-facing SSE for the already accepted complete
-`docs/go-search-runtime-contract.md` vertical. Design only. Same
+`docs/go-search-runtime-contract.md` vertical. Same
 binding, one search, same loss. No new tools, filters, location,
 context-size, forced choice, state, or previous search items.
 
 ## Admission (stream:true only)
 
-- Keep `DecodeSearchAdmission` slice checks verbatim, except accept
-  `"stream": true` and refuse absent/false here. All other refusals
+- `DecodeSearchAdmission` accepts `"stream": true` for this path. An
+  absent or false flag selects the complete reply. All other refusals
   (strict, unbound, unknown keys, extra tools, filters, `store`,
   `max_tool_calls`, non-text history, tool history, `include` beyond
   `web_search_call.action.sources`) stay pre-I/O with zero calls.
@@ -39,8 +39,8 @@ context-size, forced choice, state, or previous search items.
   duplicates/extras, `tool_calls` finish, no text/refusal/mixed output.
   Small bounded buffering here is internal and never downstream.
 - No-call path (stop/length/content-filter, no calls): stream the
-  ordinary generation directly through the existing
-  `ChatToResponsesSSETranslator` + committer + tools/choice echo path.
+  already-decoded response as typed events through the Responses encoder,
+  committer, and tools/choice echo path.
   One model round, no `web_search_call`, public model preserved.
 - Query failure, malformed wrapper, second-call shape, or budget
   failure is pre-commit: HTTP error, no 200, no events, close
@@ -107,10 +107,9 @@ context-size, forced choice, state, or previous search items.
   `maxSearchAnnotations`; excess fails closed.
 - Compute spans at terminal assembly from the encoder `TerminalBuffer`
   text plus the kept `SearchResultView` list, reusing the complete-path
-  rune-offset rule (`start_index`/`end_index` in characters). Feed the
-  rune counter from the `TextFragment` stream with a small ASCII tail
-  (marker prefix split across deltas); do not reparse downstream JSON,
-  do not rebuild maps per frame, do not add a second full-text copy.
+  rune-offset rule (`start_index`/`end_index` in characters). The existing
+  terminal text buffer joins split markers so the encoder can validate citations
+  without reparsing downstream frames.
 - `include` controls `action.sources` only, as in the complete path.
 
 ## Provider identity and slot/deadline

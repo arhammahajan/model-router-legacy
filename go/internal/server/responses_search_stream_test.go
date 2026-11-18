@@ -241,9 +241,20 @@ func TestSearchStreamCallLineage(t *testing.T) {
 		h.chatHeaders[1].Get("Authorization") != "Bearer upstream-secret" {
 		t.Fatalf("provider credential must stay fixed")
 	}
+	var firstRequest map[string]any
+	if err := json.Unmarshal(h.chatBodies[0], &firstRequest); err != nil {
+		t.Fatal(err)
+	}
+	if firstRequest["stream"] != false || firstRequest["stream_options"] != nil {
+		t.Fatalf("first model request must ask for a complete response: %s", h.chatBodies[0])
+	}
 	var second map[string]any
 	if err := json.Unmarshal(h.chatBodies[1], &second); err != nil {
 		t.Fatal(err)
+	}
+	options, _ := second["stream_options"].(map[string]any)
+	if second["stream"] != true || options["include_usage"] != true {
+		t.Fatalf("continuation must request SSE with usage: %s", h.chatBodies[1])
 	}
 	if second["tool_choice"] != "none" {
 		t.Fatalf("continuation must disable further calls: %v", second["tool_choice"])
@@ -385,6 +396,7 @@ func TestSearchStreamSecondCallFailed(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", searchStreamChunk(`{"content":"First answer delta"}`, ""))
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", searchStreamChunk(`{"tool_calls":[{"index":0,"id":"call_3","type":"function","function":{"name":"router_web_search","arguments":"{\"query\":\"again\"}"}}]}`, ""))
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", searchStreamChunk(`{}`, "tool_calls"))
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", searchStreamUsageChunk(11, 5))

@@ -367,7 +367,7 @@ work is tracked in the completion checklist.
 
 ## Opt-in search replacement
 
-An explicit search binding allows complete Responses requests to use SearXNG
+An explicit search binding allows Responses requests to use SearXNG
 on a configured lossy Chat route. The router waits for the upstream model to
 request the search, sends one search request, and resumes the same model with
 the result. The response reports the substitution as a translation loss and
@@ -390,9 +390,12 @@ backend = "internal"
 The translated path accepts one `web_search_preview` tool without options.
 Use `include: ["web_search_call.action.sources"]` to return the consulted
 result URLs. Inline annotations refer to actual result labels in the answer.
-Streaming, additional tools, search filters, and stateful requests are
-refused on this path. Native Responses routes pass hosted search through to
-their provider. See the [search contract](../docs/go-search-runtime-contract.md).
+For streamed requests, the first model round decides whether to search. When
+search runs, the router sends a search output item before streaming the final
+answer deltas. The terminal event carries usage for both model rounds and
+annotations for verified sources. Additional tools, search filters, and
+stateful requests are refused. Native Responses routes forward hosted search
+to the provider. [Search contract](../docs/go-search-runtime-contract.md)
 
 ## Translation scope (Chat ↔ Anthropic)
 

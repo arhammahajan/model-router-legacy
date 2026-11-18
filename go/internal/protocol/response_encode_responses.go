@@ -51,7 +51,7 @@ func encodeResponsesResponse(resp Response, publicModel string, trace *Responses
 		return nil, rerr
 	}
 	if trace != nil {
-		output = append([]any{RenderWebSearchCall(trace.Query, trace.Results, trace.IncludeSources)}, output...)
+		output = append([]any{renderWebSearchCall(newResponsesID("ws"), "completed", *trace)}, output...)
 	}
 	usage := responsesResponseUsage(resp)
 	data, rerr := renderResponsesResponse(publicModel, responsesNowUnix(), status, incompleteReason, output, usage)

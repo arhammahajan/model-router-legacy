@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -34,31 +35,10 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 			Msg:  "web_search_preview requires an opt-in binding for this route"})
 		return true, 400
 	}
-	// Shared admission: complete and stream share every slice check; only
-	// the stream flag differs. Peek the flag to select the decoder so
-	// absent/false stays on the complete path and true enters streaming.
-	var probe map[string]json.RawMessage
-	wantStream := false
-	if err := json.Unmarshal(body, &probe); err == nil {
-		_ = json.Unmarshal(probe["stream"], &wantStream)
-	}
-	var plan *protocol.SearchPlan
-	var gen *protocol.Generation
-	var losses []protocol.Loss
-	if wantStream {
-		var rerr *protocol.RouterError
-		plan, gen, losses, rerr = protocol.DecodeSearchStreamAdmission(body, lim)
-		if rerr != nil {
-			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
-			return true, rerr.Status
-		}
-	} else {
-		var rerr *protocol.RouterError
-		plan, gen, losses, rerr = protocol.DecodeSearchAdmission(body, lim)
-		if rerr != nil {
-			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
-			return true, rerr.Status
-		}
+	plan, gen, losses, rerr := protocol.DecodeSearchAdmission(body, lim)
+	if rerr != nil {
+		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+		return true, rerr.Status
 	}
 	if gen.Reasoning.IsPresent() && snap.HasLlamaProvider(p.Name) &&
 		snap.LlamaRuntime(p.Name) == capability.RuntimeUnobserved {
@@ -89,7 +69,9 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 	}
 	headers := transport.OutboundHeaders(r.Header, p, config.DialectOpenAIResponses, dest, sess.ID, sess.Has)
 
-	upstreamBody1, rerr := protocol.EncodeChatRequest(gen, planned, model.Upstream)
+	first := *gen
+	first.Stream = false
+	upstreamBody1, rerr := protocol.EncodeChatRequest(&first, planned, model.Upstream)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
@@ -191,10 +173,12 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 	}
 	toolContent, views := protocol.BuildSearchToolContent(views, lim)
 
+	trace := protocol.ResponsesSearchTrace{Query: query, Results: views, IncludeSources: plan.IncludeSources}
 	// Continuation: original assistant call plus its bounded tool result.
 	// Same provider credential/session/endpoint; further calls disabled.
 	gen2 := &protocol.Generation{
 		Model:             gen.Model,
+		Stream:            gen.Stream,
 		Messages:          appendSearchContinuationMessages(gen.Messages, call, toolContent),
 		Tools:             []protocol.ToolDef{protocol.SearchContinuationTool()},
 		HasTools:          true,
@@ -226,9 +210,15 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return true, rerr.Status
 		}
+		defer res2.Stream.Close()
 		enc := protocol.NewResponsesEventEncoder(model.Name, lim)
-		enc.SetSearchPrelude(query, views, plan.IncludeSources, resp1.Usage, gen.MaxTokens)
-		return true, s.copySearchTranslatedStream(w, r, res2, model.Name, lossHeader, enc)
+		enc.SetSearchPrelude(trace, resp1.Usage, gen.MaxTokens)
+		return true, s.copyResponsesStream(w, r, res2, model.Name, lossHeader, searchSourceToolsRaw(), searchSourceChoiceRaw(),
+			func(src io.Reader, dst io.Writer, flush func()) *protocol.RouterError {
+				frames := protocol.NewSSEFrameReader(src, lim)
+				dec := protocol.NewChatStreamDecoder(lim)
+				return protocol.TranslateStream(frames, dec, enc, dst, flush, lim, protocol.DialectChat)
+			})
 	}
 	res2, rerr := s.up.Do(r.Context(), p, s.cfg.Retry, url, headers, upstreamBody2, false, s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
@@ -262,9 +252,7 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 	}
 	respFinal := resp2
 	respFinal.Usage = agg
-	translated, rerr := protocol.EncodeResponsesSearchResponse(respFinal, model.Name, protocol.ResponsesSearchTrace{
-		Query: query, Results: views, IncludeSources: plan.IncludeSources,
-	})
+	translated, rerr := protocol.EncodeResponsesSearchResponse(respFinal, model.Name, trace)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
@@ -281,71 +269,6 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 	}
 	s.writeJSON(w, 200, enriched)
 	return true, 200
-}
-
-// copySearchTranslatedStream pipes the final Chat SSE stream through the
-// existing decoder, lifecycle and Responses encoder with the synthetic
-// search prelude armed. It never buffers the final text outside the
-// encoder-owned TerminalBuffer and never builds a Chat JSON intermediate.
-// Commitment mirrors the ordinary translated stream: pre-commit failures
-// are HTTP errors, post-commit failures emit exactly one response.failed
-// with no success terminal.
-func (s *Server) copySearchTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, enc *protocol.ResponsesEventEncoder) int {
-	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
-	rc := http.NewResponseController(w)
-	if timeout > 0 {
-		defer rc.SetWriteDeadline(time.Time{})
-	}
-	committer := &responsesStreamCommitter{
-		w: w, rc: rc, timeout: timeout,
-		lossHeader: lossHeader, retryHeader: res.Header,
-	}
-	tracker := &anthropicStreamReadTracker{src: res.Stream}
-	flushFailed := false
-	lim := protocol.DefaultLimits()
-	toolsRaw, choiceRaw := searchSourceToolsRaw(), searchSourceChoiceRaw()
-	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
-	flush := func() {
-		if timeout > 0 {
-			rc.SetWriteDeadline(time.Now().Add(timeout))
-		}
-		if ferr := rc.Flush(); ferr != nil {
-			flushFailed = true
-			committer.failed = true
-			tracker.Close()
-		} else if timeout > 0 {
-			rc.SetWriteDeadline(time.Now().Add(timeout))
-		}
-	}
-	frames := protocol.NewSSEFrameReader(tracker, lim)
-	dec := protocol.NewChatStreamDecoder(lim)
-	rerr := protocol.TranslateStream(frames, dec, enc, echo, flush, lim, protocol.DialectChat)
-	if rerr != nil || flushFailed || committer.failed {
-		if !committer.committed {
-			tracker.Close()
-			if isPrecommitStreamTimeout(tracker, r.Context()) {
-				s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 504,
-					Code: "request_deadline_exceeded",
-					Msg:  "Overall upstream request deadline exceeded; generation may have been accepted and billed."})
-				return 504
-			}
-			s.writeIngressError(w, config.DialectOpenAIResponses, *rerrOrUpstream(rerr))
-			if rerr != nil {
-				return rerr.Status
-			}
-			return 502
-		}
-		if committer.failed || flushFailed {
-			tracker.Close()
-			return 200
-		}
-		if !committer.failedSent {
-			emitResponsesStreamError(committer, rc, timeout, publicModel, toolsRaw, choiceRaw)
-		}
-		tracker.Close()
-		return 200
-	}
-	return 200
 }
 
 // streamSearchNoCall renders the already-decoded complete typed first

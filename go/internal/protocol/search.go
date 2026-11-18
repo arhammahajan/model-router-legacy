@@ -94,23 +94,9 @@ func ContainsWebSearchPreview(raw []byte) bool {
 	return false
 }
 
-// DecodeSearchAdmission validates the closed complete search slice and
-// builds the semantic plan plus the first-round Generation. Source JSON
-// is parsed only here at the request boundary. Unsuitable shapes are
-// 400s before any upstream I/O; the service substitution always
-// contributes one approximated loss at tools[0].
+// DecodeSearchAdmission validates a bound search request and builds its plan.
+// The generation retains the requested downstream framing.
 func DecodeSearchAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
-	return decodeSearchAdmission(raw, lim, false)
-}
-
-// DecodeSearchStreamAdmission validates the closed streaming search
-// slice. Slice checks match the complete path verbatim except stream
-// must be present true; absent/false is a pre-I/O 400.
-func DecodeSearchStreamAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
-	return decodeSearchAdmission(raw, lim, true)
-}
-
-func decodeSearchAdmission(raw []byte, lim Limits, wantStream bool) (*SearchPlan, *Generation, []Loss, *RouterError) {
 	bad := func(msg string) (*SearchPlan, *Generation, []Loss, *RouterError) {
 		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 	}
@@ -186,13 +172,6 @@ func decodeSearchAdmission(raw []byte, lim Limits, wantStream bool) (*SearchPlan
 	gen, losses, rerr := decodeResponsesObject(top, lim, responsesDestChat)
 	if rerr != nil {
 		return nil, nil, nil, rerr
-	}
-	if wantStream {
-		if !gen.Stream {
-			return bad("'stream' must be true for search streaming")
-		}
-	} else if gen.Stream {
-		return bad("'stream' requires a same-protocol route for search")
 	}
 	gen.Tools = []ToolDef{SearchSyntheticTool()}
 	gen.HasTools = true
@@ -498,20 +477,18 @@ func buildSearchAnnotations(text string, results []SearchResultView) ([]map[stri
 	return out, nil
 }
 
-// RenderWebSearchCall prepends one completed web_search_call with a
-// router-issued item ID, action search, the actual query, and actual
-// result URLs only when the source include requested them.
-func RenderWebSearchCall(query string, results []SearchResultView, includeSources bool) map[string]any {
-	action := map[string]any{"type": "search", "query": query}
-	if includeSources {
-		srcs := make([]any, 0, len(results))
-		for _, r := range results {
+// renderWebSearchCall builds a source-facing item from recorded search results.
+func renderWebSearchCall(id, status string, trace ResponsesSearchTrace) map[string]any {
+	action := map[string]any{"type": "search", "query": trace.Query}
+	if trace.IncludeSources {
+		srcs := make([]any, 0, len(trace.Results))
+		for _, r := range trace.Results {
 			srcs = append(srcs, map[string]any{"type": "url", "url": r.URL})
 		}
 		action["sources"] = srcs
 	}
 	return map[string]any{
-		"type": "web_search_call", "id": newResponsesID("ws"),
-		"status": "completed", "action": action,
+		"type": "web_search_call", "id": id,
+		"status": status, "action": action,
 	}
 }

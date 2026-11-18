@@ -425,6 +425,12 @@ func enrichResponsesFrame(frame []byte, toolsRaw, choiceRaw json.RawMessage, max
 // Responses SSE with commitment awareness and bounded downstream writes. It
 // never buffers the whole generation and never repairs/retries.
 func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation) int {
+	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits(), Plan: gen.ToolPlan}
+	toolsRaw, choiceRaw := responsesRequestEcho(gen)
+	return s.copyResponsesStream(w, r, res, publicModel, lossHeader, toolsRaw, choiceRaw, tr.Translate)
+}
+
+func (s *Server) copyResponsesStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, toolsRaw, choiceRaw json.RawMessage, translate func(io.Reader, io.Writer, func()) *protocol.RouterError) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -439,10 +445,8 @@ func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Re
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	lim := protocol.DefaultLimits()
-	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
-	toolsRaw, choiceRaw := responsesRequestEcho(gen)
 	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
-	rerr := tr.Translate(tracker, echo, func() {
+	rerr := translate(tracker, echo, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))
 		}

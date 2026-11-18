@@ -1,9 +1,9 @@
 # Opt-in search replacement for Responses to Chat
 
-This contract covers complete Responses HTTP replies on routes that translate
+This contract covers Responses HTTP replies on routes that translate
 to Chat Completions. The router waits for the model to request a search, makes
 at most one search, and resumes the same model with the original call and its
-result. Responses SSE requires a separate continuation and event contract.
+result. [Responses SSE continuation](go-search-stream-runtime-contract.md)
 
 The source shape follows the [Responses web search guide](https://developers.openai.com/api/docs/guides/tools-web-search?api-mode=responses).
 Chat continuation uses the assistant tool call followed by a tool message with
@@ -36,7 +36,7 @@ backend = "internal"
 - The first slice admits text-only stateless history without tool calls,
   including ordinary text controls already supported by the bridge. It refuses
   additional tools, filters, location and context-size controls, forced choice,
-  streaming, private state, and previous search items. An `include` list may
+  private state, and previous search items. An `include` list may
   contain only `web_search_call.action.sources`.
 - Same-protocol traffic uses the existing native forwarding path. Chat
   `web_search_options` and other source tool types do not enter this plan.
@@ -88,8 +88,9 @@ or generation slot. Keep the adapter confined to search HTTP and wire validation
    Unknown markers and model-written URLs never create annotations.
 
 A normal no-call first response accounts for one model round. A search response
-accounts for two model rounds and at most one backend call. Reject streaming at
-admission until a separate source-facing search event lifecycle is reviewed.
+accounts for two model rounds and at most one backend call. With streaming, the
+first model round still requests a complete response. A search triggers an SSE
+continuation with terminal usage requested from the model.
 
 ## Offline acceptance
 
