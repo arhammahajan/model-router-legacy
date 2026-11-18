@@ -55,7 +55,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mode == "anthropic_to_gemini" {
-		status = s.serveAnthropicToGemini(w, r, p.provider, p.model, effBody, sess)
+		status = s.serveAnthropicToGemini(w, r, p.provider, p.model, effBody, sess, p.snap)
 		return
 	}
 	if mode != "native" {

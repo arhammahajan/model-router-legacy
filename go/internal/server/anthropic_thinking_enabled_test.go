@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -8,9 +9,11 @@ import (
 )
 
 // Bounded Anthropic thinking enabled HTTP wire: exact llama budget,
-// strict-loss policy before I/O, Responses/Gemini refusal, native bypass.
-// Gemini keeps the same-protocol refusal until the bridge can verify a
-// destination's native numeric budget support.
+// strict-loss policy before I/O, Responses refusal, Gemini trusted-fact
+// gating. Gemini admits the well-formed intent and emits the exact
+// generationConfig.thinkingConfig.thinkingBudget only on the pinned
+// canonical native fact; otherwise a diagnosed drop (strict 400 pre-I/O,
+// lossy 200 with header). No live creds/cache.
 
 func TestAnthEnabledLlamaExactWire(t *testing.T) {
 	up, rsrv, _ := llamaVerticalServer(t, capability.RuntimeLlamaCpp, "")
@@ -106,7 +109,8 @@ func TestAnthEnabledResponsesGeminiRefusalNoIO(t *testing.T) {
 	if got := anthDisabledCalls(h); got != 0 {
 		t.Fatalf("responses refusal must precede I/O, got %d", got)
 	}
-	// Gemini without a numeric-budget mapping refuses before I/O.
+	// Gemini without the trusted native fact: diagnosed runtime drop.
+	// Strict 400 pre-I/O, lossy 200 with header and no budget wire.
 	gh := newA2GHarness(t, a2gBridgeCfg(t))
 	post := func(url, body string) (int, []byte) {
 		s, _, d := postA2G(t, url, body, nil)
@@ -115,10 +119,23 @@ func TestAnthEnabledResponsesGeminiRefusalNoIO(t *testing.T) {
 	status, _ = post(gh.router.URL+"/v1/messages",
 		`{"model":"anth-gem","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"enabled","budget_tokens":1024}}`)
 	if status != 400 {
-		t.Fatalf("gemini enabled without a budget mapping must refuse, got %d", status)
+		t.Fatalf("gemini enabled without trusted fact must 400, got %d", status)
 	}
 	if got := a2gCalls(gh); got != 0 {
-		t.Fatalf("gemini refusal must precede I/O, got %d", got)
+		t.Fatalf("gemini drop must precede I/O, got %d", got)
+	}
+	// Lossy drops with header, still 200.
+	gh.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}],"modelVersion":"gemini-2.0-flash","responseId":"r1","usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`))
+	}
+	status, hdr, _ := postA2G(t, gh.router.URL+"/v1/messages",
+		`{"model":"anth-gem-lossy","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"enabled","budget_tokens":1024}}`, nil)
+	if status != 200 || hdr.Get("X-Model-Router-Loss") == "" {
+		t.Fatalf("gemini lossy must drop with header, got %d %q", status, hdr.Get("X-Model-Router-Loss"))
+	}
+	if !strings.Contains(hdr.Get("X-Model-Router-Loss"), "thinking") {
+		t.Fatalf("loss must name thinking: %q", hdr.Get("X-Model-Router-Loss"))
 	}
 }
 

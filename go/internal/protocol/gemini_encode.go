@@ -40,6 +40,22 @@ import (
 // body. The model name and streaming method live in the HTTP URL and are
 // never emitted here.
 func EncodeGeminiRequest(g *Generation) ([]byte, *RouterError) {
+	return encodeGeminiRequest(g, AbsentEffort())
+}
+
+// EncodeGeminiRequestWithPlan renders the IR with the typed planned Gemini
+// effort. Only Absent (emit nothing) and Budget (exact
+// generationConfig.thinkingConfig.thinkingBudget per the verified primary
+// GenerateContent REST contract
+// https://ai.google.dev/api/generate-content) are admitted; any other
+// planned target is internal misuse. The planner owns the trusted
+// capability gates (supported/min/max plus the exact BudgetNative
+// descriptor and int32 range); the encoder owns the exact wire member.
+func EncodeGeminiRequestWithPlan(g *Generation, planned PlannedEffort) ([]byte, *RouterError) {
+	return encodeGeminiRequest(g, planned)
+}
+
+func encodeGeminiRequest(g *Generation, planned PlannedEffort) ([]byte, *RouterError) {
 	contents, sysInstr, rerr := c2gEncodeContents(g.Messages)
 	if rerr != nil {
 		return nil, rerr
@@ -103,6 +119,24 @@ func EncodeGeminiRequest(g *Generation) ([]byte, *RouterError) {
 			genCfg = map[string]any{}
 		}
 		genCfg["stopSequences"] = g.Stop
+	}
+	// The typed target renders directly: Budget emits the exact
+	// thinkingBudget; Absent emits nothing. Named/Off never reach the
+	// Gemini encoder via the shared planner (dropped pre-I/O), so they
+	// fail as internal misuse rather than guessing a wire mapping.
+	switch planned.Kind() {
+	case EffortAbsent:
+	case EffortBudget:
+		budget, ok := planned.Budget()
+		if !ok || budget < 1 || budget > 2147483647 {
+			return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
+		}
+		if genCfg == nil {
+			genCfg = map[string]any{}
+		}
+		genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": budget}
+	case EffortNamed, EffortOff:
+		return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode upstream request"}
 	}
 	if genCfg != nil {
 		body["generationConfig"] = genCfg

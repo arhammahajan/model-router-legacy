@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
 	"github.com/model-router/model-router-go/internal/protocol"
 	"github.com/model-router/model-router-go/internal/router"
@@ -37,19 +38,29 @@ import (
 // serveAnthropicToGemini bridges POST /v1/messages to a Gemini upstream.
 // The caller owns the preamble (deadline, generation slot) and passes its
 // context via r.
-func (s *Server) serveAnthropicToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session) int {
+func (s *Server) serveAnthropicToGemini(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
 	gen, losses, rerr := protocol.DecodeAnthropicForGemini(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
+	// Same pinned snapshot plans the closed Budget intent through the
+	// shared planner for the Gemini destination: exact
+	// generationConfig.thinkingConfig.thinkingBudget only on the pinned
+	// canonical native fact, otherwise a diagnosed drop. Strict refuses
+	// pre-I/O via EnforcePolicy, lossy drops and reports. No model-name,
+	// family or URL heuristic is ever consulted.
+	contract := snap.RequestCapability(model, p)
+	caps := capability.ReasoningFor(contract)
+	planned, planLosses := protocol.PlanEffort(gen.Reasoning, caps, protocol.OrdinaryGeminiRoute())
+	losses = append(losses, planLosses...)
 	kept, rerr := protocol.EnforcePolicy(losses, p.IsLossy())
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status
 	}
-	upstreamBody, rerr := protocol.EncodeGeminiRequest(gen)
+	upstreamBody, rerr := protocol.EncodeGeminiRequestWithPlan(gen, planned)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectAnthropic, *rerr)
 		return rerr.Status

@@ -175,15 +175,26 @@ func TestA2GTopKThinkingMaxTokens(t *testing.T) {
 		"messages":[{"role":"user","content":"hi"}]}`)
 	a2gExpect400(t, `{"model":"m","max_tokens":8,"top_k":"5",
 		"messages":[{"role":"user","content":"hi"}]}`)
-	// Thinking: explicit disabled is a diagnosed loss; enabled/adaptive
-	// require a same-protocol route.
+	// Thinking: explicit disabled is a diagnosed loss; enabled admits the
+	// well-formed Budget intent (planner gates the exact wire on the pinned
+	// canonical native fact); adaptive requires a same-protocol route.
 	rawDis := `{"model":"m","max_tokens":8,"thinking":{"type":"disabled"},
 		"messages":[{"role":"user","content":"hi"}]}`
 	if _, losses := mustA2GDecode(t, rawDis); !a2gLossFields(losses)["thinking"] {
 		t.Fatalf("disabled thinking needs a diagnosed loss, got %+v", losses)
 	}
-	a2gExpect400(t, `{"model":"m","max_tokens":8,"thinking":{"type":"enabled","budget_tokens":1024},
-		"messages":[{"role":"user","content":"hi"}]}`)
+	rawEn := `{"model":"m","max_tokens":8,"thinking":{"type":"enabled","budget_tokens":1024},
+		"messages":[{"role":"user","content":"hi"}]}`
+	gEn, lossesEn := mustA2GDecode(t, rawEn)
+	if !gEn.Reasoning.IsBudget() || gEn.Reasoning.Origin() != "thinking" {
+		t.Fatalf("enabled thinking must be Budget intent: %+v", gEn.Reasoning)
+	}
+	if b, _ := gEn.Reasoning.Budget(); b != 1024 {
+		t.Fatalf("enabled budget must be exact: %d", b)
+	}
+	if len(lossesEn) != 0 {
+		t.Fatalf("no-display enabled must be lossless at decode: %v", lossesEn)
+	}
 	a2gExpect400(t, `{"model":"m","max_tokens":8,"thinking":{"type":"adaptive"},
 		"messages":[{"role":"user","content":"hi"}]}`)
 	a2gExpect400(t, `{"model":"m","max_tokens":8,"thinking":{"type":"disabled","budget_tokens":1},

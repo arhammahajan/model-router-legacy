@@ -424,13 +424,17 @@ func knownAnthropicField(key string) bool {
 // Responses destinations the same well-formed disabled shape decodes to the
 // closed Off intent (origin "thinking") for the shared planner. Enabled
 // with a positive budget decodes to the closed Budget intent (origin
-// "thinking") for the Chat destination only, reusing the shared planner's
-// Budget gates (llama.cpp Chat exact, otherwise diagnosed drop, no
-// budget-to-level table). Enabled for Responses/Gemini and
-// adaptive/between_tools keep the existing hard same-protocol refusal:
-// no verified exact Gemini thinkingBudget wire mapping is established in
-// this slice (Python plans an adapter param, not native wire; live primary
-// docs unverified offline), and Responses has no budget control.
+// "thinking") for the Chat and Gemini destinations, reusing the shared
+// planner's Budget gates (llama.cpp Chat exact; Gemini exact only on the
+// pinned canonical native thinkingBudget fact
+// generationConfig.thinkingConfig.thinkingBudget per the verified primary
+// GenerateContent REST contract
+// https://ai.google.dev/api/generate-content and the thinking ranges in
+// https://ai.google.dev/gemini-api/docs/generate-content/thinking,
+// otherwise diagnosed drop, no budget-to-level table). Enabled for
+// Responses and adaptive/between_tools keep the existing hard
+// same-protocol refusal: Responses has no budget control, and
+// adaptive/between_tools have no numeric budget.
 // Provider-private thinking state must never be silently dropped.
 //
 // Reviewed contract (https://docs.anthropic.com/en/api/messages):
@@ -511,16 +515,16 @@ func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, g
 			}
 			hasDisplay = true
 		}
-		if dest == anthropicDestResponses || dest == anthropicDestGemini {
+		if dest == anthropicDestResponses {
 			// Retain the existing hard same-protocol refusal. Responses
-			// has no budget control (no guessed budget-to-level table);
-			// Gemini support requires a trusted capability and a native
-			// budget mapping. This slice only plans numeric Chat budgets.
+			// has no budget control (no guessed budget-to-level table).
 			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: "Anthropic thinking requires a same-protocol route"}
 		}
-		// Chat destination: independent display loss does not block the
-		// exact budget intent (mirrors Python's separate display gate).
+		// Chat and Gemini destinations: independent display loss does not
+		// block the exact budget intent (mirrors Python's separate display
+		// gate). The Gemini wire is gated later on the pinned canonical
+		// native thinkingBudget fact, never on model IDs or URLs.
 		if hasDisplay {
 			lose("thinking.display", "thinking display has no equivalent control; the destination's default applies")
 		}

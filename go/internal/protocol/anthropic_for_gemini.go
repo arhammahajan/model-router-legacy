@@ -29,8 +29,12 @@
 //     no topK; forwarding an Anthropic-native control onto a foreign topK
 //     would be capability inference, so a well-formed value is a
 //     diagnosed loss.
-//   - thinking: explicit disabled is a diagnosed loss; any reasoning
-//     configuration requires a same-protocol route.
+//   - thinking: explicit disabled is a diagnosed loss; enabled with a
+//     positive budget decodes to the closed Budget intent for the shared
+//     planner (exact generationConfig.thinkingConfig.thinkingBudget only
+//     on the pinned canonical native thinkingBudget fact, otherwise a
+//     diagnosed drop); adaptive/between_tools require a same-protocol
+//     route.
 //
 // Null policy mirrors the sibling decoders: explicit null on an optional
 // field means absent, except for `stream` (explicit bool) and nested bool

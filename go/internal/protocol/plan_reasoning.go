@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"math"
+
 	"github.com/model-router/model-router-go/internal/capability"
 )
 
@@ -72,8 +74,9 @@ func (p PlannedEffort) Budget() (int64, bool) {
 
 // EffortTarget is the closed planning destination. Chat covers ordinary
 // and local Chat routes; Responses covers ordinary and local Responses
-// routes; Anthropic is the explicit bearer-compat unsupported-loss policy
-// (validated carrier diagnosed dropped, never an adapter approximation).
+// routes; Gemini covers the Gemini generateContent route; Anthropic is the
+// explicit bearer-compat unsupported-loss policy (validated carrier
+// diagnosed dropped, never an adapter approximation).
 type EffortTarget int
 
 const (
@@ -81,6 +84,8 @@ const (
 	TargetChat EffortTarget = iota
 	// TargetResponses plans for a Responses destination.
 	TargetResponses
+	// TargetGemini plans for a Gemini generateContent destination.
+	TargetGemini
 	// TargetAnthropic is the terminal compat dropped-loss policy.
 	TargetAnthropic
 )
@@ -116,6 +121,11 @@ func LocalRoute(rt capability.LocalRuntime) RouteScope {
 // local runtime.
 func OrdinaryResponsesRoute() RouteScope { return RouteScope{Target: TargetResponses} }
 
+// OrdinaryGeminiRoute plans a Gemini-destination request with no local
+// runtime. Only the pinned canonical contract gates the exact wire; model
+// IDs, families and provider URLs never do.
+func OrdinaryGeminiRoute() RouteScope { return RouteScope{Target: TargetGemini} }
+
 // LocalResponsesRoute plans a Responses-destination request for a
 // generated provider with the pinned runtime.
 func LocalResponsesRoute(rt capability.LocalRuntime) RouteScope {
@@ -131,22 +141,25 @@ func droppedEffortLoss(field, reason string) Loss {
 	return Loss{Field: field, Reason: reason, Action: "dropped"}
 }
 
-// PlanEffort plans one validated intent for the OpenAI destinations and the
-// bearer-compat Anthropic terminal policy from the canonical trusted
-// capability facts. It is the single generalized planner for ordinary named
-// effort, Off, explicit budgets and local native controls; there are no
-// pair-owned gates. Branch ordering mirrors Python reasoning.plan_reasoning: reasoning.supported=false first (Off
+// PlanEffort plans one validated intent for the OpenAI destinations, the
+// Gemini generateContent destination and the bearer-compat Anthropic
+// terminal policy from the canonical trusted capability facts. It is the
+// single generalized planner for ordinary named effort, Off, explicit
+// budgets and local native controls; there are no pair-owned gates. Branch
+// ordering mirrors Python reasoning.plan_reasoning: reasoning.supported=false first (Off
 // strips exactly), then the Unobserved local-runtime gate (present intent
 // drops; absent bypasses), then Off's toggle gate (LlamaCpp maps directly
-// for Chat, otherwise ordinary/Strata effort/enum checks), then explicit
-// Budget gates (budget-supported/min/max only, never effort gates;
-// LlamaCpp Chat maps exactly, everything else drops), then Named checks
-// (effort support plus known enum before the runtime mapping; derived
-// Llama budget tables are never gated on budget support/bounds). Unknown
-// (nil) facts are neutral; explicit false and known-enum mismatch diagnose
-// a dropped loss. A known-empty enum admits nothing. Literals are never
-// renamed, clamped, or defaulted. The loss field is the closed source
-// origin.
+// for Chat, otherwise ordinary/Strata effort/enum checks; Gemini drops),
+// then explicit Budget gates (budget-supported/min/max only, never effort
+// gates; LlamaCpp Chat maps exactly, Gemini maps exactly only on the
+// pinned native fact, everything else drops), then Named checks (effort
+// support plus known enum before the runtime mapping; derived Llama budget
+// tables are never gated on budget support/bounds; Gemini drops). Unknown
+// (nil) facts are neutral except for the Gemini native fact, which needs
+// an explicit supported=true plus the exact native descriptor; explicit
+// false and known-enum mismatch diagnose a dropped loss. A known-empty
+// enum admits nothing. Literals are never renamed, clamped, or defaulted.
+// The loss field is the closed source origin.
 func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, scope RouteScope) (PlannedEffort, []Loss) {
 	if !intent.IsPresent() {
 		return AbsentEffort(), nil
@@ -177,6 +190,9 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 	}
 
 	if intent.IsNone() {
+		if scope.Target == TargetGemini {
+			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "no reviewed Gemini thinking mapping for this control")}
+		}
 		if caps.ToggleSupported != nil && !*caps.ToggleSupported {
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model cannot disable thinking")}
 		}
@@ -205,6 +221,29 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		if caps.BudgetMax != nil && budget > *caps.BudgetMax {
 			return AbsentEffort(), []Loss{droppedEffortLoss(origin, "budget is outside the model's known bounds")}
 		}
+		// Gemini generateContent renders the exact thinkingBudget only on
+		// the pinned native fact: explicit reasoning.budget.supported=true
+		// plus BudgetNative protocol gemini at
+		// generationConfig.thinkingConfig.thinkingBudget (verified primary
+		// GenerateContent REST contract:
+		// https://ai.google.dev/api/generate-content,
+		// https://ai.google.dev/gemini-api/docs/generate-content/thinking).
+		// Unknown/false/alternate descriptors drop with a diagnosed loss,
+		// never a model-name or URL heuristic. The int32 wire range is
+		// checked here; the encoder owns the exact member.
+		if scope.Target == TargetGemini {
+			if caps.BudgetSupported == nil || !*caps.BudgetSupported {
+				return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model budget control is unsupported")}
+			}
+			if caps.BudgetNative == nil || caps.BudgetNative.Protocol() != "gemini" ||
+				caps.BudgetNative.Path() != "generationConfig.thinkingConfig.thinkingBudget" {
+				return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model budget control is unsupported")}
+			}
+			if budget < 1 || budget > math.MaxInt32 {
+				return AbsentEffort(), []Loss{droppedEffortLoss(origin, "budget is outside the model's known bounds")}
+			}
+			return BudgetEffortTarget(budget), nil
+		}
 		// Explicit budgets render only on confirmed LlamaCpp Chat.
 		// Ordinary Chat, Strata Chat and every Responses destination
 		// drop with a diagnosed loss (never silent, never 500 misuse).
@@ -214,6 +253,9 @@ func PlanEffort(intent ReasoningIntent, caps capability.ReasoningCapabilities, s
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "native thinking budget requires a native route")}
 	}
 
+	if scope.Target == TargetGemini {
+		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "no reviewed Gemini thinking mapping for this control")}
+	}
 	level, _ := intent.Level()
 	if caps.EffortSupported != nil && !*caps.EffortSupported {
 		return AbsentEffort(), []Loss{droppedEffortLoss(origin, "model capability is unsupported")}

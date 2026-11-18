@@ -9,14 +9,14 @@ import (
 )
 
 // Bounded Anthropic thinking enabled unit: Budget intent with origin
-// thinking for the Chat destination only. Ordinary Chat/Responses never
-// invent a budget-to-level table (diagnosed drop); Responses and Gemini
-// keep the hard same-protocol refusal; adaptive/between_tools unchanged.
-// Gemini exact mapping is explicitly NOT claimed in this slice: Python
-// plans a LiteLLM adapter param (not native wire) and live primary docs
-// (https://ai.google.dev/api/generate-content) were unverified offline,
-// so inventing generationConfig.thinkingConfig.thinkingBudget would be a
-// model-name heuristic. The refusal below documents that evidence.
+// thinking for the Chat and Gemini destinations. Ordinary Chat/Responses
+// never invent a budget-to-level table (diagnosed drop); Responses keeps
+// the hard same-protocol refusal; Gemini admits the well-formed intent at
+// decode and gates the exact generationConfig.thinkingConfig.thinkingBudget
+// wire on the pinned canonical native fact (verified primary
+// https://ai.google.dev/api/generate-content and
+// https://ai.google.dev/gemini-api/docs/generate-content/thinking),
+// otherwise a diagnosed drop. Adaptive/between_tools unchanged.
 
 func enabledCaps(t *testing.T, apply func(*capability.Contract)) capability.ReasoningCapabilities {
 	t.Helper()
@@ -155,15 +155,26 @@ func TestAnthropicEnabledMalformedBeforeLoss(t *testing.T) {
 
 func TestAnthropicEnabledResponsesGeminiRefusal(t *testing.T) {
 	// Well-formed enabled budget keeps the existing hard refusal for
-	// Responses (no budget control) and Gemini (no verified exact wire in
-	// this slice). Adaptive/between_tools stay refused everywhere.
+	// Responses (no budget control). Gemini admits the well-formed Budget
+	// intent at decode; the shared planner gates the exact wire on the
+	// pinned canonical native fact. Adaptive/between_tools stay refused
+	// everywhere.
 	good := `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":1024}}`
-	for _, decode := range []func([]byte, Limits) (*Generation, []Loss, *RouterError){
-		DecodeAnthropicForResponses, DecodeAnthropicForGemini,
-	} {
-		if _, _, rerr := decode([]byte(good), DefaultLimits()); rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidGeneration {
-			t.Fatalf("enabled must refuse Responses/Gemini: got %v", rerr)
-		}
+	if _, _, rerr := DecodeAnthropicForResponses([]byte(good), DefaultLimits()); rerr == nil || rerr.Status != 400 || rerr.Code != CodeInvalidGeneration {
+		t.Fatalf("enabled must refuse Responses: got %v", rerr)
+	}
+	g, losses, rerr := DecodeAnthropicForGemini([]byte(good), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("gemini must admit well-formed enabled: %v", rerr)
+	}
+	if !g.Reasoning.IsBudget() || g.Reasoning.Origin() != "thinking" {
+		t.Fatalf("gemini must carry Budget thinking: %+v", g.Reasoning)
+	}
+	if b, _ := g.Reasoning.Budget(); b != 1024 {
+		t.Fatalf("gemini budget must be exact: %d", b)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("no-display gemini must be lossless at decode: %v", losses)
 	}
 	for _, raw := range []string{
 		`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"}}`,
