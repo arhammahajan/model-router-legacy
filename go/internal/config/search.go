@@ -2,15 +2,15 @@
 //
 // TOML shape (accepted root contract):
 //
-//   [search.backends.internal]
-//   endpoint = "https://search.example.invalid/searxng"
-//   count = 5
-//   [search.backends.internal.headers]
-//   Authorization = "Bearer ..."
+//	[search.backends.internal]
+//	endpoint = "https://search.example.invalid/searxng"
+//	count = 5
+//	[search.backends.internal.headers]
+//	Authorization = "Bearer ..."
 //
-//   [search.bindings."public-search-model"]
-//   tool = "web_search_preview"
-//   backend = "internal"
+//	[search.bindings."public-search-model"]
+//	tool = "web_search_preview"
+//	backend = "internal"
 //
 // A binding names an enabled configured canonical model whose effective
 // dialect is Chat and whose provider allows lossy translation. Aliases
@@ -21,9 +21,10 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/model-router/model-router-go/internal/searxng"
 )
 
 // SearchBackend is one validated SearXNG backend.
@@ -182,7 +183,7 @@ func fillSearchBackend(name string, t map[string]any) (*SearchBackend, error) {
 			be.Headers = hdrs
 		}
 	}
-	if err := validateSearchEndpoint(be.Endpoint); err != nil {
+	if _, err := searxng.NewClient(be.Endpoint, be.Headers); err != nil {
 		return nil, fmt.Errorf("%s: %v", where, err)
 	}
 	return be, nil
@@ -197,21 +198,6 @@ func isSearchForbiddenHeader(lower string) bool {
 		return true
 	}
 	return false
-}
-
-func validateSearchEndpoint(endpoint string) error {
-	trimmed := strings.TrimSpace(endpoint)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Opaque != "" {
-		return fmt.Errorf("'endpoint' must be a bare http(s) URL")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("'endpoint' must start with http:// or https://")
-	}
-	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.Contains(trimmed, "#") {
-		return fmt.Errorf("'endpoint' must be a bare http(s) origin/path without userinfo, query or fragment")
-	}
-	return nil
 }
 
 func fillSearchBinding(key string, t map[string]any, byCanonical map[string]*Model, providers map[string]*Provider, backends map[string]*SearchBackend) (*SearchBinding, error) {

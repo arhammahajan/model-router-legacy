@@ -192,6 +192,11 @@ func printableASCII(s string) bool {
 	return true
 }
 
+// CloseIdleConnections releases pooled connections owned by this client.
+func (c *Client) CloseIdleConnections() {
+	c.http.CloseIdleConnections()
+}
+
 // Search performs exactly one GET {endpoint}/search?q=...&format=json attempt:
 // no retries, no redirect following, no result-URL fetching. It honors
 // context cancellation and enforces the client's own timeout over it.

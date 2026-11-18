@@ -12,7 +12,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -32,18 +32,8 @@ const SearchQueryDescription = "Search the web for fresh information. Call this 
 // SearchCitationDescription guides the continuation round to cite labels.
 const SearchCitationDescription = "Web results are provided as tool data. You may cite sources with labels like [S1] in your answer."
 
-// SearchBackendRef is the typed selected backend: bounded count plus the
-// validated endpoint/headers channel. Headers are independent of model
-// and client credentials.
-type SearchBackendRef struct {
-	Endpoint string
-	Headers  map[string]string
-	Count    int
-}
-
 // SearchPlan is the semantic plan for one search substitution.
 type SearchPlan struct {
-	Backend        SearchBackendRef
 	FuncName       string
 	IncludeSources bool
 }
@@ -109,301 +99,91 @@ func ContainsWebSearchPreview(raw []byte) bool {
 // only here at the request boundary. Unsuitable shapes are 400s before
 // any upstream I/O; the service substitution always contributes one
 // approximated loss at tools[0].
-func DecodeSearchAdmission(raw []byte, backend SearchBackendRef, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
+func DecodeSearchAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
+	bad := func(msg string) (*SearchPlan, *Generation, []Loss, *RouterError) {
+		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
 	var top map[string]json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&top); err != nil {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'body' must be a JSON object"}
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return bad("'body' must be a JSON object")
 	}
-	if top == nil {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'body' must be a JSON object"}
+	var tools []map[string]json.RawMessage
+	if json.Unmarshal(top["tools"], &tools) != nil || len(tools) != 1 || len(tools[0]) != 1 {
+		return bad("'tools' must contain only one web_search_preview without options")
 	}
-	var losses []Loss
-	lose := func(field, reason string, approx bool) {
-		action := "dropped"
-		if approx {
-			action = "approximated"
-		}
-		losses = append(losses, Loss{Field: field, Reason: reason, Action: action})
+	kind, _ := decodeUnicodeString(tools[0]["type"])
+	if kind != SearchToolType {
+		return bad("'tools' must contain only one web_search_preview without options")
 	}
-	loseDrop := func(field, reason string) { lose(field, reason, false) }
-
-	g := &Generation{}
-
-	rawModel, ok := top["model"]
-	if !ok {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "A model ID is required"}
-	}
-	var model string
-	if err := json.Unmarshal(rawModel, &model); err != nil || strings.TrimSpace(model) == "" {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "A model ID is required"}
-	}
-	g.Model = model
-
-	if rawStream, ok := top["stream"]; ok && !isNull(rawStream) {
-		var b bool
-		if err := json.Unmarshal(rawStream, &b); err != nil {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'stream' must be bool"}
-		}
-		if b {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'stream' requires a same-protocol route for search"}
-		}
-		g.Stream = false
-	}
-
-	// Stateful references are refused before any loss accounting.
-	if rawPrev, ok := top["previous_response_id"]; ok && !isNull(rawPrev) {
-		if rawConv, ok := top["conversation"]; ok && !isNull(rawConv) {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'previous_response_id' cannot be combined with 'conversation'"}
+	if raw, present := top["tool_choice"]; present && !isNull(raw) {
+		if choice, _ := decodeUnicodeString(raw); choice != "auto" {
+			return bad("'tool_choice' must be absent or auto for search")
 		}
 	}
-	for key := range top {
-		switch key {
-		case "model", "input", "instructions", "temperature", "top_p",
-			"max_output_tokens", "stream", "stream_options",
-			"tools", "tool_choice", "parallel_tool_calls":
-		case "previous_response_id", "conversation", "prompt", "background":
-			if rerr := refuseResponsesStateful(key, top[key]); rerr != nil {
-				return nil, nil, nil, rerr
+
+	plan := &SearchPlan{FuncName: SearchSyntheticName}
+	if raw, present := top["include"]; present && !isNull(raw) {
+		var includes []string
+		if json.Unmarshal(raw, &includes) != nil {
+			return bad("'include' must be an array of strings")
+		}
+		for _, include := range includes {
+			if include != "web_search_call.action.sources" {
+				return bad("'include' supports only search action sources")
 			}
-		case "metadata":
-			if !isNull(top[key]) {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-					Msg: "OpenAI metadata requires a same-protocol route"}
+			plan.IncludeSources = true
+		}
+	}
+	if raw, present := top["store"]; present && !isNull(raw) {
+		var store bool
+		if json.Unmarshal(raw, &store) != nil || store {
+			return bad("'store' must be false for search")
+		}
+	}
+	if raw, present := top["max_tool_calls"]; present && !isNull(raw) {
+		return bad("'max_tool_calls' is unsupported for search replacement")
+	}
+	// Search is stateless and admits only message history. The shared
+	// decoder still owns the detailed validation of messages and controls.
+	if raw := top["input"]; len(bytes.TrimSpace(raw)) > 0 && bytes.TrimSpace(raw)[0] == '[' {
+		var items []map[string]json.RawMessage
+		if json.Unmarshal(raw, &items) != nil {
+			return bad("'input' must contain only text messages for search")
+		}
+		for _, item := range items {
+			kind, _ := decodeUnicodeString(item["type"])
+			if item == nil || kind != "" && kind != "message" {
+				return bad("'input' must contain only text messages for search")
 			}
-		case "reasoning":
-			if isNull(top[key]) {
-				continue
-			}
-			if _, isObj := responsesNullableObject(top[key]); !isObj {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'reasoning' must be an object or null"}
-			}
-			if rerr := decodeResponsesReasoningForChat(top[key], &g.Reasoning); rerr != nil {
-				return nil, nil, nil, rerr
-			}
-		default:
-			// include is exact when it carries only the sources value;
-			// every other include value is refused. All other known
-			// fields validate for shape and become diagnosed losses.
-			if key == "include" {
-				continue
-			}
-			if knownResponsesField(key) {
-				if isNull(top[key]) {
-					continue
+			if content := bytes.TrimSpace(item["content"]); len(content) > 0 && content[0] == '[' {
+				var parts []map[string]json.RawMessage
+				if json.Unmarshal(content, &parts) != nil {
+					return bad("'input' must contain only text messages for search")
 				}
-				if rerr := validateResponsesLossField(key, top[key], loseDrop); rerr != nil {
-					return nil, nil, nil, rerr
+				for _, part := range parts {
+					kind, _ := decodeUnicodeString(part["type"])
+					if kind != "input_text" && kind != "output_text" && kind != "text" {
+						return bad("'input' must contain only text messages for search")
+					}
 				}
-				continue
 			}
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", key)}
 		}
 	}
-
-	num := func(key string, min, max float64) (*float64, *RouterError) {
-		raw, ok := top[key]
-		if !ok || isNull(raw) {
-			return nil, nil
-		}
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) > 0 && trimmed[0] == '"' {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s' must be a number", key)}
-		}
-		f, rerr := jsonFinite(raw, fmt.Sprintf("'%s' must be a number", key))
-		if rerr != nil {
-			return nil, rerr
-		}
-		if f < min || f > max {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s' is outside the supported numeric range", key)}
-		}
-		v := f
-		return &v, nil
-	}
-	var rerr *RouterError
-	if g.Temperature, rerr = num("temperature", 0, 2); rerr != nil {
+	delete(top, "tools")
+	delete(top, "tool_choice")
+	delete(top, "include")
+	gen, losses, rerr := decodeResponsesObject(top, lim, responsesDestChat)
+	if rerr != nil {
 		return nil, nil, nil, rerr
 	}
-	if g.TopP, rerr = num("top_p", 0, 1); rerr != nil {
-		return nil, nil, nil, rerr
+	if gen.Stream {
+		return bad("'stream' requires a same-protocol route for search")
 	}
-	if rawMax, ok := top["max_output_tokens"]; ok && !isNull(rawMax) {
-		i, rerr := jsonInt(rawMax, "'max_output_tokens' must be a positive integer")
-		if rerr != nil || i <= 0 {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'max_output_tokens' must be a positive integer"}
-		}
-		mt := int(i)
-		g.MaxTokens = &mt
-	}
-	if rawSO, ok := top["stream_options"]; ok && !isNull(rawSO) {
-		var so map[string]json.RawMessage
-		if err := json.Unmarshal(rawSO, &so); err != nil || so == nil {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'stream_options' must be an object"}
-		}
-		for k, v := range so {
-			if k != "include_obfuscation" {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "stream_options."+k)}
-			}
-			if isNull(v) {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'stream_options.include_obfuscation' must be bool"}
-			}
-			var b bool
-			if err := json.Unmarshal(v, &b); err != nil {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'stream_options.include_obfuscation' must be bool"}
-			}
-			loseDrop("stream_options."+k, "no reviewed bridge mapping")
-		}
-	}
-	if rawInstr, ok := top["instructions"]; ok && !isNull(rawInstr) {
-		var single string
-		if err := json.Unmarshal(rawInstr, &single); err != nil {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'instructions' must be a string"}
-		}
-		if single != "" {
-			g.Messages = append(g.Messages, Message{Role: RoleSystem, Texts: []TextContent{{Text: single}}})
-		}
-	}
-
-	// include: only web_search_call.action.sources is admitted, exactly.
-	includeSources := false
-	if rawInc, ok := top["include"]; ok && !isNull(rawInc) {
-		var arr []json.RawMessage
-		if err := json.Unmarshal(rawInc, &arr); err != nil {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'include' must be an array of strings"}
-		}
-		for _, e := range arr {
-			var s string
-			if err := json.Unmarshal(e, &s); err != nil {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'include' must be an array of strings"}
-			}
-			if s != "web_search_call.action.sources" {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "include value "+s)}
-			}
-			includeSources = true
-		}
-	}
-
-	// tools: exactly one web_search_preview definition, no members.
-	rawTools, ok := top["tools"]
-	if !ok || isNull(rawTools) {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tools' must contain the web search tool for search routes"}
-	}
-	var toolArr []map[string]json.RawMessage
-	if err := json.Unmarshal(rawTools, &toolArr); err != nil || len(toolArr) != 1 {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tools' must contain exactly one web search tool"}
-	}
-	sole := toolArr[0]
-	if sole == nil {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'tools' must contain objects"}
-	}
-	if len(sole) != 1 {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", "tools[0].options")}
-	}
-	var typ string
-	if rawT, ok := sole["type"]; !ok || isNull(rawT) || json.Unmarshal(rawT, &typ) != nil || typ != SearchToolType {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("Tool type %q has no Chat bridge mapping; ordinary function tools only", typ)}
-	}
-
-	// tool_choice: absent/null or "auto" only.
-	if rawTC, ok := top["tool_choice"]; ok && !isNull(rawTC) {
-		var s string
-		if err := json.Unmarshal(rawTC, &s); err != nil || s != "auto" {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'tool_choice' must be absent or \"auto\" for search"}
-		}
-		g.Choice = &ToolChoice{Mode: "auto"}
-	} else {
-		g.Choice = &ToolChoice{Mode: "auto"}
-	}
-
-	if rawPTC, ok := top["parallel_tool_calls"]; ok && !isNull(rawPTC) {
-		var b bool
-		if err := json.Unmarshal(rawPTC, &b); err != nil {
-			return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: "'parallel_tool_calls' must be bool"}
-		}
-		g.ParallelToolCalls = &b
-	}
-
-	// input: text-only stateless history without tool calls.
-	if rawInput, ok := top["input"]; ok && !isNull(rawInput) {
-		var single string
-		if err := json.Unmarshal(rawInput, &single); err == nil {
-			if single != "" {
-				g.Messages = append(g.Messages, Message{Role: RoleUser, Texts: []TextContent{{Text: single}}})
-			}
-		} else {
-			var items []json.RawMessage
-			if err := json.Unmarshal(rawInput, &items); err != nil {
-				return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: "'input' must be a string or an array of input items"}
-			}
-			for i, item := range items {
-				if len(bytes.TrimSpace(item)) == 0 || isNull(item) {
-					return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-						Msg: fmt.Sprintf("'input[%d]' must be an input item object", i)}
-				}
-				// Only plain messages are admitted: no function calls,
-				// outputs, customs, or previous search items.
-				var probe struct {
-					Type string `json:"type"`
-				}
-				_ = json.Unmarshal(item, &probe)
-				if probe.Type != "" && probe.Type != "message" {
-					return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-						Msg: fmt.Sprintf("'input[%d]' block type %q requires a same-protocol route", i, probe.Type)}
-				}
-				m, rerr := decodeResponsesMessageItem(fmt.Sprintf("input[%d]", i), mustObject(item), lose, lim)
-				if rerr != nil {
-					return nil, nil, nil, rerr
-				}
-				g.Messages = append(g.Messages, *m)
-			}
-		}
-	}
-	if len(g.Messages) == 0 {
-		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-			Msg: "'input' must contain at least one translatable message"}
-	}
-
-	// Service substitution always approximates at tools[0].
-	lose("tools[0]", "web search preview is approximated as a synthetic function", true)
-
-	g.Tools = []ToolDef{SearchSyntheticTool()}
-	g.HasTools = true
-	// Choice already auto.
-
-	plan := &SearchPlan{Backend: backend, FuncName: SearchSyntheticName, IncludeSources: includeSources}
-	return plan, g, boundResponsesLosses(losses), nil
-}
-
-func mustObject(raw json.RawMessage) map[string]json.RawMessage {
-	var obj map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &obj)
-	if obj == nil {
-		obj = map[string]json.RawMessage{}
-	}
-	return obj
+	gen.Tools = []ToolDef{SearchSyntheticTool()}
+	gen.HasTools = true
+	gen.Choice = &ToolChoice{Mode: "auto"}
+	losses = append(losses, Loss{Field: "tools[0]", Reason: "web search preview is approximated as a synthetic function", Action: "approximated"})
+	return plan, gen, boundResponsesLosses(losses), nil
 }
 
 // ExtractSearchQuery validates the first Chat round: exactly one function
@@ -495,11 +275,8 @@ func decodeSearchArgs(args json.RawMessage) (string, *RouterError) {
 		if ks != "query" {
 			return "", bad
 		}
-		var s string
-		if err := json.Unmarshal(v, &s); err != nil {
-			return "", bad
-		}
-		if !utf8.ValidString(s) {
+		s, valid := decodeUnicodeString(v)
+		if !valid {
 			return "", bad
 		}
 		if strings.TrimSpace(s) == "" {
@@ -518,10 +295,7 @@ func decodeSearchArgs(args json.RawMessage) (string, *RouterError) {
 	if d, ok := tok.(json.Delim); !ok || d != '}' {
 		return "", bad
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err == nil {
-		return "", bad
-	} else if err.Error() != "EOF" {
+	if _, err := dec.Token(); err != io.EOF {
 		return "", bad
 	}
 	if query == nil || len(seen) != 1 {
@@ -542,7 +316,7 @@ type SearchResultView struct {
 // tool data with S-labels the model may cite. It never fails open: when
 // the payload would exceed the bound, trailing results are dropped until
 // it fits; an empty result set is exact.
-func BuildSearchToolContent(results []SearchResultView, lim Limits) string {
+func BuildSearchToolContent(results []SearchResultView, lim Limits) (string, []SearchResultView) {
 	bound := lim.MaxArgsChars
 	if bound <= 0 {
 		bound = DefaultLimits().MaxArgsChars
@@ -554,10 +328,10 @@ func BuildSearchToolContent(results []SearchResultView, lim Limits) string {
 		}
 		data, err := json.Marshal(payload)
 		if err != nil {
-			return `{"results":[]}`
+			return `{"results":[]}`, nil
 		}
 		if len(data) <= bound || len(kept) == 0 {
-			return string(data)
+			return string(data), kept
 		}
 		kept = kept[:len(kept)-1]
 	}

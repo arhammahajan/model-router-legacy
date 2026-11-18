@@ -68,6 +68,10 @@ func decodeResponsesSource(raw []byte, lim Limits, dest responsesDestination) (*
 	if top == nil {
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'body' must be a JSON object"}
 	}
+	return decodeResponsesObject(top, lim, dest)
+}
+
+func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest responsesDestination) (*Generation, []Loss, *RouterError) {
 	var losses []Loss
 	lose := func(field, reason string, approx bool) {
 		action := "dropped"

@@ -19,6 +19,22 @@ package protocol
 // EncodeResponsesResponse renders a source-validated canonical Response
 // as a Responses API response object for the public model name.
 func EncodeResponsesResponse(resp Response, publicModel string) ([]byte, *RouterError) {
+	return encodeResponsesResponse(resp, publicModel, nil)
+}
+
+type ResponsesSearchTrace struct {
+	Query          string
+	Results        []SearchResultView
+	IncludeSources bool
+}
+
+// EncodeResponsesSearchResponse renders completed search activity alongside
+// the ordinary Chat-derived answer. Citation spans refer to the rendered text.
+func EncodeResponsesSearchResponse(resp Response, publicModel string, trace ResponsesSearchTrace) ([]byte, *RouterError) {
+	return encodeResponsesResponse(resp, publicModel, &trace)
+}
+
+func encodeResponsesResponse(resp Response, publicModel string, trace *ResponsesSearchTrace) ([]byte, *RouterError) {
 	if rerr := CheckRepresentable(resp, DialectResponses); rerr != nil {
 		return nil, rerr
 	}
@@ -30,9 +46,12 @@ func EncodeResponsesResponse(resp Response, publicModel string) ([]byte, *Router
 	if status == "incomplete" {
 		itemStatus = "incomplete"
 	}
-	output, rerr := responsesResponseOutput(resp, itemStatus)
+	output, rerr := responsesResponseOutput(resp, itemStatus, trace)
 	if rerr != nil {
 		return nil, rerr
+	}
+	if trace != nil {
+		output = append([]any{RenderWebSearchCall(trace.Query, trace.Results, trace.IncludeSources)}, output...)
 	}
 	usage := responsesResponseUsage(resp)
 	data, rerr := renderResponsesResponse(publicModel, responsesNowUnix(), status, incompleteReason, output, usage)
@@ -44,7 +63,7 @@ func EncodeResponsesResponse(resp Response, publicModel string) ([]byte, *Router
 
 // responsesResponseOutput renders ordered output. Chat source keeps the
 // single-message collapse; other sources preserve block order.
-func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterError) {
+func responsesResponseOutput(resp Response, itemStatus string, trace *ResponsesSearchTrace) ([]any, *RouterError) {
 	if resp.Source == DialectChat {
 		var texts, refusals []string
 		var calls []any
@@ -66,9 +85,15 @@ func responsesResponseOutput(resp Response, itemStatus string) ([]any, *RouterEr
 		var content []any
 		joinedText := joinTexts(texts)
 		if joinedText != "" {
+			var annotations any = []any{}
+			if trace != nil {
+				if cited := BuildSearchAnnotations(joinedText, trace.Results); len(cited) != 0 {
+					annotations = cited
+				}
+			}
 			content = append(content, map[string]any{
 				"type": "output_text", "text": joinedText,
-				"annotations": []any{}, "logprobs": []any{},
+				"annotations": annotations, "logprobs": []any{},
 			})
 		}
 		for _, r := range refusals {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/model-router/model-router-go/internal/capability"
 	"github.com/model-router/model-router-go/internal/config"
@@ -32,8 +33,7 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 			Msg:  "Web search requires an opt-in binding for this route"})
 		return true, 400
 	}
-	backendRef := protocol.SearchBackendRef{Endpoint: backend.Endpoint, Headers: backend.Headers, Count: backend.Count}
-	plan, gen, losses, rerr := protocol.DecodeSearchAdmission(body, backendRef, lim)
+	plan, gen, losses, rerr := protocol.DecodeSearchAdmission(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
@@ -116,14 +116,30 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 		return true, qerr.Status
 	}
 
+	// Budget: subtract authoritative first-round output usage.
+	var contMax *int
+	if gen.MaxTokens != nil {
+		if resp1.Usage.Completion == nil {
+			s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream returned invalid usage accounting"})
+			return true, 502
+		}
+		remaining, rerr := protocol.SubtractBudget(*gen.MaxTokens, *resp1.Usage.Completion)
+		if rerr != nil {
+			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+			return true, rerr.Status
+		}
+		contMax = &remaining
+	}
+
 	// One bound backend call under the same request context. The original
 	// call ID is preserved. No query/snippets travel to logs.
-	sc, err := searxng.NewClient(plan.Backend.Endpoint, plan.Backend.Headers)
+	sc, err := searxng.NewClient(backend.Endpoint, backend.Headers)
 	if err != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream request"})
 		return true, 500
 	}
-	sraw, serr := sc.Search(r.Context(), searxng.Request{Query: query, Count: plan.Backend.Count})
+	defer sc.CloseIdleConnections()
+	sraw, serr := sc.Search(r.Context(), searxng.Request{Query: query, Count: backend.Count})
 	if serr != nil {
 		if ctxErr := r.Context().Err(); ctxErr == context.DeadlineExceeded {
 			s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 504,
@@ -144,22 +160,7 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 			Snippet: sr.Snippet,
 		})
 	}
-	toolContent := protocol.BuildSearchToolContent(views, lim)
-
-	// Budget: subtract authoritative first-round output usage.
-	var contMax *int
-	if gen.MaxTokens != nil {
-		if resp1.Usage.Completion == nil {
-			s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream returned invalid usage accounting"})
-			return true, 502
-		}
-		remaining, rerr := protocol.SubtractBudget(*gen.MaxTokens, *resp1.Usage.Completion)
-		if rerr != nil {
-			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
-			return true, rerr.Status
-		}
-		contMax = &remaining
-	}
+	toolContent, views := protocol.BuildSearchToolContent(views, lim)
 
 	// Continuation: original assistant call plus its bounded tool result.
 	// Same provider credential/session/endpoint; further calls disabled.
@@ -209,19 +210,20 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
 	}
+	if gen.MaxTokens != nil && (agg.Completion == nil || *agg.Completion > *gen.MaxTokens) {
+		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream exceeded the search generation budget"})
+		return true, 502
+	}
 	respFinal := resp2
 	respFinal.Usage = agg
-	translated, rerr := protocol.EncodeResponsesResponse(respFinal, model.Name)
+	translated, rerr := protocol.EncodeResponsesSearchResponse(respFinal, model.Name, protocol.ResponsesSearchTrace{
+		Query: query, Results: views, IncludeSources: plan.IncludeSources,
+	})
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
 	}
-	patched, rerr := patchSearchEnvelope(translated, query, views, plan.IncludeSources, lim, s.cfg.Server.MaxBodyBytes)
-	if rerr != nil {
-		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
-		return true, rerr.Status
-	}
-	enriched, rerr := enrichResponsesEnvelope(patched, searchSourceToolsRaw(), searchSourceChoiceRaw(), s.cfg.Server.MaxBodyBytes)
+	enriched, rerr := enrichResponsesEnvelope(translated, searchSourceToolsRaw(), searchSourceChoiceRaw(), s.cfg.Server.MaxBodyBytes)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
@@ -264,21 +266,7 @@ func hasSearchFinalCalls(resp protocol.Response) bool {
 }
 
 func searchLabel(i int) string {
-	return "[" + "S" + itoa(i+1) + "]"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [16]byte
-	pos := len(b)
-	for n > 0 {
-		pos--
-		b[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[pos:])
+	return "[S" + strconv.Itoa(i+1) + "]"
 }
 
 func searchSourceToolsRaw() json.RawMessage {
@@ -304,110 +292,4 @@ func appendSearchContinuationMessages(base []protocol.Message, callID, funcName,
 		Results: []protocol.ToolResult{{CallID: callID, Content: toolContent}},
 	})
 	return out
-}
-
-// patchSearchEnvelope prepends the completed web_search_call and annotates
-// only verified visible result markers. Unknown markers and model-written
-// URLs never acquire provenance.
-func patchSearchEnvelope(translated []byte, query string, views []protocol.SearchResultView, includeSources bool, lim protocol.Limits, maxBody int64) ([]byte, *protocol.RouterError) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(translated, &top); err != nil || top == nil {
-		return nil, &protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	}
-	var output []json.RawMessage
-	if rawOut, ok := top["output"]; ok && !isNullBytes(rawOut) {
-		_ = json.Unmarshal(rawOut, &output)
-	}
-	wsCall := protocol.RenderWebSearchCall(query, views, includeSources)
-	wsBytes, err := json.Marshal(wsCall)
-	if err != nil {
-		return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-	}
-	output = append([]json.RawMessage{json.RawMessage(wsBytes)}, output...)
-	// Annotate output_text parts from their own emitted text.
-	for oi, rawItem := range output {
-		var probe struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(rawItem, &probe); err != nil || probe.Type != "message" {
-			continue
-		}
-		var msg map[string]json.RawMessage
-		if err := json.Unmarshal(rawItem, &msg); err != nil || msg == nil {
-			continue
-		}
-		rawContent, ok := msg["content"]
-		if !ok || isNullBytes(rawContent) {
-			continue
-		}
-		var parts []map[string]json.RawMessage
-		if err := json.Unmarshal(rawContent, &parts); err != nil || parts == nil {
-			continue
-		}
-		changed := false
-		for pi, part := range parts {
-			var ptype string
-			_ = json.Unmarshal(part["type"], &ptype)
-			if ptype != "output_text" {
-				continue
-			}
-			var text string
-			_ = json.Unmarshal(part["text"], &text)
-			anns := protocol.BuildSearchAnnotations(text, views)
-			if len(anns) == 0 {
-				continue
-			}
-			annBytes, err := json.Marshal(anns)
-			if err != nil {
-				return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-			}
-			part["annotations"] = json.RawMessage(annBytes)
-			parts[pi] = part
-			changed = true
-		}
-		if !changed {
-			continue
-		}
-		contentBytes, err := json.Marshal(parts)
-		if err != nil {
-			return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-		}
-		msg["content"] = json.RawMessage(contentBytes)
-		itemBytes, err := json.Marshal(msg)
-		if err != nil {
-			return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-		}
-		output[oi] = json.RawMessage(itemBytes)
-	}
-	outBytes, err := json.Marshal(output)
-	if err != nil {
-		return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-	}
-	top["output"] = json.RawMessage(outBytes)
-	// Rewrite usage from the already-aggregated envelope: the caller encoded
-	// aggregated usage, so top["usage"] is already authoritative. Keep it.
-	data, err := json.Marshal(top)
-	if err != nil {
-		return nil, &protocol.RouterError{Status: 500, Code: "encoding_error", Msg: "failed to encode downstream response"}
-	}
-	if int64(len(data)) > maxBody {
-		return nil, &protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
-	}
-	return data, nil
-}
-
-func isNullBytes(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return true
-	}
-	trimmed := string(raw)
-	for _, c := range trimmed {
-		if c != ' ' && c != '\n' && c != '\r' && c != '\t' {
-			if trimmed == "null" {
-				return true
-			}
-			return false
-		}
-	}
-	return true
 }
