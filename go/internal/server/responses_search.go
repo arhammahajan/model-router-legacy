@@ -30,7 +30,7 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 	if s.cfg.Search == nil || !ok || binding == nil || backend == nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 400,
 			Code: protocol.CodeInvalidGeneration,
-			Msg:  "Web search requires an opt-in binding for this route"})
+			Msg:  "web_search_preview requires an opt-in binding for this route"})
 		return true, 400
 	}
 	plan, gen, losses, rerr := protocol.DecodeSearchAdmission(body, lim)

@@ -556,6 +556,8 @@ func (d *gdecDecoder) modelTurn(ci int, parts []map[string]json.RawMessage) (*Me
 			// Metadata-only part (e.g. partMetadata) carries no translatable
 			// payload.
 			d.lose(path, "part metadata has no equivalent on this destination", false)
+		case "inlineData":
+			d.lose(path+".inlineData", "model-produced media has no reviewed bridge mapping", false)
 		default:
 			if rerr := d.loseDataPart(path, kind, part[kind]); rerr != nil {
 				return nil, rerr
@@ -655,7 +657,7 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 	}
 	if (hasText || hasImage) && hasResponse {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("'contents[%d]' mixes text with function responses; mixed order requires a same-protocol route", ci)}
+			Msg: fmt.Sprintf("'contents[%d]' mixes function responses with text or images; mixed order requires a same-protocol route", ci)}
 	}
 	if hasImage {
 		var texts []TextContent
@@ -670,17 +672,9 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 }
 
 // loseDataPart validates a well-formed out-of-scope data part and records
-// the diagnosed loss. Malformed values are 400 in both modes. Inline
-// images are validated as base64 before any loss is recorded, so invalid
-// payloads fail closed even in lossy mode.
+// the diagnosed loss. User inline media is handled separately in userTurn.
 func (d *gdecDecoder) loseDataPart(path, kind string, raw json.RawMessage) *RouterError {
 	switch kind {
-	case "inlineData":
-		if _, _, rerr := gdecValidateInlineImage(path, raw, d.lim); rerr != nil {
-			return rerr
-		}
-		d.lose(path+"."+kind, "media input has no reviewed bridge mapping", false)
-		return nil
 	case "fileData":
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
