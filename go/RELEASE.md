@@ -30,13 +30,29 @@ discovery cache is route-only schema v2; it does not import Python v1 files.
 
 ## Stage the switch
 
-Keep the Python installation, launcher and private configuration intact.
-Validate a separate Go config, review explicit migration errors, then run Go
-on a different local port. Exercise each selected harness workflow against
-that port, including streaming, tools, session affinity and failure behavior.
+Keep the Python installation, launcher and private configuration intact. Copy
+the configuration to a separate private TOML or JSON file. Convert YAML and
+replace SDK-only provider options with the documented portable settings. The
+[configuration reference](README.md) lists accepted options and route behavior.
+Use `--no-default-env` with an explicit `--env-file` when staging requires an
+isolated credential set. Keep ingress keys separate from provider credentials,
+and omit ingress keys on routes that require keyless bearer session compatibility.
+
 If you enable `[discovery_cache]`, give Go its own cache path before starting
 either the readiness check or the listener. Keep the Python cache path in the
 original config so rollback can reuse it.
+
+```sh
+./model-router-go --config ./router-go.toml --validate-config --offline
+./model-router-go --config ./router-go.toml --check-readiness
+./model-router-go --config ./router-go.toml --host 127.0.0.1 --port 18080
+```
+
+Offline validation checks configuration without contacting upstreams. The
+online readiness check makes bounded discovery probes. Exercise each selected
+harness workflow against the staging listener, including streaming, tools,
+session affinity and failure behavior. Check translated requests for diagnosed
+losses before migrating a harness that relies on exact wire semantics.
 Offline fake-upstream conformance does not establish real-provider acceptance.
 Enable a search backend only after its binding and limits are configured and
 its deployment smoke checks pass.

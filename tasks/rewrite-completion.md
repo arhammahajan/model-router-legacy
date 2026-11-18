@@ -20,9 +20,10 @@ in `todo.md`; the current work is tracked here and in
   malformed-input guards and other-destination policy remain explicit.
 - [ ] Complete the remaining reviewed request reasoning and media conversions;
   keep private state and unsupported wire semantics explicit.
-  Gemini user inline images translate to Chat. Anthropic enabled-thinking
-  budgets translate to confirmed llama.cpp Chat routes. Both paths have
-  passing HTTP cases. Gemini-bound budget planning is in progress.
+  Gemini user inline images translate to Chat. Replayed model images are
+  diagnosed as losses. Anthropic enabled-thinking budgets translate to
+  confirmed llama.cpp Chat routes and to Gemini routes with a trusted native
+  numeric budget capability. The reverse inline image bridge is in progress.
 - [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
   supplied-value validation and key overrides. Independent config/CLI review
   found no reachable issues; regressions pass under race detection.

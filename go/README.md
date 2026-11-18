@@ -659,9 +659,18 @@ Anthropic `thinking: {type: "disabled"}` now carries the same typed disable
 intent to Chat and Responses. Unknown capabilities emit literal `none`; an
 explicit unsupported reasoning capability strips it exactly, while an
 unsupported toggle or effort enum becomes a strict/lossy loss with origin
-`thinking`. Known llama.cpp Chat uses its disable toggle. Enabled/adaptive
-thinking, non-null display/summary controls, and Gemini destinations retain
-their existing refusal/loss behavior. Native Anthropic remains opaque.
+`thinking`. Confirmed llama.cpp Chat routes use their disable toggle.
+Gemini-bound disable requests still produce a translation loss.
+
+Anthropic `thinking: {type: "enabled", budget_tokens: N}` carries an explicit
+budget to confirmed llama.cpp Chat routes. Gemini accepts it when the pinned
+capability declares `reasoning.budget.supported = true` with native parameter
+`{protocol = "gemini", path = "generationConfig.thinkingConfig.thinkingBudget"}`.
+Both enforce known budget bounds. Ordinary Chat and Gemini routes without that
+capability diagnose a dropped budget. An explicit valid `display` on enabled
+thinking is a separate loss. Responses refuses enabled thinking before I/O.
+Adaptive thinking remains unavailable on translated routes, and native
+Anthropic continues to forward the original body.
 
 Gemini generation ingress now carries its reviewed thinking levels, disable
 request, and explicit budget through the same typed planner for Chat/Responses
