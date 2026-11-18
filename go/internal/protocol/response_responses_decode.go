@@ -287,6 +287,22 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 			if err := json.Unmarshal(v, &s); err != nil {
 				return nil, bad
 			}
+		case "prompt_cache_retention":
+			// Live GPT-5.6 Luna Responses upstream echoes the request
+			// control as "24h" on ordinary generations without a cache
+			// policy (observed in completed JSON and created SSE).
+			// Reviewed values ("24h", "in_memory") are exact absent
+			// controls (no cache policy to carry): validate and discard.
+			// Malformed values fail invalid; future string values have no
+			// representation. Shared by full and all stream envelope
+			// phases via this helper.
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, bad
+			}
+			if s != "24h" && s != "in_memory" {
+				return nil, unrep("response.prompt_cache_retention")
+			}
 		case "reasoning":
 			if rerr := validateResponsesReasoningEcho(v); rerr != nil {
 				return nil, rerr
