@@ -1,6 +1,6 @@
 {
   "name": "m5_reasoning_anthropic_enabled_gemini_budget",
-  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n\n[capabilities.overrides.bridge-gem.reasoning.budget]\nsupported = true\nmax = 4096\nnative_parameter = {protocol = \"gemini\", path = \"generationConfig.thinkingConfig.thinkingBudget\"}\n",
+  "config": "[server]\nauth_mode = \"none\"\nallow_dynamic_routes = false\n\n[retry]\nmax_attempts = 1\n\n[providers.gem]\ndialect = \"gemini\"\nbase_url = \"{UPSTREAM}\"\napi_key = \"gem-secret\"\n\n[[models]]\nname = \"bridge-gem\"\nprovider = \"gem\"\nmodel = \"gemini-2.0-flash\"\n\n[capabilities.overrides.bridge-gem.reasoning.budget]\nsupported = true\nmax_tokens = 4096\nnative_parameter = {protocol = \"gemini\", path = \"generationConfig.thinkingConfig.thinkingBudget\"}\n",
   "request": {
     "method": "POST",
     "path": "/v1/messages",
@@ -84,7 +84,7 @@
       }
     },
     "client_headers": {
-      "x-model-router-loss": {
+      "X-Model-Router-Loss": {
         "absent": true
       }
     }
