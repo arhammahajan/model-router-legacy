@@ -21,9 +21,11 @@ in `todo.md`; the current work is tracked here and in
 - [ ] Complete the remaining reviewed request reasoning and media conversions;
   keep private state and unsupported wire semantics explicit.
   Chat and Gemini translate user inline images in both directions. Replayed
-  model images are diagnosed as losses. Anthropic enabled-thinking budgets translate to
-  confirmed llama.cpp Chat routes and to Gemini routes with a trusted native
-  numeric budget capability. The Gemini-to-Chat audio and PDF bridge is in progress.
+  model images are diagnosed as losses. Gemini audio and PDF inputs translate
+  to Chat. Anthropic enabled-thinking budgets translate to confirmed llama.cpp
+  Chat routes and to Gemini routes with a trusted native budget capability.
+  Chat and Responses named effort translate to Gemini's explicitly supported
+  thinking levels. Remaining reviewed image and PDF destinations are in progress.
 - [x] Complete TOML/JSON and explicit CLI environment loading, config aliases,
   supplied-value validation and key overrides. Independent config/CLI review
   found no reachable issues; regressions pass under race detection.
@@ -55,9 +57,9 @@ in `todo.md`; the current work is tracked here and in
   editor version. [Tool matrix](../docs/g9-g10-tool-boundary-matrix.md)
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
-  The complete Responses-to-Chat path passes fake-service tests for binding,
-  continuation, usage, and citations. The independent complete-path review
-  passes. Source-facing streaming is in progress.
+  Both reply modes pass fake-service tests for binding, continuation, usage,
+  and citations. The streamed path also proves early delivery and upstream
+  closure after the terminal marker. Independent stream review is in progress.
 
 ## Release and acceptance
 

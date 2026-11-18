@@ -560,6 +560,10 @@ direction, Chat user `image_url` data URLs with the same MIME types translate
 to Gemini `inlineData` and preserve text and image order. Chat `detail`
 values other than `auto` produce a separate loss. Remote image URLs produce
 a loss without a fetch. Both directions bound inline image bytes.
+Gemini user inline WAV and MP3 translate to Chat `input_audio`. Inline PDFs
+translate to Chat `file`, with a safe display name preserved as the filename.
+An unsafe PDF display name produces a loss and falls back to `document.pdf`.
+Audio and PDF parts retain their order among text and images.
 `FunctionResponse.response` is a required object; Chat tool results map to it
 as the exact string form `response.output` (never parsed into structured
 fields). `FunctionResponsePart` accepts only `inlineData`
@@ -677,6 +681,11 @@ capability diagnose a dropped budget. An explicit valid `display` on enabled
 thinking is a separate loss. Responses refuses enabled thinking before I/O.
 Adaptive thinking remains unavailable on translated routes, and native
 Anthropic continues to forward the original body.
+
+Chat `reasoning_effort` and Responses `reasoning.effort` translate to
+Gemini `thinkingLevel` when the pinned capability declares support, the
+matching Gemini native parameter, and an enum that includes the requested
+level. Unreviewed or excluded levels produce a translation loss.
 
 Gemini generation ingress now carries its reviewed thinking levels, disable
 request, and explicit budget through the same typed planner for Chat/Responses
