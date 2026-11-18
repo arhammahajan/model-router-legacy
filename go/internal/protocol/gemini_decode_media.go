@@ -43,20 +43,6 @@ import (
 	"fmt"
 )
 
-// gdecValidateInlineImage validates inlineData before loss policy or I/O.
-// A nil image with no error is a well-formed but unsupported media type.
-func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (image *ImageContent, named bool, err *RouterError) {
-	block, named, _, rerr := gdecValidateInlineMedia(path, raw, lim)
-	if rerr != nil {
-		return nil, false, rerr
-	}
-	if block == nil || block.Kind != ContentKindImage {
-		return nil, named, nil
-	}
-	img := block.Image
-	return &img, named, nil
-}
-
 // gdecValidateInlineMedia validates user inlineData before loss policy or
 // I/O and returns the closed ordered content variant to bridge. A nil
 // block with no error is a well-formed but unlisted media type; the caller
@@ -89,57 +75,32 @@ func gdecValidateInlineMedia(path string, raw json.RawMessage, lim Limits) (bloc
 	if err := json.Unmarshal(dataRaw, &data); err != nil || data == "" {
 		return nil, false, false, bad(fmt.Sprintf("'%s.inlineData.data' must be a non-empty string", path))
 	}
-	image, rerr := validateImagePayload(path+".inlineData.mimeType", path+".inlineData.data", mime, data, lim)
+	mime, data, rerr = validateInlinePayload(path+".inlineData.mimeType", path+".inlineData.data", mime, data, lim)
 	if rerr != nil {
 		return nil, false, false, rerr
 	}
-	if image != nil {
-		if display, present := obj["displayName"]; present && !isNull(display) {
-			if name, valid := decodeUnicodeString(display); !valid || name == "" {
-				return nil, false, false, bad(fmt.Sprintf("'%s.inlineData.displayName' must be a non-empty string", path))
-			}
-			named = true
-		}
-		return &ContentBlock{Kind: ContentKindImage, Image: *image}, named, false, nil
-	}
-	audio, rerr := validateAudioPayload(path+".inlineData.mimeType", path+".inlineData.data", mime, data, lim)
-	if rerr != nil {
-		return nil, false, false, rerr
-	}
-	if audio != nil {
-		if display, present := obj["displayName"]; present && !isNull(display) {
-			if name, valid := decodeUnicodeString(display); !valid || name == "" {
-				return nil, false, false, bad(fmt.Sprintf("'%s.inlineData.displayName' must be a non-empty string", path))
-			}
-			named = true
-		}
-		return &ContentBlock{Kind: ContentKindAudio, Audio: *audio}, named, false, nil
-	}
-	canon, isPDF, rerr := validatePDFData(path+".inlineData.mimeType", path+".inlineData.data", mime, data, lim)
-	if rerr != nil {
-		return nil, false, false, rerr
-	}
-	if isPDF {
-		filename := pdfDefaultFilename
-		if display, present := obj["displayName"]; present && !isNull(display) {
-			name, valid := decodeUnicodeString(display)
-			if !valid || name == "" {
-				return nil, false, false, bad(fmt.Sprintf("'%s.inlineData.displayName' must be a non-empty string", path))
-			}
-			named = true
-			if pdfSafeFilename(name) {
-				filename = name
-			} else {
-				filenameFallback = true
-			}
-		}
-		return &ContentBlock{Kind: ContentKindFile, File: FileContent{MIME: pdfMIME, Data: canon, Filename: filename}}, named, filenameFallback, nil
-	}
+	var name string
 	if display, present := obj["displayName"]; present && !isNull(display) {
-		if name, valid := decodeUnicodeString(display); !valid || name == "" {
+		var valid bool
+		if name, valid = decodeUnicodeString(display); !valid || name == "" {
 			return nil, false, false, bad(fmt.Sprintf("'%s.inlineData.displayName' must be a non-empty string", path))
 		}
 		named = true
+	}
+	if imageAllow[mime] {
+		return &ContentBlock{Kind: ContentKindImage, Image: ImageContent{MIME: mime, Data: data}}, named, false, nil
+	}
+	if format, ok := audioFormatByMIME[mime]; ok {
+		return &ContentBlock{Kind: ContentKindAudio, Audio: AudioContent{Format: format, Data: data}}, named, false, nil
+	}
+	if mime == pdfMIME {
+		filename := pdfDefaultFilename
+		if named && pdfSafeFilename(name) {
+			filename = name
+		} else if named {
+			filenameFallback = true
+		}
+		return &ContentBlock{Kind: ContentKindFile, File: FileContent{MIME: mime, Data: data, Filename: filename}}, named, filenameFallback, nil
 	}
 	return nil, named, false, nil
 }

@@ -40,14 +40,14 @@ var imageAllow = map[string]bool{
 	"image/gif":  true,
 }
 
-// imageMIME is the shared media-type syntax rule.
-var imageMIME = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$`)
+// inlineMediaMIME is the shared media-type syntax rule.
+var inlineMediaMIME = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$`)
 
-// canonicalImageBase64 validates base64 (padded or unpadded standard or
+// canonicalInlineBase64 validates base64 (padded or unpadded standard or
 // URL-safe, matching ProtoJSON bytes) and returns the standard padded
 // encoding of the same bytes. Chat data URLs always use standard padded
 // base64, so both directions canonicalize to it without decoding pixels.
-func canonicalImageBase64(data string) (string, bool) {
+func canonicalInlineBase64(data string) (string, bool) {
 	if data == "" || strings.ContainsAny(data, "\r\n") {
 		return "", false
 	}
@@ -65,33 +65,34 @@ func canonicalImageBase64(data string) (string, bool) {
 	return base64.StdEncoding.EncodeToString(decoded), true
 }
 
-// validateImagePayload checks a MIME/data pair already extracted from either
-// wire shape. Malformed MIME syntax, empty or invalid/unbounded base64 is a
-// 400; a well-formed but unlisted MIME returns (nil, nil) so the
-// caller records the existing diagnosed media loss. The returned ImageContent
-// carries lowercased MIME and standard padded base64.
 func validateImagePayload(mimePath, dataPath, mime, data string, lim Limits) (*ImageContent, *RouterError) {
-	bad := func(msg string) *RouterError {
-		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	mime, data, rerr := validateInlinePayload(mimePath, dataPath, mime, data, lim)
+	if rerr != nil || !imageAllow[mime] {
+		return nil, rerr
 	}
-	if !imageMIME.MatchString(mime) {
-		return nil, bad("'" + mimePath + "' must be a media type")
+	return &ImageContent{MIME: mime, Data: data}, nil
+}
+
+// validateInlinePayload checks the wire syntax and per-field bound before
+// selecting a supported media kind.
+func validateInlinePayload(mimePath, dataPath, mime, data string, lim Limits) (string, string, *RouterError) {
+	bad := func(msg string) (string, string, *RouterError) {
+		return "", "", &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
+	}
+	if !inlineMediaMIME.MatchString(mime) {
+		return bad("'" + mimePath + "' must be a media type")
 	}
 	if len(data) > lim.MaxArgsChars {
-		return nil, bad("'" + dataPath + "' exceeds the size bound")
+		return bad("'" + dataPath + "' exceeds the size bound")
 	}
-	canon, valid := canonicalImageBase64(data)
+	canon, valid := canonicalInlineBase64(data)
 	if !valid {
-		return nil, bad("'" + dataPath + "' must be base64")
+		return bad("'" + dataPath + "' must be base64")
 	}
 	if len(canon) > lim.MaxArgsChars {
-		return nil, bad("'" + dataPath + "' exceeds the size bound")
+		return bad("'" + dataPath + "' exceeds the size bound")
 	}
-	lower := strings.ToLower(mime)
-	if !imageAllow[lower] {
-		return nil, nil
-	}
-	return &ImageContent{MIME: lower, Data: canon}, nil
+	return strings.ToLower(mime), canon, nil
 }
 
 // splitImageDataURL splits a data: URL into its MIME header and base64
@@ -125,11 +126,11 @@ func splitImageDataURL(url string) (mime, data string, isData, malformed bool) {
 // bridge carries as Chat input_audio (HEAD:model_router/gemini.py _AUDIO_FORMATS).
 // Keys are lowercased MIMEs; values are the Chat input_audio formats.
 var audioFormatByMIME = map[string]string{
-	"audio/wav":  "wav",
+	"audio/wav":   "wav",
 	"audio/x-wav": "wav",
-	"audio/wave": "wav",
-	"audio/mpeg": "mp3",
-	"audio/mp3":  "mp3",
+	"audio/wave":  "wav",
+	"audio/mpeg":  "mp3",
+	"audio/mp3":   "mp3",
 }
 
 // pdfMIME is the single PDF MIME bridged to Chat file blocks.
@@ -146,67 +147,6 @@ const pdfDefaultFilename = "document.pdf"
 // explicit loss rather than leaking the value or failing the request.
 var pdfFilenameOK = regexp.MustCompile(`^[\p{L}\p{N}_. \-]{1,100}$`)
 
-// validateAudioPayload checks a MIME/data pair for the bounded audio
-// vertical, reusing the shared MIME syntax rule, base64 canonicalization,
-// and per-field bound. Malformed MIME syntax or invalid/unbounded base64
-// is a 400; a well-formed but unlisted MIME returns (nil, nil) so the
-// caller records the existing diagnosed media loss. The returned
-// AudioContent carries the Chat format and standard padded base64.
-func validateAudioPayload(mimePath, dataPath, mime, data string, lim Limits) (*AudioContent, *RouterError) {
-	bad := func(msg string) *RouterError {
-		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
-	}
-	if !imageMIME.MatchString(mime) {
-		return nil, bad("'" + mimePath + "' must be a media type")
-	}
-	if len(data) > lim.MaxArgsChars {
-		return nil, bad("'" + dataPath + "' exceeds the size bound")
-	}
-	canon, valid := canonicalImageBase64(data)
-	if !valid {
-		return nil, bad("'" + dataPath + "' must be base64")
-	}
-	if len(canon) > lim.MaxArgsChars {
-		return nil, bad("'" + dataPath + "' exceeds the size bound")
-	}
-	format, ok := audioFormatByMIME[strings.ToLower(mime)]
-	if !ok {
-		return nil, nil
-	}
-	return &AudioContent{Format: format, Data: canon}, nil
-}
-
-// validatePDFData checks a MIME/data pair for the bounded PDF vertical,
-// reusing the shared MIME syntax rule, base64 canonicalization, and
-// per-field bound. Malformed MIME syntax or invalid/unbounded base64 is a
-// 400; a well-formed but non-PDF MIME returns ("", false, nil) so the
-// caller records the existing diagnosed media loss. On success it returns
-// the standard padded base64 for the original bytes.
-func validatePDFData(mimePath, dataPath, mime, data string, lim Limits) (string, bool, *RouterError) {
-	bad := func(msg string) *RouterError {
-		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
-	}
-	if !imageMIME.MatchString(mime) {
-		return "", false, bad("'" + mimePath + "' must be a media type")
-	}
-	if len(data) > lim.MaxArgsChars {
-		return "", false, bad("'" + dataPath + "' exceeds the size bound")
-	}
-	canon, valid := canonicalImageBase64(data)
-	if !valid {
-		return "", false, bad("'" + dataPath + "' must be base64")
-	}
-	if len(canon) > lim.MaxArgsChars {
-		return "", false, bad("'" + dataPath + "' exceeds the size bound")
-	}
-	if strings.ToLower(mime) != pdfMIME {
-		return "", false, nil
-	}
-	return canon, true, nil
-}
-
-// pdfSafeFilename reports whether a displayName is safe to preserve as the
-// Chat filename. The check is syntactic only and never echoes the value.
 func pdfSafeFilename(name string) bool {
 	return pdfFilenameOK.MatchString(name)
 }
