@@ -65,6 +65,24 @@ type ResponsesEventEncoder struct {
 
 	usage     *ResponseUsage
 	malformed int
+
+	// searchActive enables the opt-in synthetic web_search_call prelude
+	// for the Responses->Chat search vertical (streaming only). When set
+	// before any Encode, the encoder emits exactly one search item at
+	// output_index 0 (added then done) before any model content, keeps
+	// the item first in the terminal output, annotates terminal text
+	// from the bounded TerminalBuffer plus kept results, and aggregates
+	// terminal usage with checked arithmetic. No new event names: only
+	// output_item.added/done carry the web_search_call item.
+	searchActive         bool
+	searchQuery          string
+	searchResults        []SearchResultView
+	searchIncludeSources bool
+	searchID             string
+	searchOutIdx         int
+	searchEmitted        bool
+	searchBaseUsage      *ResponseUsage
+	searchBudget         *int
 }
 
 // responsesBlock tracks one downstream output block in emission order.
@@ -88,6 +106,79 @@ func NewResponsesEventEncoder(publicModel string, lim Limits) *ResponsesEventEnc
 		buf:         NewTerminalBuffer(lim),
 		minted:      map[CallID]struct{}{},
 	}
+}
+
+// SetSearchPrelude arms the synthetic web_search_call prelude for one
+// streaming search generation. It mints the router-issued ws_* ID once
+// and reserves output_index 0; emission happens lazily at the first
+// model block (or at completion when the final answer is empty). base
+// is the authoritative round-1 usage; budget is the original
+// max_output_tokens bound when set. Results are the bounded adapter
+// view already transferred to the model. Must be called before any
+// Encode.
+func (e *ResponsesEventEncoder) SetSearchPrelude(query string, results []SearchResultView, includeSources bool, base ResponseUsage, budget *int) {
+	e.searchActive = true
+	e.searchQuery = query
+	e.searchResults = results
+	e.searchIncludeSources = includeSources
+	e.searchID = newResponsesID("ws")
+	e.searchOutIdx = 0
+	e.searchEmitted = false
+	e.nextIdx = 1
+	cp := base
+	e.searchBaseUsage = &cp
+	if budget != nil {
+		b := *budget
+		e.searchBudget = &b
+	}
+}
+
+// searchAction builds the web_search_call action with the actual query
+// and actual result URLs only when the source include requested them.
+func (e *ResponsesEventEncoder) searchAction() map[string]any {
+	action := map[string]any{"type": "search", "query": e.searchQuery}
+	if e.searchIncludeSources {
+		srcs := make([]any, 0, len(e.searchResults))
+		for _, r := range e.searchResults {
+			srcs = append(srcs, map[string]any{"type": "url", "url": r.URL})
+		}
+		action["sources"] = srcs
+	}
+	return action
+}
+
+// emitSearchPrelude writes the single synthetic search item at
+// output_index 0: added (in_progress) then done (completed). It calls
+// ensureStarted first so created/in_progress precede it.
+func (e *ResponsesEventEncoder) emitSearchPrelude(w io.Writer, flush func()) *EncodeError {
+	if !e.searchActive || e.searchEmitted {
+		return nil
+	}
+	if eerr := e.ensureStarted(w, flush); eerr != nil {
+		return eerr
+	}
+	added := map[string]any{
+		"type": "web_search_call", "id": e.searchID,
+		"status": "in_progress", "action": e.searchAction(),
+	}
+	if eerr := e.writeEvent(w, flush, "response.output_item.added", map[string]any{
+		"output_index": e.searchOutIdx,
+		"item":         added,
+	}); eerr != nil {
+		return eerr
+	}
+	done := map[string]any{
+		"type": "web_search_call", "id": e.searchID,
+		"status": "completed", "action": e.searchAction(),
+	}
+	if eerr := e.writeEvent(w, flush, "response.output_item.done", map[string]any{
+		"output_index": e.searchOutIdx,
+		"item":         done,
+	}); eerr != nil {
+		return eerr
+	}
+	e.searchEmitted = true
+	return nil
 }
 
 // Committed reports whether downstream headers/first bytes were committed.
@@ -249,6 +340,19 @@ func (e *ResponsesEventEncoder) encodeBlockOpen(w io.Writer, flush func(), v Blo
 	}
 	if len(e.blocks) >= e.lim.MaxStreamBlocks {
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream exceeds the content block bound"}, WriteFailed: false}
+	}
+	// Commit the search prelude before gating post-decision content, so a
+	// tool block as the first final frame still fails post-commit with one
+	// response.failed after created/in_progress/search, never a pre-commit
+	// empty 200.
+	if eerr := e.emitSearchPrelude(w, flush); eerr != nil {
+		return eerr
+	}
+	// Post-decision tool calls are refused per the complete gate. The
+	// search continuation disables further calls (tool_choice none), so
+	// any tool block after the search prelude fails closed.
+	if e.searchActive && (v.Kind == BlockTool || v.Kind == BlockCustom) {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
 	}
 	blk := &responsesBlock{kind: v.Kind, outIdx: e.nextIdx}
 	switch v.Kind {
@@ -421,8 +525,22 @@ func (e *ResponsesEventEncoder) encodeUsage(v UsageEvent) *EncodeError {
 	if !v.Terminal() {
 		return nil
 	}
-	u := v.Usage
-	e.usage = &u
+	if !e.searchActive {
+		u := v.Usage
+		e.usage = &u
+		return nil
+	}
+	if e.searchBaseUsage == nil {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+	}
+	agg, rerr := AddSearchUsage(*e.searchBaseUsage, v.Usage)
+	if rerr != nil {
+		return &EncodeError{Err: rerr, WriteFailed: false}
+	}
+	if e.searchBudget != nil && agg.Completion != nil && *agg.Completion > *e.searchBudget {
+		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream exceeded the search generation budget"}, WriteFailed: false}
+	}
+	e.usage = &agg
 	return nil
 }
 
@@ -435,6 +553,27 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 	}
 	if e.usage == nil {
 		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+	}
+	if e.searchActive {
+		// Commit the prelude before gating the terminal, so a terminal
+		// refusal of post-decision content still fails post-commit with
+		// one response.failed after created/in_progress/search.
+		if eerr := e.emitSearchPrelude(w, flush); eerr != nil {
+			return eerr
+		}
+		// Post-decision gates mirror the complete path: no tool calls,
+		// no malformed tool events, no tool_calls finish.
+		if v.Finish.Kind == FinishToolCalls {
+			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+		}
+		if e.malformed > 0 {
+			return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: `Upstream response feature "response.choices[0].message.tool_calls" has no Responses representation`}, WriteFailed: false}
+		}
+		for _, item := range e.order {
+			if blk := e.blocks[item]; blk.kind == BlockTool || blk.kind == BlockCustom {
+				return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}, WriteFailed: false}
+			}
+		}
 	}
 	resp, rerr := e.assembleResponse(v.Finish)
 	if rerr != nil {
@@ -460,6 +599,16 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 		switch blk.kind {
 		case BlockText:
 			full := e.buf.TextResult(item)
+			var anns any = []any{}
+			if e.searchActive {
+				cited, rerr := buildSearchAnnotations(full, e.searchResults)
+				if rerr != nil {
+					return &EncodeError{Err: rerr, WriteFailed: false}
+				}
+				if len(cited) != 0 {
+					anns = cited
+				}
+			}
 			if eerr := e.writeEvent(w, flush, "response.output_text.done", map[string]any{
 				"item_id": blk.msgID, "output_index": blk.outIdx, "content_index": 0,
 				"text": full, "logprobs": []any{},
@@ -470,7 +619,7 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 				"item_id": blk.msgID, "output_index": blk.outIdx, "content_index": 0,
 				"part": map[string]any{
 					"type": "output_text", "text": full,
-					"annotations": []any{}, "logprobs": []any{},
+					"annotations": anns, "logprobs": []any{},
 				},
 			}); eerr != nil {
 				return eerr
@@ -482,7 +631,7 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 					"status": itemStatus, "role": "assistant",
 					"content": []any{map[string]any{
 						"type": "output_text", "text": full,
-						"annotations": []any{}, "logprobs": []any{},
+						"annotations": anns, "logprobs": []any{},
 					}},
 				},
 			}); eerr != nil {
@@ -493,7 +642,7 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 				"status": itemStatus, "role": "assistant",
 				"content": []any{map[string]any{
 					"type": "output_text", "text": full,
-					"annotations": []any{}, "logprobs": []any{},
+					"annotations": anns, "logprobs": []any{},
 				}},
 			})
 		case BlockRefusal:
@@ -611,6 +760,13 @@ func (e *ResponsesEventEncoder) encodeCompletion(w io.Writer, flush func(), v Co
 	terminal := "response.completed"
 	if status == "incomplete" {
 		terminal = "response.incomplete"
+	}
+	if e.searchActive {
+		searchItem := map[string]any{
+			"type": "web_search_call", "id": e.searchID,
+			"status": "completed", "action": e.searchAction(),
+		}
+		output = append([]any{searchItem}, output...)
 	}
 	if eerr := e.writeEvent(w, flush, terminal, map[string]any{
 		"response": e.skeleton(status, incompleteReason, output, usage),

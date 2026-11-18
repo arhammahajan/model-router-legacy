@@ -223,7 +223,6 @@ func TestSearchUnsupportedControlsRefused(t *testing.T) {
 		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"store":true}`,
 		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"max_tool_calls":0}`,
 		`{"model":"search-bound","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/img"}]}],"tools":[{"type":"web_search_preview"}]}`,
-		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"stream":true}`,
 		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"tool_choice":"required"}`,
 		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview","filters":{"allowed_domains":["example.com"]}}]}`,
 		`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"include":["web_search_call.results"]}`,

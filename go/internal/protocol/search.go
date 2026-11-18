@@ -94,12 +94,23 @@ func ContainsWebSearchPreview(raw []byte) bool {
 	return false
 }
 
-// DecodeSearchAdmission validates the closed search slice and builds the
-// semantic plan plus the first-round Generation. Source JSON is parsed
-// only here at the request boundary. Unsuitable shapes are 400s before
-// any upstream I/O; the service substitution always contributes one
-// approximated loss at tools[0].
+// DecodeSearchAdmission validates the closed complete search slice and
+// builds the semantic plan plus the first-round Generation. Source JSON
+// is parsed only here at the request boundary. Unsuitable shapes are
+// 400s before any upstream I/O; the service substitution always
+// contributes one approximated loss at tools[0].
 func DecodeSearchAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
+	return decodeSearchAdmission(raw, lim, false)
+}
+
+// DecodeSearchStreamAdmission validates the closed streaming search
+// slice. Slice checks match the complete path verbatim except stream
+// must be present true; absent/false is a pre-I/O 400.
+func DecodeSearchStreamAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []Loss, *RouterError) {
+	return decodeSearchAdmission(raw, lim, true)
+}
+
+func decodeSearchAdmission(raw []byte, lim Limits, wantStream bool) (*SearchPlan, *Generation, []Loss, *RouterError) {
 	bad := func(msg string) (*SearchPlan, *Generation, []Loss, *RouterError) {
 		return nil, nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 	}
@@ -176,7 +187,11 @@ func DecodeSearchAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []
 	if rerr != nil {
 		return nil, nil, nil, rerr
 	}
-	if gen.Stream {
+	if wantStream {
+		if !gen.Stream {
+			return bad("'stream' must be true for search streaming")
+		}
+	} else if gen.Stream {
 		return bad("'stream' requires a same-protocol route for search")
 	}
 	gen.Tools = []ToolDef{SearchSyntheticTool()}
