@@ -325,11 +325,32 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 				return nil, bad
 			}
 		case "text":
+			// Live GPT-5.6 Luna Responses upstream echoes the request
+			// control as {"format":{"type":"text"},"verbosity":"medium"}
+			// on ordinary generations (observed in completed JSON).
+			// Reviewed verbosity values ("low", "medium", "high") are
+			// exact absent controls (no verbosity to carry): validate
+			// and discard. Malformed values fail invalid; future string
+			// values have no representation. Shared by full and all
+			// stream envelope phases via this helper.
 			var obj map[string]json.RawMessage
 			if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
 				return nil, bad
 			}
 			for tk, tv := range obj {
+				if tk == "verbosity" {
+					if isNull(tv) {
+						continue
+					}
+					var s string
+					if err := json.Unmarshal(tv, &s); err != nil {
+						return nil, bad
+					}
+					if s != "low" && s != "medium" && s != "high" {
+						return nil, unrep("response.text.verbosity")
+					}
+					continue
+				}
 				if tk != "format" {
 					if isNull(tv) {
 						continue
@@ -387,6 +408,22 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 			if err := json.Unmarshal(v, &arr); err != nil {
 				return nil, bad
 			}
+		case "tool_usage":
+			// Live GPT-5.6 Luna Responses upstream echoes request-adjacent
+			// usage as {"image_gen":{"input_tokens":0,"output_tokens":0,
+			// "total_tokens":0,"input_tokens_details":{"image_tokens":0,
+			// "text_tokens":0},"output_tokens_details":{"image_tokens":0,
+			// "text_tokens":0}},"web_search":{"num_requests":0}} on
+			// ordinary generations without tool execution (observed in
+			// completed JSON). Structurally valid zero-only known members
+			// are exact absent controls (no tool execution to carry):
+			// validate and discard. Nonzero known counters and unknown
+			// non-null members have no representation; malformed values
+			// fail invalid. Null at any level is absent/default. Shared
+			// by full and all stream envelope phases via this helper.
+			if rerr := validateResponsesToolUsageEcho(v); rerr != nil {
+				return nil, rerr
+			}
 		case "truncation":
 			var s string
 			if err := json.Unmarshal(v, &s); err != nil {
@@ -419,6 +456,100 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 		}
 	}
 	return top, nil
+}
+
+// validateResponsesToolUsageEcho validates the top-level `tool_usage` echo
+// value from a Responses response envelope. Null/absent is exact absent
+// (no tool execution). Known members are `image_gen` and `web_search` with
+// zero-only counters; all zeros validate and discard. Nonzero known
+// counters and unknown non-null members have no representation (value-free
+// path, never values); malformed shapes fail invalid. Null at any nested
+// level is absent/default. No tool execution is performed.
+func validateResponsesToolUsageEcho(raw json.RawMessage) *RouterError {
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	unrep := func(what string) *RouterError {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response feature %q has no representation", what)}
+	}
+	if isNull(raw) {
+		return nil
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return bad
+	}
+	for k, v := range top {
+		if isNull(v) {
+			continue
+		}
+		switch k {
+		case "image_gen":
+			var gen map[string]json.RawMessage
+			if err := json.Unmarshal(v, &gen); err != nil || gen == nil {
+				return bad
+			}
+			for gk, gv := range gen {
+				if isNull(gv) {
+					continue
+				}
+				switch gk {
+				case "input_tokens", "output_tokens", "total_tokens":
+					n, rerr := responseInt(gv)
+					if rerr != nil {
+						return bad
+					}
+					if n != 0 {
+						return unrep("response.tool_usage.image_gen." + gk)
+					}
+				case "input_tokens_details", "output_tokens_details":
+					var det map[string]json.RawMessage
+					if err := json.Unmarshal(gv, &det); err != nil || det == nil {
+						return bad
+					}
+					for dk, dv := range det {
+						if isNull(dv) {
+							continue
+						}
+						if dk != "image_tokens" && dk != "text_tokens" {
+							return unrep("response.tool_usage.image_gen." + gk + "." + dk)
+						}
+						n, rerr := responseInt(dv)
+						if rerr != nil {
+							return bad
+						}
+						if n != 0 {
+							return unrep("response.tool_usage.image_gen." + gk + "." + dk)
+						}
+					}
+				default:
+					return unrep("response.tool_usage.image_gen." + gk)
+				}
+			}
+		case "web_search":
+			var ws map[string]json.RawMessage
+			if err := json.Unmarshal(v, &ws); err != nil || ws == nil {
+				return bad
+			}
+			for wk, wv := range ws {
+				if isNull(wv) {
+					continue
+				}
+				if wk != "num_requests" {
+					return unrep("response.tool_usage.web_search." + wk)
+				}
+				n, rerr := responseInt(wv)
+				if rerr != nil {
+					return bad
+				}
+				if n != 0 {
+					return unrep("response.tool_usage.web_search." + wk)
+				}
+			}
+		default:
+			return unrep("response.tool_usage." + k)
+		}
+	}
+	return nil
 }
 
 // decodeResponsesOutput splits Responses output items into ordered IR items.
