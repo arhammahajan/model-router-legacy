@@ -14,6 +14,7 @@ import uuid
 PROMPT = "Reply with exactly OK. Do not use tools."
 MAX_REPLY_BYTES = 4 << 20
 DIALECTS = ("chat", "responses", "anthropic", "gemini")
+ANTHROPIC_SUCCESS_REASONS = ("end_turn", "stop_sequence")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -53,7 +54,7 @@ def request_body(dialect: str, model: str, stream: bool, max_tokens: int) -> tup
 def model_text_and_finish(dialect: str, reply: dict) -> tuple[bool, bool]:
     if dialect == "chat":
         choice = reply["choices"][0]
-        return bool(choice["message"].get("content")), bool(choice.get("finish_reason"))
+        return bool(choice["message"].get("content")), choice.get("finish_reason") == "stop"
     if dialect == "responses":
         has_text = any(
             p.get("type") == "output_text" and p.get("text")
@@ -62,9 +63,9 @@ def model_text_and_finish(dialect: str, reply: dict) -> tuple[bool, bool]:
         return has_text, reply["status"] == "completed"
     if dialect == "anthropic":
         has_text = any(p.get("type") == "text" and p.get("text") for p in reply["content"])
-        return has_text, bool(reply.get("stop_reason"))
+        return has_text, reply.get("stop_reason") in ANTHROPIC_SUCCESS_REASONS
     candidate = reply["candidates"][0]
-    return gemini_has_text(candidate), bool(candidate.get("finishReason"))
+    return gemini_has_text(candidate), candidate.get("finishReason") == "STOP"
 
 
 def gemini_has_text(candidate: dict) -> bool:
@@ -91,19 +92,23 @@ def stream_text_and_finish(dialect: str, raw: bytes) -> tuple[bool, bool]:
         if dialect == "chat":
             for choice in event.get("choices", []):
                 text = text or bool(choice.get("delta", {}).get("content"))
-                finish = finish or bool(choice.get("finish_reason"))
+                if choice.get("finish_reason") is not None:
+                    finish = choice["finish_reason"] == "stop"
         elif dialect == "responses":
             text = text or (event_type == "response.output_text.delta" and bool(event.get("delta")))
             terminal = terminal or event_type == "response.completed"
         elif dialect == "anthropic":
             delta = event.get("delta", {})
             text = text or (delta.get("type") == "text_delta" and bool(delta.get("text")))
+            if event_type == "message_delta" and delta.get("stop_reason") is not None:
+                finish = delta["stop_reason"] in ANTHROPIC_SUCCESS_REASONS
             terminal = terminal or event_type == "message_stop"
         else:
             for candidate in event.get("candidates", []):
                 text = text or gemini_has_text(candidate)
-                terminal = terminal or bool(candidate.get("finishReason"))
-    return text, terminal and (finish or dialect != "chat")
+                if candidate.get("finishReason") is not None:
+                    terminal = candidate["finishReason"] == "STOP"
+    return text, terminal and (finish or dialect not in ("chat", "anthropic"))
 
 
 def safe_error_code(raw: bytes) -> str:
