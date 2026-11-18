@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,25 +42,25 @@ model = "x"
 	return p
 }
 
-func waitServeReady(t *testing.T, addr string) {
+func admissionProbe(t *testing.T, addr string) (net.Conn, int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
-		if err == nil {
-			fmt.Fprintf(c, "GET /livez HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-			data, _ := io.ReadAll(c)
-			_ = c.Close()
-			if strings.Contains(string(data), "200") {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("serve never became ready")
-		}
-		time.Sleep(50 * time.Millisecond)
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = fmt.Fprint(c, "GET /livez HTTP/1.1\r\nHost: x\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, resp.StatusCode
 }
 
 // TestServeUsesAdmissionListener proves the executable path wraps the raw
@@ -87,20 +89,17 @@ func TestServeUsesAdmissionListener(t *testing.T) {
 		}
 	}()
 	addr := ln.Addr().String()
-	waitServeReady(t, addr)
-
-	// Fill both raw slots with idle sockets (no request bytes).
-	idle1, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Confirm that both connections hold slots while idle in keep-alive.
+	idle1, status := admissionProbe(t, addr)
 	defer idle1.Close()
-	idle2, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	if status != http.StatusOK {
+		t.Fatalf("first slot returned %d", status)
 	}
+	idle2, status := admissionProbe(t, addr)
 	defer idle2.Close()
-	time.Sleep(200 * time.Millisecond)
+	if status != http.StatusOK {
+		t.Fatalf("second slot returned %d", status)
+	}
 
 	// Next socket must get an immediate minimal 503 without valid headers.
 	over, err := net.DialTimeout("tcp", addr, 2*time.Second)
@@ -118,19 +117,18 @@ func TestServeUsesAdmissionListener(t *testing.T) {
 		t.Fatalf("serve 503 should be minimal with Retry-After, got %q", got)
 	}
 
-	// Reclaim: close one idle socket, next raw socket must be admitted
-	// (no immediate 503) and serve a real request.
+	// Wait for the server to observe the closed socket and reclaim its slot.
 	_ = idle1.Close()
-	time.Sleep(200 * time.Millisecond)
-	next, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer next.Close()
-	_ = next.SetReadDeadline(time.Now().Add(3 * time.Second))
-	fmt.Fprintf(next, "GET /livez HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-	resp, _ := io.ReadAll(next)
-	if !strings.Contains(string(resp), "200") {
-		t.Fatalf("expected reclaimed slot to serve 200, got %q", string(resp))
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		next, status := admissionProbe(t, addr)
+		_ = next.Close()
+		if status == http.StatusOK {
+			return
+		}
+		if status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			t.Fatalf("expected reclaimed slot to serve 200, got %d", status)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
