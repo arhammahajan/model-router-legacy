@@ -568,10 +568,10 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 	return decodeResponsesOutputWithPolicy(items, lim, false)
 }
 
-// validateResponsesFinalAnswerPhase accepts the ordinary assistant answer
-// label on GPT-5.6 replies. Commentary and future phases require a
-// separate mapping so their text cannot be mistaken for the final answer.
-func validateResponsesFinalAnswerPhase(raw json.RawMessage, path string) *RouterError {
+// validateResponsesMessagePhase accepts the final answer label on ordinary
+// replies. A lossy bridge can also retain visible commentary as assistant
+// text while omitting the phase label. The terminal finish is independent.
+func validateResponsesMessagePhase(raw json.RawMessage, path string, allowLossy bool, seen *string) *RouterError {
 	if len(raw) == 0 || isNull(raw) {
 		return nil
 	}
@@ -579,9 +579,15 @@ func validateResponsesFinalAnswerPhase(raw json.RawMessage, path string) *Router
 	if json.Unmarshal(raw, &phase) != nil {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	}
-	if phase != "final_answer" {
+	if phase != "final_answer" && !(allowLossy && phase == "commentary") {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: fmt.Sprintf("Upstream response feature %q has no representation", path)}
+	}
+	if seen != nil {
+		if *seen != "" && *seen != phase {
+			return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream changed its message phase"}
+		}
+		*seen = phase
 	}
 	return nil
 }
@@ -612,7 +618,7 @@ func decodeResponsesOutputWithPolicy(items []json.RawMessage, lim Limits, allowP
 			if rerr != nil {
 				return nil, 0, rerr
 			}
-			if rerr := validateResponsesFinalAnswerPhase(msg["phase"], fmt.Sprintf("response.output[%d].phase", oi)); rerr != nil {
+			if rerr := validateResponsesMessagePhase(msg["phase"], fmt.Sprintf("response.output[%d].phase", oi), allowPrivateDrop, nil); rerr != nil {
 				return nil, 0, rerr
 			}
 			var role string

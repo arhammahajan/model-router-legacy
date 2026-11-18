@@ -148,14 +148,13 @@ func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]
 // non-null members (including private_* semantics) fail as
 // unrepresentable; they are never folded into the block.
 func (d *ResponsesStreamDecoder) validateMessageDoneItem(rawItem json.RawMessage, s *responsesStreamSlot) *RouterError {
-	_ = d
 	item, rerr := responsesStreamObject(rawItem, map[string]bool{
 		"type": true, "id": true, "status": true, "role": true, "content": true, "phase": true,
 	}, "response.output_item.done.item")
 	if rerr != nil {
 		return rerr
 	}
-	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output_item.done.item.phase"); rerr != nil {
+	if rerr := validateResponsesMessagePhase(item["phase"], "response.output_item.done.item.phase", d.allowPrivateDrop, &s.messagePhase); rerr != nil {
 		return rerr
 	}
 	var typ string

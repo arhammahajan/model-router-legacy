@@ -19,7 +19,8 @@ func (d *ResponsesStreamDecoder) onMessageAdded(outIdx int, rawItem json.RawMess
 	if rerr != nil {
 		return rerr
 	}
-	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output_item.added.item.phase"); rerr != nil {
+	var phase string
+	if rerr := validateResponsesMessagePhase(item["phase"], "response.output_item.added.item.phase", d.allowPrivateDrop, &phase); rerr != nil {
 		return rerr
 	}
 	var itemID string
@@ -69,7 +70,7 @@ func (d *ResponsesStreamDecoder) onMessageAdded(outIdx int, rawItem json.RawMess
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
 	}
 	d.seenItem[itemID] = true
-	slot := &responsesStreamSlot{outIdx: outIdx, itemID: itemID, kind: "message", textHash: sha256.New()}
+	slot := &responsesStreamSlot{outIdx: outIdx, itemID: itemID, kind: "message", textHash: sha256.New(), messagePhase: phase}
 	slot.pendingIdentityBytes = len(itemID)
 	d.pendingIdentityBytes = next
 	d.slots[outIdx] = slot

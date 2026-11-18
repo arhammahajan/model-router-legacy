@@ -55,7 +55,7 @@ func (d *ResponsesStreamDecoder) checkTerminalLineage(rawResp json.RawMessage) *
 			if probe.Type != "message" {
 				return contradictory
 			}
-			if rerr := checkRawMessageLineage(raw, s); rerr != nil {
+			if rerr := checkRawMessageLineage(raw, s, d.allowPrivateDrop); rerr != nil {
 				return rerr
 			}
 		case "tool":
@@ -90,7 +90,7 @@ func (d *ResponsesStreamDecoder) checkTerminalLineage(rawResp json.RawMessage) *
 // its streamed slot: provider id, assistant role, completed/incomplete
 // status, and content text hash agreement. Empty spans must carry empty
 // content; populated annotations/logprobs fail as unrepresentable.
-func checkRawMessageLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterError {
+func checkRawMessageLineage(raw json.RawMessage, s *responsesStreamSlot, allowLossy bool) *RouterError {
 	contradictory := &RouterError{Status: 502, Code: CodeUpstreamBad,
 		Msg: "Upstream stream sent contradictory terminal output"}
 	item, rerr := responsesStreamObject(raw, map[string]bool{
@@ -99,7 +99,7 @@ func checkRawMessageLineage(raw json.RawMessage, s *responsesStreamSlot) *Router
 	if rerr != nil {
 		return rerr
 	}
-	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output.phase"); rerr != nil {
+	if rerr := validateResponsesMessagePhase(item["phase"], "response.output.phase", allowLossy, &s.messagePhase); rerr != nil {
 		return rerr
 	}
 	var id string
