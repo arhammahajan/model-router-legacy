@@ -135,6 +135,9 @@ func encodeAnthropicMessages(msgs []Message) ([]any, []any, *RouterError) {
 		out = append(out, anthropicMessage{Role: role, Content: blocks})
 	}
 	for i, m := range msgs {
+		if m.Role != RoleUser && len(m.Blocks) > 0 {
+			return nil, nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "Ordered media requires a user message"}
+		}
 		switch m.Role {
 		case RoleSystem:
 			var blocks []any
@@ -144,6 +147,30 @@ func encodeAnthropicMessages(msgs []Message) ([]any, []any, *RouterError) {
 			flush("system", blocks)
 		case RoleUser:
 			var blocks []any
+			if len(m.Blocks) > 0 {
+				for _, b := range m.Blocks {
+					switch b.Kind {
+					case ContentKindText:
+						blocks = append(blocks, map[string]any{"type": "text", "text": b.Text})
+					case ContentKindImage:
+						blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{
+							"type": "base64", "media_type": b.Image.MIME, "data": b.Image.Data,
+						}})
+					case ContentKindFile:
+						doc := map[string]any{"type": "document", "source": map[string]any{
+							"type": "base64", "media_type": b.File.MIME, "data": b.File.Data,
+						}}
+						if b.File.Filename != "" {
+							doc["title"] = b.File.Filename
+						}
+						blocks = append(blocks, doc)
+					default:
+						return nil, nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "Unsupported media for Anthropic encoding"}
+					}
+				}
+				flush("user", blocks)
+				continue
+			}
 			for _, t := range m.Texts {
 				blocks = append(blocks, map[string]any{"type": "text", "text": t.Text})
 			}

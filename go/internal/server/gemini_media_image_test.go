@@ -91,13 +91,12 @@ func TestG11GeminiToChatImageMalformedNoIO(t *testing.T) {
 	}
 }
 
-// Other destinations keep their existing refusal: the same image to the
-// Anthropic route is a diagnosed loss (strict 400, lossy header, no silent
-// image wire).
-func TestG11GeminiImageOtherDestRefusalUnchanged(t *testing.T) {
-	img := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"eA=="}}]}]}`
+// Audio to Anthropic refuses in strict mode. Video to Chat loses only the
+// unsupported part in lossy mode.
+func TestG11GeminiUnsupportedMedia(t *testing.T) {
+	audio := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"audio/wav","data":"UklGRg=="}}]}]}`
 	h := newGeminiBridgeHarness(t, geminiBridgeCfg(t))
-	status, _, data := postGeminiBridge(t, h.router.URL+"/v1beta/models/gem-x:generateContent", img, nil)
+	status, _, data := postGeminiBridge(t, h.router.URL+"/v1beta/models/gem-x:generateContent", audio, nil)
 	if status != 400 {
 		t.Fatalf("strict status=%d body=%s, want 400", status, data)
 	}
@@ -107,15 +106,6 @@ func TestG11GeminiImageOtherDestRefusalUnchanged(t *testing.T) {
 	if n := gemCalls(h); n != 0 {
 		t.Fatalf("strict upstream calls=%d, want 0", n)
 	}
-	// Lossy keeps the diagnosed loss and never forwards image bytes.
-	hl := newGeminiBridgeHarness(t, geminiBridgeCfg(t))
-	hl.handler = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"up","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`))
-	}
-	// gem-x is strict in the shared fixture; emulate lossy by using the
-	// lossy Chat model for the header assertion instead: image to Chat-lossy
-	// with an unlisted MIME must be lossy-dropped without image_url.
 	h2 := newGeminiBridgeHarness(t, geminiBridgeCfg(t))
 	h2.handler = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

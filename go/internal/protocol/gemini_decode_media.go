@@ -1,41 +1,4 @@
-// Gemini ingress bounded media verticals: user inlineData image/audio/PDF
-// parts to Chat image_url/input_audio/file blocks.
-//
-// Source (verified November 2026, primary docs only; grounded from
-// HEAD:model_router/gemini.py media()):
-//
-//	GenerateContentRequest Content/Part inlineData{mimeType,data,displayName}:
-//	https://ai.google.dev/api/generate-content
-//	Chat Completions content array with image_url/input_audio/file blocks:
-//	https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-//
-// Decisions:
-//   - Finite MIME sets from the Python bridge: image/png, image/jpeg,
-//     image/webp, image/gif to image_url; audio/wav, audio/x-wav,
-//     audio/wave to input_audio wav and audio/mpeg, audio/mp3 to mp3;
-//     application/pdf to file with file_data data:application/pdf;base64
-//     and a safe filename (displayName when it matches [\w. -]{1,100},
-//     else "document.pdf"). Well-formed but unlisted types (video, heic,
-//     ...) keep the existing diagnosed media loss/refusal, never a silent
-//     drop.
-//   - Only user-role inlineData media bridges to Chat. Model-produced
-//     inlineData keeps the existing model-media loss; fileData (URI
-//     references) keeps the existing file-reference loss;
-//     FunctionResponse parts keep their existing multimodal-result loss. No
-//     URL/file references are fetched, no pixels or audio are decoded.
-//   - Malformed inline shape (unknown members, wrong types, bad MIME
-//     syntax, invalid or unbounded base64, bad displayName) is 400 pre-I/O
-//     in both modes.
-//   - Bounded base64 via the existing per-field bound (Limits.MaxArgsChars,
-//     the same cap used for tool args/results/schemas); the decoded bytes
-//     remain exact. MIME is lowercased and base64 is canonicalized to
-//     standard padded form via the shared policy in media_image.go.
-//   - displayName: image and audio display names have no Chat equivalent
-//     and are diagnosed as dropped losses while the media still bridges.
-//     A safe PDF displayName is preserved exactly as the Chat filename with
-//     no loss; an unsafe one falls back to "document.pdf" with an explicit
-//     dropped loss (never leaking the value). Absent displayName uses the
-//     default with no loss.
+// Gemini inlineData is validated and classified before destination admission.
 package protocol
 
 import (

@@ -85,11 +85,11 @@ func TestGAPOrderPreserved(t *testing.T) {
 
 func TestGAPAudioFormatMapping(t *testing.T) {
 	cases := map[string]string{
-		"audio/wav":  "wav",
+		"audio/wav":   "wav",
 		"audio/x-wav": "wav",
-		"audio/wave": "wav",
-		"AUDIO/MPEG": "mp3",
-		"audio/mp3":  "mp3",
+		"audio/wave":  "wav",
+		"AUDIO/MPEG":  "mp3",
+		"audio/mp3":   "mp3",
 	}
 	for mime, format := range cases {
 		raw := `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"` + mime + `","data":"eA=="}}]}]}`
@@ -233,25 +233,17 @@ func TestGAPUnrepresentableIsLoss(t *testing.T) {
 		t.Fatalf("lossy must keep video loss, got %v %v", kept, rerr)
 	}
 	_ = g
-	// Audio and PDF to other destinations are diagnosed losses, never bridged.
+	// Audio is carried only to Chat.
 	for _, dec := range []func([]byte, string, bool, Limits) (*Generation, []Loss, *RouterError){
 		DecodeGeminiForResponses, DecodeGeminiForAnthropic,
 	} {
-		for _, mime := range []string{"audio/wav", "application/pdf"} {
-			img := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"` + mime + `","data":"eA=="}}]}]}`
-			_, losses, rerr := dec([]byte(img), "m", false, DefaultLimits())
-			if rerr != nil {
-				t.Fatalf("other-dest decode should loss, not 400: %v", rerr.Msg)
-			}
-			found := false
-			for _, l := range losses {
-				if strings.Contains(l.Field, "inlineData") {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatalf("other-dest %s must be diagnosed loss, got %v", mime, losses)
-			}
+		audio := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"audio/wav","data":"eA=="}}]}]}`
+		_, losses, rerr := dec([]byte(audio), "m", false, DefaultLimits())
+		if rerr != nil || len(losses) != 1 || !strings.HasSuffix(losses[0].Field, ".inlineData") {
+			t.Fatalf("other-dest audio must be diagnosed as a loss: %v %v", losses, rerr)
+		}
+		if _, err := EnforcePolicy(losses, false); err == nil {
+			t.Fatal("strict must refuse unsupported audio")
 		}
 	}
 	// Model-produced audio/PDF keeps the existing model-media loss (never 400).

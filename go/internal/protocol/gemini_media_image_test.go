@@ -105,23 +105,23 @@ func TestG11WellFormedUnrepresentableIsLoss(t *testing.T) {
 		t.Fatalf("lossy must keep video loss, got %v %v", kept, rerr)
 	}
 	_ = g
-	// Direct loss check via dest decode: other destinations refuse image too.
+	// Image display names remain a loss on both additional destinations.
 	for _, dec := range []func([]byte, string, bool, Limits) (*Generation, []Loss, *RouterError){
 		DecodeGeminiForResponses, DecodeGeminiForAnthropic,
 	} {
-		img := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"eA=="}}]}]}`
+		img := `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"eA==","displayName":"attachment"}}]}]}`
 		_, losses, rerr := dec([]byte(img), "m", false, DefaultLimits())
 		if rerr != nil {
 			t.Fatalf("other-dest decode should loss, not 400: %v", rerr.Msg)
 		}
 		found := false
 		for _, l := range losses {
-			if strings.Contains(l.Field, "inlineData") {
+			if strings.HasSuffix(l.Field, ".inlineData.displayName") {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("other-dest image must be diagnosed loss, got %v", losses)
+			t.Fatalf("other-dest image display name must be diagnosed loss, got %v", losses)
 		}
 	}
 	// Model-produced image keeps the existing model-media loss (strict 400).

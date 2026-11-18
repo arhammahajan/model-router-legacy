@@ -165,6 +165,9 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 	customCalls := customToolResultCallIDs(gen.Messages)
 	out := make([]any, 0, len(gen.Messages)+2)
 	for i, m := range gen.Messages {
+		if m.Role != RoleUser && len(m.Blocks) > 0 {
+			return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "Ordered media requires a user message"}
+		}
 		switch m.Role {
 		case RoleSystem, RoleUser:
 			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
@@ -176,12 +179,29 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a %s message", i, role)}
 			}
 			parts := make([]any, 0, len(m.Texts))
-			for _, t := range m.Texts {
-				parts = append(parts, map[string]any{"type": "input_text", "text": t.Text})
-			}
 			role := "system"
 			if m.Role == RoleUser {
 				role = "user"
+			}
+			if len(m.Blocks) > 0 {
+				for _, b := range m.Blocks {
+					switch b.Kind {
+					case ContentKindText:
+						parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
+					case ContentKindImage:
+						parts = append(parts, map[string]any{"type": "input_image", "detail": "auto",
+							"image_url": "data:" + b.Image.MIME + ";base64," + b.Image.Data})
+					case ContentKindFile:
+						parts = append(parts, map[string]any{"type": "input_file", "filename": b.File.Filename,
+							"file_data": "data:" + b.File.MIME + ";base64," + b.File.Data})
+					default:
+						return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "Unsupported media for Responses encoding"}
+					}
+				}
+			} else {
+				for _, t := range m.Texts {
+					parts = append(parts, map[string]any{"type": "input_text", "text": t.Text})
+				}
 			}
 			out = append(out, map[string]any{"role": role, "content": parts})
 		case RoleAssistant:

@@ -574,9 +574,8 @@ func (d *gdecDecoder) modelTurn(ci int, parts []map[string]json.RawMessage) (*Me
 
 // userTurn decodes one user content into tool messages plus at most one
 // user message. Text/media and functionResponse in the same content are
-// rejected rather than split in a guessed order. Ordered text/image/audio/
-// file interleave bridges to Chat only; other destinations diagnose media
-// as a loss via loseDataPart.
+// rejected rather than split in a guessed order. The typed blocks retain
+// the input order for every supported media destination.
 func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Message, *RouterError) {
 	var out []Message
 	var sb strings.Builder
@@ -633,11 +632,11 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 			if rerr != nil {
 				return nil, rerr
 			}
-			if block != nil && d.dest == geminiDestChat {
+			if block != nil && (block.Kind != ContentKindAudio || d.dest == geminiDestChat) {
 				switch block.Kind {
 				case ContentKindImage:
 					if named {
-						d.lose(path+".inlineData.displayName", "image display names have no Chat equivalent", false)
+						d.lose(path+".inlineData.displayName", "image display names have no destination equivalent", false)
 					}
 				case ContentKindAudio:
 					if named {
@@ -645,7 +644,10 @@ func (d *gdecDecoder) userTurn(ci int, parts []map[string]json.RawMessage) ([]Me
 					}
 				case ContentKindFile:
 					if filenameFallback {
-						d.lose(path+".inlineData.displayName", "PDF display name is not a safe filename; default filename used", false)
+						d.lose(path+".inlineData.displayName", "PDF display name cannot be preserved safely", false)
+					}
+					if d.dest == geminiDestAnthropic && (!named || filenameFallback) {
+						block.File.Filename = ""
 					}
 				}
 				hasMedia = true

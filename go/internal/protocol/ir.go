@@ -67,10 +67,9 @@ type AudioContent struct {
 	Data   string
 }
 
-// FileContent is one bounded inline PDF for the Gemini->Chat file bridge
-// (Chat file blocks only). MIME is lowercased ("application/pdf"), Data is
-// standard padded base64, and Filename is the safe Chat filename (defaults
-// to "document.pdf"). File content is never fetched.
+// FileContent carries a bounded inline PDF. Data is standard padded base64.
+// Filename is the safe supplied name, an OpenAI filename default, or empty
+// when the destination allows omission.
 type FileContent struct {
 	MIME     string
 	Data     string

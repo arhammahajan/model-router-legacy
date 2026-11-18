@@ -528,9 +528,10 @@ JSON-schema function tools (definitions, `none`/`auto`/`any`/named choice,
 `parametersJsonSchema` (full JSON Schema, no OpenAPI-subset rewriting);
 `parameters` vs `parametersJsonSchema` together is a 400. Omitted or
 explicit-`false` Chat tool `strict` is exact (the Gemini wire carries no
-strict member); explicit `true` is a diagnosed loss. There are no reviewed
-`topK`, structured-output, or reasoning-effort controls: Anthropic-native
-`extra_body.top_k` is diagnosed, never forwarded. `n: 1` is accepted as an
+strict member); explicit `true` is a diagnosed loss. `extra_body.top_k` remains
+a translation loss, and structured-output controls lack a reviewed mapping.
+The reasoning section describes capability-gated effort translation.
+`n: 1` is accepted as an
 identity without a record. Stateless translation carries no `store` on the
 Gemini wire (explicit `false` matches exactly; explicit `true` is a diagnosed
 loss). The model and streaming mode ride the upstream URL only
@@ -552,18 +553,20 @@ opaque resource ids.
 Request direction notes: Gemini ingress decodes closed camelCase/snake_case
 spellings with collision refusal; unknown nested members and router-held
 state (`cachedContent`, `continuationToken`) are refused pre-I/O.
-User `inlineData` images in PNG, JPEG, WebP, or GIF translate to Chat image
-data URLs in their original order among text parts. The URL contains the
-original image bytes in standard padded base64. A supplied display name
-produces a loss because Chat has no corresponding field. In the reverse
-direction, Chat user `image_url` data URLs with the same MIME types translate
-to Gemini `inlineData` and preserve text and image order. Chat `detail`
-values other than `auto` produce a separate loss. Remote image URLs produce
-a loss without a fetch. Both directions bound inline image bytes.
-Gemini user inline WAV and MP3 translate to Chat `input_audio`. Inline PDFs
-translate to Chat `file`, with a safe display name preserved as the filename.
-An unsafe PDF display name produces a loss and falls back to `document.pdf`.
-Audio and PDF parts retain their order among text and images.
+Gemini user `inlineData` preserves part order and the original bytes in standard
+padded base64. PNG, JPEG, WebP, and GIF become image inputs on Chat, Responses,
+and Anthropic. WAV and MP3 become `input_audio` on Chat and produce a loss on
+the other translated routes. Image and audio display names produce a loss.
+
+Inline PDFs become file inputs on Chat and Responses and document inputs on
+Anthropic. A safe PDF display name becomes the filename or document title.
+An unsafe name produces a loss. OpenAI file inputs use `document.pdf` without a
+safe name, and Anthropic omits the title.
+[OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs), [Anthropic PDF documents](https://platform.claude.com/docs/en/build-with-claude/citations#pdf-documents)
+
+Chat user `image_url` data URLs use the same four image formats when translating
+to Gemini. Chat `detail` values other than `auto` produce a separate loss.
+Remote image URLs produce a loss without a fetch.
 `FunctionResponse.response` is a required object; Chat tool results map to it
 as the exact string form `response.output` (never parsed into structured
 fields). `FunctionResponsePart` accepts only `inlineData`
