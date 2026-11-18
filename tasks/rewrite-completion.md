@@ -80,8 +80,15 @@ in `todo.md`; the current work is tracked here and in
   `gemini-3.8-flash`, was missing from both catalogs.
 
 - [ ] Reverify live model coverage before another Go cutover. The user service
-  was restored to Python after broader launcher failures. Go staging reproduced
-  two request failures on `developer` messages that Python accepted. The staged
-  lossy translation covers those requests. Live upstream responses still hit
-  unsupported `stop_details` and `reasoning_content` fields, and one translated
-  Anthropic stream ended without `message_stop`.
+  still runs Python on port 4000. Go staging on port 18080 has passed the
+  installed Codex launcher with the default cached-search setting on
+  `deepseek-v4.1-flash` and with native Responses on `gpt-6-luna`. The installed
+  Cline launcher exited zero with `muse-spark-1.3-contributor`. A separate Muse
+  bridge check preserved an ordinary function call and accepted its result in
+  the next turn. The gateway returned 400 for a forced function choice on a
+  direct native Muse request, so this check used automatic choice.
+
+  The recovery builds handle observed gateway reply fields without exporting
+  private reasoning or changing authoritative token totals. The live checks
+  require visible text and a normal terminal event. Launcher acceptance is
+  still pending across the full model catalog and saved launcher profiles.
