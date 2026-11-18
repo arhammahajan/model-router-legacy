@@ -139,7 +139,7 @@ func TestResponsesDecodeEmptyArgsPreserved(t *testing.T) {
 
 func TestResponsesDecodeLosses(t *testing.T) {
 	g, losses := mustDecodeResponses(t, `{"model":"m","input":"Hi",
-		"store":true,"truncation":"auto","max_tool_calls":2,
+		"store":true,"truncation":"auto","max_tool_calls":2,"client_metadata":{"client":"codex"},
 		"input":"Hi","stream_options":{"include_obfuscation":true}}`)
 	_ = g
 	fields := map[string]bool{}
@@ -149,7 +149,7 @@ func TestResponsesDecodeLosses(t *testing.T) {
 			t.Fatalf("bad action: %+v", l)
 		}
 	}
-	for _, want := range []string{"store", "truncation", "max_tool_calls", "stream_options.include_obfuscation"} {
+	for _, want := range []string{"store", "truncation", "max_tool_calls", "client_metadata", "stream_options.include_obfuscation"} {
 		if !fields[want] {
 			t.Fatalf("missing loss %q in %v", want, losses)
 		}
@@ -526,6 +526,9 @@ func TestResponsesDecodeUnknownNestedRejected(t *testing.T) {
 		`{"model":"m","input":"Hi","text":{"format":{"type":"text","strict":"yes"}}}`,
 		`{"model":"m","input":"Hi","text":{"format":{"type":"text","name":123}}}`,
 		`{"model":"m","input":"Hi","prompt_cache_options":{"mode":"implicit","bogus":true}}`,
+		`{"model":"m","input":"Hi","client_metadata":{"client":null}}`,
+		`{"model":"m","input":"Hi","client_metadata":{"client":{"nested":true}}}`,
+		`{"model":"m","input":"Hi","client_metadata":[]}`,
 		`{"model":"m","input":"Hi","context_management":[{"type":"compaction","bogus":1}]}`,
 		`{"model":"m","input":"Hi","moderation":{"model":"m","bogus":{}}}`,
 	}

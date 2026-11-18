@@ -698,7 +698,7 @@ func knownResponsesField(key string) bool {
 	switch key {
 	case "model", "input", "instructions", "tools", "tool_choice",
 		"parallel_tool_calls", "temperature", "top_p", "max_output_tokens",
-		"max_tool_calls", "stream", "stream_options", "store", "metadata",
+		"max_tool_calls", "stream", "stream_options", "store", "metadata", "client_metadata",
 		"truncation", "reasoning", "text", "include", "service_tier",
 		"safety_identifier", "prompt_cache_key", "prompt_cache_retention",
 		"prompt_cache_options", "user", "context_management", "moderation",
@@ -736,6 +736,18 @@ func validateResponsesLossField(key string, raw json.RawMessage, lose func(strin
 		return obj, nil
 	}
 	switch key {
+	case "client_metadata":
+		obj, rerr := mustObj()
+		if rerr != nil {
+			return rerr
+		}
+		for _, value := range obj {
+			var s string
+			if isNull(value) || json.Unmarshal(value, &s) != nil {
+				return bad("'client_metadata' values must be strings")
+			}
+		}
+		return loss("no reviewed bridge mapping")
 	case "store":
 		var b bool
 		if err := json.Unmarshal(raw, &b); err != nil {
