@@ -95,7 +95,7 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateChatJSONToAnthropic(res.Body, model.Name, lim)
+		translated, rerr := protocol.TranslateChatJSONToAnthropicWithPolicy(res.Body, model.Name, lim, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectAnthropic, *rerr)
 			return rerr.Status
@@ -108,7 +108,7 @@ func (s *Server) serveAnthropicTranslated(w http.ResponseWriter, r *http.Request
 		s.writeJSON(w, 200, translated)
 		return 200
 	}
-	return s.copyAnthropicTranslatedStream(w, r, res, model.Name, lossHeader)
+	return s.copyAnthropicTranslatedStream(w, r, res, model.Name, lossHeader, p.IsLossy())
 }
 
 // anthropicUpstreamDetail renders a non-retried translated upstream error
@@ -253,7 +253,7 @@ func isPrecommitStreamTimeout(tracker *anthropicStreamReadTracker, ctx context.C
 // copyAnthropicTranslatedStream translates an upstream Chat SSE stream into
 // Anthropic Messages SSE with commitment awareness and bounded downstream
 // writes. It never buffers the whole generation and never repairs/retries.
-func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string) int {
+func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, allowPrivateDrop bool) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -267,7 +267,7 @@ func (s *Server) copyAnthropicTranslatedStream(w http.ResponseWriter, r *http.Re
 	}
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
-	tr := &protocol.ChatToAnthropicSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits()}
+	tr := &protocol.ChatToAnthropicSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits(), AllowPrivateReasoningDrop: allowPrivateDrop}
 	rerr := tr.Translate(tracker, committer, func() {
 		if timeout > 0 {
 			rc.SetWriteDeadline(time.Now().Add(timeout))

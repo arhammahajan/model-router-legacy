@@ -99,7 +99,7 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateChatJSONToResponsesWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
+		translated, rerr := protocol.TranslateChatJSONToResponsesWithPlanAndPolicy(res.Body, model.Name, lim, gen.ToolPlan, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
@@ -118,7 +118,7 @@ func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request
 		s.writeJSON(w, 200, enriched)
 		return 200
 	}
-	return s.copyResponsesTranslatedStream(w, r, res, model.Name, lossHeader, gen)
+	return s.copyResponsesTranslatedStream(w, r, res, model.Name, lossHeader, gen, p.IsLossy())
 }
 
 // responsesStreamCommitter is a minimal explicit lazy writer/commit wrapper
@@ -424,8 +424,8 @@ func enrichResponsesFrame(frame []byte, toolsRaw, choiceRaw json.RawMessage, max
 // copyResponsesTranslatedStream translates an upstream Chat SSE stream into
 // Responses SSE with commitment awareness and bounded downstream writes. It
 // never buffers the whole generation and never repairs/retries.
-func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation) int {
-	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits(), Plan: gen.ToolPlan}
+func (s *Server) copyResponsesTranslatedStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation, allowPrivateDrop bool) int {
+	tr := &protocol.ChatToResponsesSSETranslator{PublicModel: publicModel, Limits: protocol.DefaultLimits(), Plan: gen.ToolPlan, AllowPrivateReasoningDrop: allowPrivateDrop}
 	toolsRaw, choiceRaw := responsesRequestEcho(gen)
 	return s.copyResponsesStream(w, r, res, publicModel, lossHeader, toolsRaw, choiceRaw, tr.Translate)
 }
