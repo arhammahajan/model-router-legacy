@@ -70,6 +70,16 @@ func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]
 		if rerr := d.validateCustomDoneItem(rawItem, s); rerr != nil {
 			return nil, rerr
 		}
+	case "reasoning":
+		if !d.allowPrivateDrop {
+			return nil, rsUnrep("response.output_item.done.item.type")
+		}
+		if s.kind != "reasoning" {
+			return nil, rsBad()
+		}
+		if rerr := d.validateReasoningDoneItem(rawItem, s); rerr != nil {
+			return nil, rerr
+		}
 	default:
 		return nil, rsUnrep("response.output_item.done.item.type")
 	}
@@ -78,7 +88,15 @@ func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]
 	// received a content part contributes nothing (the complete row drops
 	// empty spans); it closes without events since no block ever opened.
 	// Its withheld pending identity is released: nothing flows into the
-	// lifecycle, so nothing stays retained.
+	// lifecycle, so nothing stays retained. Reasoning items never open a
+	// block either: they close without events after releasing their
+	// withheld identity.
+	if s.kind == "reasoning" {
+		d.pendingIdentityBytes -= int64(s.pendingIdentityBytes)
+		s.pendingIdentityBytes = 0
+		s.itemDone = true
+		return nil, nil
+	}
 	if s.kind == "message" {
 		if s.partKind == "" {
 			d.pendingIdentityBytes -= int64(s.pendingIdentityBytes)
@@ -370,8 +388,10 @@ func (d *ResponsesStreamDecoder) onTerminal(body map[string]json.RawMessage, kin
 	}
 	// Reuse the shared complete-response validator: envelope, output,
 	// usage, and finish validation stay single-sourced (this is the
-	// terminal Responses envelope, not an intermediate).
-	resp, rerr := DecodeResponsesResponse([]byte(rawResp), d.lim)
+	// terminal Responses envelope, not an intermediate). The decoder
+	// policy threads through so a lossy reasoning lineage validates
+	// with the same drop semantics as the stream.
+	resp, rerr := DecodeResponsesResponseWithPolicy([]byte(rawResp), d.lim, d.allowPrivateDrop)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -436,6 +456,9 @@ func (d *ResponsesStreamDecoder) checkTerminalOutput(resp Response) *RouterError
 		}
 		if s.kind == "message" && s.textLen == 0 {
 			continue // complete row drops empty spans
+		}
+		if s.kind == "reasoning" {
+			continue // lossy private reasoning is dropped from the IR
 		}
 		if pos >= len(resp.Items) {
 			return contradictory

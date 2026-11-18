@@ -19,8 +19,22 @@ import (
 //
 // Compatibility wrapper selecting (Responses source decoder,
 // Chat target encoder); it retains no pair semantics of its own.
+//
+// Strict default: provider-private reasoning OUTPUT items fail closed.
+// Use TranslateResponsesJSONToChatWithPolicy for the lossy drop.
 func TranslateResponsesJSONToChat(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
 	resp, rerr := DecodeResponsesResponse(raw, lim)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return EncodeChatResponse(resp, publicModel)
+}
+
+// TranslateResponsesJSONToChatWithPolicy converts one Responses response
+// with narrow private-reasoning policy: allowPrivateDrop drops the
+// measured reasoning shape, false keeps the strict 502.
+func TranslateResponsesJSONToChatWithPolicy(raw []byte, publicModel string, lim Limits, allowPrivateDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeResponsesResponseWithPolicy(raw, lim, allowPrivateDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

@@ -94,7 +94,25 @@ import (
 // target-divergent features (refusal text, malformed calls, cache
 // creation, scalar reasoning) are carried as IR provenance for
 // CheckRepresentable.
+//
+// Strict default: provider-private reasoning OUTPUT items fail closed
+// with a value-free path. Use DecodeResponsesResponseWithPolicy with
+// allowPrivateDrop for the lossy compatibility drop (documented in
+// response_responses_reasoning.go).
 func DecodeResponsesResponse(raw []byte, lim Limits) (Response, *RouterError) {
+	return decodeResponsesResponseWithPolicy(raw, lim, false)
+}
+
+// DecodeResponsesResponseWithPolicy parses one Responses complete
+// response with narrow private-reasoning policy: allowPrivateDrop drops
+// the measured reasoning shape, false keeps the strict 502. Absent
+// reasoning decodes identically in both modes; malformed and nonempty
+// summaries fail in both modes.
+func DecodeResponsesResponseWithPolicy(raw []byte, lim Limits, allowPrivateDrop bool) (Response, *RouterError) {
+	return decodeResponsesResponseWithPolicy(raw, lim, allowPrivateDrop)
+}
+
+func decodeResponsesResponseWithPolicy(raw []byte, lim Limits, allowPrivateDrop bool) (Response, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -193,7 +211,7 @@ func DecodeResponsesResponse(raw []byte, lim Limits) (Response, *RouterError) {
 	if err := json.Unmarshal(rawOut, &items); err != nil || items == nil {
 		return Response{}, bad
 	}
-	irItems, malformed, rerr := decodeResponsesOutput(items, lim)
+	irItems, malformed, rerr := decodeResponsesOutputWithPolicy(items, lim, allowPrivateDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -395,7 +413,15 @@ func responsesSourceEnvelope(raw json.RawMessage) (map[string]json.RawMessage, *
 // every other item type (reasoning, media, hosted tools, private state)
 // fails closed. Malformed function calls (missing/empty/grammar-invalid
 // name, non-object args) are omitted and counted, never fabricated.
+//
+// Strict default: reasoning OUTPUT items fail closed. Use
+// decodeResponsesOutputWithPolicy with allowPrivateDrop for the lossy
+// private-reasoning drop (response_responses_reasoning.go).
 func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem, int, *RouterError) {
+	return decodeResponsesOutputWithPolicy(items, lim, false)
+}
+
+func decodeResponsesOutputWithPolicy(items []json.RawMessage, lim Limits, allowPrivateDrop bool) ([]ResponseItem, int, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -681,6 +707,15 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 			out = append(out, CustomCallItem{
 				ID: ItemID(fmt.Sprintf("b%d", len(out))), CallID: CallID(callID), Name: name, Input: input,
 			})
+		case "reasoning":
+			if !allowPrivateDrop {
+				return nil, 0, unrep(fmt.Sprintf("response.output[%d].type", oi))
+			}
+			if rerr := decodeResponsesReasoningCompleteItem(raw, oi, lim, seenItem); rerr != nil {
+				return nil, 0, rerr
+			}
+			// Dropped: no IR item, no malformed count, no continuation.
+			continue
 		default:
 			return nil, 0, unrep(fmt.Sprintf("response.output[%d].type", oi))
 		}

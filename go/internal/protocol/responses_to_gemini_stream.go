@@ -14,6 +14,10 @@ import (
 type ResponsesToGeminiSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops the measured provider-private
+	// reasoning OUTPUT shape (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Responses SSE from r and writes Gemini SSE frames to w,
@@ -23,7 +27,7 @@ type ResponsesToGeminiSSETranslator struct {
 // consistency, duplicate markers, or unrepresentable event is an error.
 func (t *ResponsesToGeminiSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewResponsesStreamDecoder(t.Limits)
+	dec := NewResponsesStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, true)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectResponses)
 }

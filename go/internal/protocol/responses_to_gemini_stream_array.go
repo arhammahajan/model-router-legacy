@@ -14,6 +14,10 @@ import (
 type ResponsesToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops the measured provider-private
+	// reasoning OUTPUT shape (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Responses SSE from r and writes the incremental JSON
@@ -24,7 +28,7 @@ type ResponsesToGeminiJSONArrayTranslator struct {
 // unrepresentable event is an error with no success marker.
 func (t *ResponsesToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewResponsesStreamDecoder(t.Limits)
+	dec := NewResponsesStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, false)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectResponses)
 }

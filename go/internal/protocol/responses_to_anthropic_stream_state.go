@@ -20,6 +20,10 @@ import (
 type ResponsesToAnthropicSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops the measured provider-private
+	// reasoning OUTPUT shape (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Responses SSE from r and writes Anthropic SSE events to
@@ -27,7 +31,7 @@ type ResponsesToAnthropicSSETranslator struct {
 // truncation behavior.
 func (t *ResponsesToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewResponsesStreamDecoder(t.Limits)
+	dec := NewResponsesStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewAnthropicEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectResponses)
 }

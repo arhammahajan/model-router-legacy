@@ -72,6 +72,13 @@ func (d *ResponsesStreamDecoder) checkTerminalLineage(rawResp json.RawMessage) *
 			if rerr := checkRawCustomLineage(raw, s); rerr != nil {
 				return rerr
 			}
+		case "reasoning":
+			if probe.Type != "reasoning" {
+				return contradictory
+			}
+			if rerr := checkRawReasoningLineage(raw, s); rerr != nil {
+				return rerr
+			}
 		default:
 			return contradictory
 		}

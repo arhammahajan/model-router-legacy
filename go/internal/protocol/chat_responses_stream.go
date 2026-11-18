@@ -25,6 +25,10 @@ type ResponsesToChatSSETranslator struct {
 	// response path. Nil or custom-free plans guard nothing and preserve
 	// the native passthrough.
 	Plan *ToolPlan
+	// AllowPrivateReasoningDrop drops the measured provider-private
+	// reasoning OUTPUT shape (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Responses SSE from r and writes Chat SSE frames to w,
@@ -32,7 +36,7 @@ type ResponsesToChatSSETranslator struct {
 // truncation behavior.
 func (t *ResponsesToChatSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	var dec StreamDecoder = NewResponsesStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewResponsesStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	if t.Plan != nil {
 		dec = t.Plan.WrapResponsesForChat(dec)
 	}

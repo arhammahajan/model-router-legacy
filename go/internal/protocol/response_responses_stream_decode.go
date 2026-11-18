@@ -152,7 +152,7 @@ import (
 type responsesStreamSlot struct {
 	outIdx int
 	itemID string
-	kind   string // "message" | "tool" | "custom"
+	kind   string // "message" | "tool" | "custom" | "reasoning"
 
 	// message state (kind assigned at content_part.added)
 	partKind   string // "" | "text" | "refusal"
@@ -172,6 +172,13 @@ type responsesStreamSlot struct {
 	args     strings.Builder
 	argsLen  int
 	argsDone bool
+
+	// reasoning state (private, lossy-only): the encrypted blob is never
+	// retained; only its SHA256 fingerprint and length survive for
+	// terminal lineage. No public text, metadata, or continuation state
+	// is ever derived from it.
+	reasonHash [32]byte
+	reasonLen  int
 
 	// pendingIdentityBytes tracks this slot's contribution to the
 	// decoder's pending (pre-BlockOpen) identity budget. Message item
@@ -211,6 +218,10 @@ func (s *responsesStreamSlot) malformedTool() bool {
 // no destination policy. Use it with NewSSEFrameReader and TranslateStream.
 type ResponsesStreamDecoder struct {
 	lim Limits
+	// allowPrivateDrop drops the measured provider-private reasoning
+	// OUTPUT shape (lossy compatibility). False keeps the strict 502.
+	// Absent reasoning decodes identically in both modes.
+	allowPrivateDrop bool
 
 	started bool
 	respID  string
@@ -238,13 +249,27 @@ type ResponsesStreamDecoder struct {
 }
 
 // NewResponsesStreamDecoder creates the Responses source stream decoder
-// for one generation.
+// for one generation (strict: reasoning OUTPUT items are 502).
 func NewResponsesStreamDecoder(lim Limits) *ResponsesStreamDecoder {
 	return &ResponsesStreamDecoder{
 		lim:      lim,
 		slots:    map[int]*responsesStreamSlot{},
 		seenItem: map[string]bool{},
 		seenCall: map[string]bool{},
+	}
+}
+
+// NewResponsesStreamDecoderWithPolicy creates the Responses source
+// stream decoder with narrow private-reasoning policy:
+// allowPrivateDrop drops the measured reasoning shape, false keeps the
+// strict 502.
+func NewResponsesStreamDecoderWithPolicy(lim Limits, allowPrivateDrop bool) *ResponsesStreamDecoder {
+	return &ResponsesStreamDecoder{
+		lim:              lim,
+		allowPrivateDrop: allowPrivateDrop,
+		slots:            map[int]*responsesStreamSlot{},
+		seenItem:         map[string]bool{},
+		seenCall:         map[string]bool{},
 	}
 }
 
@@ -681,6 +706,11 @@ func (d *ResponsesStreamDecoder) onItemAdded(body map[string]json.RawMessage) ([
 		return d.onToolAdded(outIdx, rawItem)
 	case "custom_tool_call":
 		return d.onCustomAdded(outIdx, rawItem)
+	case "reasoning":
+		if !d.allowPrivateDrop {
+			return nil, rsUnrep("response.output_item.added.item.type")
+		}
+		return nil, d.onReasoningAdded(outIdx, rawItem)
 	default:
 		return nil, rsUnrep("response.output_item.added.item.type")
 	}
