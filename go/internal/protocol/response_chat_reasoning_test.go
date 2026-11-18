@@ -466,9 +466,9 @@ func TestChatKimiReasoningCompleteMalformedForeign(t *testing.T) {
 		{`null`, `"x"`},
 		{`null`, `[5]`},
 		{`null`, `[{}]`},
-		{`null`, `[{"text":"x","format":"general","index":0}]`},                 // missing type
-		{`null`, `[{"type":"reasoning.text","format":"general","index":0}]`},    // missing text
-		{`null`, `[{"type":"reasoning.text","text":"x","index":0}]`},            // missing format
+		{`null`, `[{"text":"x","format":"general","index":0}]`},               // missing type
+		{`null`, `[{"type":"reasoning.text","format":"general","index":0}]`},  // missing text
+		{`null`, `[{"type":"reasoning.text","text":"x","index":0}]`},          // missing format
 		{`null`, `[{"type":"reasoning.text","text":"x","format":"general"}]`}, // missing index
 		{`null`, `[{"type":"reasoning.text","text":5,"format":"general","index":0}]`},
 		{`null`, `[{"type":"reasoning.text","text":"x","format":"general","index":"0"}]`},
