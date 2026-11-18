@@ -1155,16 +1155,6 @@ func decodeAnthropicTool(i int, item map[string]json.RawMessage, lose func(strin
 // shared, reusing the existing message/schema/tool helpers.
 func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest anthropicDestination) (*ToolDef, *RouterError) {
 	prefix := fmt.Sprintf("tools[%d]", i)
-	for k := range item {
-		switch k {
-		case "type", "name", "description", "input_schema", "strict",
-			"cache_control", "allowed_callers", "defer_loading",
-			"eager_input_streaming", "input_examples":
-		default:
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
-		}
-	}
 	if rawT, ok := item["type"]; ok && !isNull(rawT) {
 		var typ string
 		if err := json.Unmarshal(rawT, &typ); err != nil {
@@ -1180,6 +1170,16 @@ func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose fun
 			}
 			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
+		}
+	}
+	for k := range item {
+		switch k {
+		case "type", "name", "description", "input_schema", "strict",
+			"cache_control", "allowed_callers", "defer_loading",
+			"eager_input_streaming", "input_examples":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
 		}
 	}
 	var name string

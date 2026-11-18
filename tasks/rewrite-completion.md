@@ -49,10 +49,10 @@ in `todo.md`; the current work is tracked here and in
   namespaced custom calls. It reports approximation and validates exact string
   restoration. Chat ingress emulation to Anthropic and Gemini passes HTTP
   tests. The review regression covers name collisions in both history orders.
-- [ ] Verify the finite versioned/native/hosted tool matrix; no harness actions
-  execute in the router, and unknown versions remain explicit refusals.
-  HTTP cases cover native forwarding and pre-I/O bridge refusal for Anthropic
-  `bash_20250124`, Responses `web_search_preview`, and Gemini `googleSearch`.
+- [x] Verify the finite versioned and hosted tool boundary matrix.
+  Twenty-six HTTP cases cover native forwarding and strict and lossy pre-I/O
+  refusal for eight tool contracts, plus translated refusal for an unknown
+  editor version. [Tool matrix](../docs/g9-g10-tool-boundary-matrix.md)
 - [ ] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
   The complete Responses-to-Chat path passes fake-service tests for binding,

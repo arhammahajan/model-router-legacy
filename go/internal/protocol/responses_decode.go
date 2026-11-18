@@ -1344,14 +1344,6 @@ func decodeResponsesArguments(prefix string, raw json.RawMessage, lim Limits) (j
 // a loss for Gemini where FunctionDeclarations carry no strict guarantee.
 // Strictness is never silently weakened.
 func decodeResponsesToolForDest(prefix string, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest responsesDestination) (*ToolDef, *RouterError) {
-	for k := range item {
-		switch k {
-		case "type", "name", "description", "parameters", "strict":
-		default:
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
-		}
-	}
 	var typ string
 	if raw, ok := item["type"]; ok && !isNull(raw) {
 		if err := json.Unmarshal(raw, &typ); err != nil {
@@ -1363,6 +1355,14 @@ func decodeResponsesToolForDest(prefix string, item map[string]json.RawMessage, 
 		bridge := destBridgeName(dest)
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("Tool type %q has no %s bridge mapping; ordinary function tools only", typ, bridge)}
+	}
+	for k := range item {
+		switch k {
+		case "type", "name", "description", "parameters", "strict":
+		default:
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
+		}
 	}
 	var name string
 	if rawN, ok := item["name"]; ok && !isNull(rawN) {

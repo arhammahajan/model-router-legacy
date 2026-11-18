@@ -31,7 +31,11 @@
       ],
       "tools": [
         {
-          "fileSearch": {}
+          "fileSearch": {
+            "fileSearchStoreNames": [
+              "fileSearchStores/store-example"
+            ]
+          }
         }
       ]
     },
