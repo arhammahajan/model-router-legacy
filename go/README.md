@@ -552,8 +552,11 @@ state (`cachedContent`, `continuationToken`) are refused pre-I/O.
 User `inlineData` images in PNG, JPEG, WebP, or GIF translate to Chat image
 data URLs in their original order among text parts. The URL contains the
 original image bytes in standard padded base64. A supplied display name
-produces a loss because Chat has no corresponding field. Image bytes are
-bounded and no URLs are fetched.
+produces a loss because Chat has no corresponding field. In the reverse
+direction, Chat user `image_url` data URLs with the same MIME types translate
+to Gemini `inlineData` and preserve text and image order. Chat `detail`
+values other than `auto` produce a separate loss. Remote image URLs produce
+a loss without a fetch. Both directions bound inline image bytes.
 `FunctionResponse.response` is a required object; Chat tool results map to it
 as the exact string form `response.output` (never parsed into structured
 fields). `FunctionResponsePart` accepts only `inlineData`
