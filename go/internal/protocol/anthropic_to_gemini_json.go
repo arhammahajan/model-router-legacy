@@ -47,9 +47,17 @@ package protocol
 // TranslateAnthropicJSONToGemini converts one Anthropic Messages response
 // into a GenerateContentResponse for the public model name. Compatibility
 // wrapper selecting (Anthropic source decoder, Gemini target encoder); it
-// retains no pair semantics of its own.
+// retains no pair semantics of its own. Strict: gateway billing metadata
+// fails closed.
 func TranslateAnthropicJSONToGemini(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	resp, rerr := DecodeAnthropicResponse(raw, lim)
+	return TranslateAnthropicJSONToGeminiWithPolicy(raw, publicModel, lim, false)
+}
+
+// TranslateAnthropicJSONToGeminiWithPolicy converts one Anthropic response
+// with narrow gateway-billing policy: allowDrop drops validated
+// usage.cost/usage.opencode, false keeps the strict 502.
+func TranslateAnthropicJSONToGeminiWithPolicy(raw []byte, publicModel string, lim Limits, allowDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

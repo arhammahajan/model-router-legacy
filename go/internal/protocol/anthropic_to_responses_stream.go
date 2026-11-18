@@ -28,6 +28,10 @@ type AnthropicToResponsesSSETranslator struct {
 	// Plan restores Responses namespace identities on tool blocks. Nil or
 	// empty restores nothing; native streams stay raw.
 	Plan *ToolPlan
+	// AllowGatewayBillingDrop drops validated gateway billing metadata
+	// (usage.cost, usage.opencode) when true (lossy compatibility).
+	// False keeps the strict 502.
+	AllowGatewayBillingDrop bool
 }
 
 // Translate reads Anthropic SSE from r and writes Responses SSE events to
@@ -40,7 +44,7 @@ type AnthropicToResponsesSSETranslator struct {
 // invented after a successful completion.
 func (t *AnthropicToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	var dec StreamDecoder = NewAnthropicStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewAnthropicStreamDecoderWithPolicy(t.Limits, t.AllowGatewayBillingDrop)
 	if t.Plan != nil {
 		dec = t.Plan.WrapDecoder(dec, t.Limits)
 	}

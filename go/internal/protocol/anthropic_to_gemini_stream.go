@@ -63,6 +63,10 @@ import (
 type AnthropicToGeminiSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowGatewayBillingDrop drops validated gateway billing metadata
+	// (usage.cost, usage.opencode) when true (lossy compatibility).
+	// False keeps the strict 502.
+	AllowGatewayBillingDrop bool
 }
 
 // Translate reads Anthropic SSE from r and writes Gemini SSE frames to w,
@@ -73,7 +77,7 @@ type AnthropicToGeminiSSETranslator struct {
 // error with no success marker.
 func (t *AnthropicToGeminiSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewAnthropicStreamDecoder(t.Limits)
+	dec := NewAnthropicStreamDecoderWithPolicy(t.Limits, t.AllowGatewayBillingDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, true)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }

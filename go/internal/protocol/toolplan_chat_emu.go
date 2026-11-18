@@ -16,9 +16,17 @@ package protocol
 // TranslateAnthropicJSONToChatWithPlan decodes one Anthropic response,
 // restores emulated Chat customs from the request plan, and renders the
 // Chat envelope. A nil/empty plan behaves exactly like
-// TranslateAnthropicJSON.
+// TranslateAnthropicJSON. Strict: gateway billing metadata fails closed.
 func TranslateAnthropicJSONToChatWithPlan(raw []byte, publicModel string, lim Limits, plan *ToolPlan) ([]byte, *RouterError) {
-	resp, rerr := DecodeAnthropicResponse(raw, lim)
+	return TranslateAnthropicJSONToChatWithPlanAndPolicy(raw, publicModel, lim, plan, false)
+}
+
+// TranslateAnthropicJSONToChatWithPlanAndPolicy decodes one Anthropic
+// response with narrow gateway-billing policy, restores emulated Chat
+// customs, and renders the Chat envelope. allowDrop drops validated
+// usage.cost/usage.opencode, false keeps the strict 502.
+func TranslateAnthropicJSONToChatWithPlanAndPolicy(raw []byte, publicModel string, lim Limits, plan *ToolPlan, allowDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

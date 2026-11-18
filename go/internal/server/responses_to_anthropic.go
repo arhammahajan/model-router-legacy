@@ -72,7 +72,7 @@ func (s *Server) serveResponsesToAnthropic(w http.ResponseWriter, r *http.Reques
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateAnthropicJSONToResponsesWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
+		translated, rerr := protocol.TranslateAnthropicJSONToResponsesWithPlanAndPolicy(res.Body, model.Name, lim, gen.ToolPlan, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 			return rerr.Status
@@ -91,7 +91,7 @@ func (s *Server) serveResponsesToAnthropic(w http.ResponseWriter, r *http.Reques
 		s.writeJSON(w, 200, enriched)
 		return 200
 	}
-	return s.copyResponsesToAnthropicStream(w, r, res, model.Name, lossHeader, gen)
+	return s.copyResponsesToAnthropicStream(w, r, res, model.Name, lossHeader, gen, p.IsLossy())
 }
 
 // copyResponsesToAnthropicStream translates an upstream Anthropic SSE stream
@@ -99,7 +99,7 @@ func (s *Server) serveResponsesToAnthropic(w http.ResponseWriter, r *http.Reques
 // writes. It never buffers the whole generation and never repairs/retries.
 // The Responses downstream committer, validated tools/tool_choice echo and
 // single response.failed fallback are shared with the Chat-source path.
-func (s *Server) copyResponsesToAnthropicStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation) int {
+func (s *Server) copyResponsesToAnthropicStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel, lossHeader string, gen *protocol.Generation, allowGatewayDrop bool) int {
 	timeout := time.Duration(s.cfg.Server.WriteTimeout * float64(time.Second))
 	rc := http.NewResponseController(w)
 	// The write deadline always resets for keep-alive reuse, including the
@@ -114,7 +114,7 @@ func (s *Server) copyResponsesToAnthropicStream(w http.ResponseWriter, r *http.R
 	tracker := &anthropicStreamReadTracker{src: res.Stream}
 	flushFailed := false
 	lim := protocol.DefaultLimits()
-	tr := &protocol.AnthropicToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan}
+	tr := &protocol.AnthropicToResponsesSSETranslator{PublicModel: publicModel, Limits: lim, Plan: gen.ToolPlan, AllowGatewayBillingDrop: allowGatewayDrop}
 	toolsRaw, choiceRaw := responsesRequestEcho(gen)
 	echo := &responsesEchoWriter{dst: committer, tools: toolsRaw, choice: choiceRaw, maxFrame: lim.MaxFrameBytes}
 	rerr := tr.Translate(tracker, echo, func() {

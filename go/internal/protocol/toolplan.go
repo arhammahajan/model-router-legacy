@@ -321,9 +321,17 @@ func TranslateChatJSONToResponsesWithPlanAndPolicy(raw []byte, publicModel strin
 
 // TranslateAnthropicJSONToResponsesWithPlan decodes one Anthropic response,
 // restores namespace identities from the request plan, and renders the
-// Responses envelope.
+// Responses envelope. Strict: gateway billing metadata fails closed.
 func TranslateAnthropicJSONToResponsesWithPlan(raw []byte, publicModel string, lim Limits, plan *ToolPlan) ([]byte, *RouterError) {
-	resp, rerr := DecodeAnthropicResponse(raw, lim)
+	return TranslateAnthropicJSONToResponsesWithPlanAndPolicy(raw, publicModel, lim, plan, false)
+}
+
+// TranslateAnthropicJSONToResponsesWithPlanAndPolicy decodes one Anthropic
+// response with narrow gateway-billing policy, restores namespace
+// identities, and renders the Responses envelope. allowDrop drops
+// validated usage.cost/usage.opencode, false keeps the strict 502.
+func TranslateAnthropicJSONToResponsesWithPlanAndPolicy(raw []byte, publicModel string, lim Limits, plan *ToolPlan, allowDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

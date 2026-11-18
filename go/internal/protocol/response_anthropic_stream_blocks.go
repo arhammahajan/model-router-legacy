@@ -433,7 +433,7 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 	if !ok || isNull(rawUsage) {
 		return nil, anthropicStreamBad()
 	}
-	u, rerr := parseAnthropicStreamUsage(rawUsage, "message_delta.usage", false, true)
+	u, rerr := parseAnthropicStreamUsageWithPolicy(rawUsage, "message_delta.usage", false, true, d.gatewayDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

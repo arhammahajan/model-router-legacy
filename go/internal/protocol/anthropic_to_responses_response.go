@@ -20,9 +20,17 @@ package protocol
 // TranslateAnthropicJSONToResponses converts one Anthropic Messages response
 // into a Responses API response object for the public model name.
 // Compatibility wrapper selecting (Anthropic source decoder, Responses
-// target encoder); it retains no pair semantics of its own.
+// target encoder); it retains no pair semantics of its own. Strict:
+// gateway billing metadata fails closed.
 func TranslateAnthropicJSONToResponses(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	resp, rerr := DecodeAnthropicResponse(raw, lim)
+	return TranslateAnthropicJSONToResponsesWithPolicy(raw, publicModel, lim, false)
+}
+
+// TranslateAnthropicJSONToResponsesWithPolicy converts one Anthropic
+// response with narrow gateway-billing policy: allowDrop drops validated
+// usage.cost/usage.opencode, false keeps the strict 502.
+func TranslateAnthropicJSONToResponsesWithPolicy(raw []byte, publicModel string, lim Limits, allowDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

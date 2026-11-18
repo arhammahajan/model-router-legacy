@@ -835,7 +835,7 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateAnthropicJSONToChatWithPlan(res.Body, model.Name, lim, gen.ToolPlan)
+		translated, rerr := protocol.TranslateAnthropicJSONToChatWithPlanAndPolicy(res.Body, model.Name, lim, gen.ToolPlan, p.IsLossy())
 		if rerr != nil {
 			s.writeChatError(w, *rerr)
 			return rerr.Status
@@ -864,7 +864,8 @@ func (s *Server) serveTranslated(w http.ResponseWriter, r *http.Request, p *conf
 	dw := &deadlineWriter{w: w, rc: rc, timeout: timeout}
 	flushFailed := false
 	tr := &protocol.SSETranslator{PublicModel: model.Name,
-		IncludeUsage: gen.StreamIncludeUsage, Limits: lim, Plan: gen.ToolPlan}
+		IncludeUsage: gen.StreamIncludeUsage, Limits: lim, Plan: gen.ToolPlan,
+		AllowGatewayBillingDrop: p.IsLossy()}
 	if rerr := tr.Translate(res.Stream, dw, func() {
 		if err := rc.Flush(); err != nil {
 			// Sticky downstream failure: mark the writer failed so the

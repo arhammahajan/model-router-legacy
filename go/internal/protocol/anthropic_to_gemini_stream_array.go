@@ -27,6 +27,10 @@ import (
 type AnthropicToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowGatewayBillingDrop drops validated gateway billing metadata
+	// (usage.cost, usage.opencode) when true (lossy compatibility).
+	// False keeps the strict 502.
+	AllowGatewayBillingDrop bool
 }
 
 // Translate reads Anthropic SSE from r and writes the incremental JSON
@@ -37,7 +41,7 @@ type AnthropicToGeminiJSONArrayTranslator struct {
 // markers, or unrepresentable event is an error with no success marker.
 func (t *AnthropicToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewAnthropicStreamDecoder(t.Limits)
+	dec := NewAnthropicStreamDecoderWithPolicy(t.Limits, t.AllowGatewayBillingDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, false)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectAnthropic)
 }

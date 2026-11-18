@@ -90,7 +90,26 @@ type anthropicIRUsage struct {
 // accounting fail closed here for every target. Known source stops whose
 // targets diverge (stop_sequence, refusal, call-less tool_use) are carried
 // as Finish provenance for CheckRepresentable.
+//
+// Gateway billing metadata (usage.cost, usage.opencode) is strict by
+// default: present non-null members fail closed. Use
+// DecodeAnthropicResponseWithPolicy with allowDrop for the lossy
+// compatibility exclusion (validated shape, dropped, never forwarded).
 func DecodeAnthropicResponse(raw []byte, lim Limits) (Response, *RouterError) {
+	return decodeAnthropicResponseWithPolicy(raw, lim, false)
+}
+
+// DecodeAnthropicResponseWithPolicy parses one Anthropic complete response
+// with narrow gateway-billing policy: allowDrop drops validated
+// usage.cost/usage.opencode, false keeps the strict 502. Absent/null is
+// exact in both modes; malformed or unknown nested members are 502 in both
+// modes. Authoritative output/cache counters and terminal verification are
+// unchanged.
+func DecodeAnthropicResponseWithPolicy(raw []byte, lim Limits, allowDrop bool) (Response, *RouterError) {
+	return decodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
+}
+
+func decodeAnthropicResponseWithPolicy(raw []byte, lim Limits, allowDrop bool) (Response, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"id": true, "type": true, "role": true, "model": true,
@@ -145,7 +164,7 @@ func DecodeAnthropicResponse(raw []byte, lim Limits) (Response, *RouterError) {
 	if !ok || isNull(rawUsage) {
 		return Response{}, bad
 	}
-	scalars, rerr := parseAnthropicIRUsage(rawUsage)
+	scalars, rerr := parseAnthropicIRUsageWithPolicy(rawUsage, allowDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -428,7 +447,17 @@ func anthropicEmptyUsageEcho(key string, raw json.RawMessage, creation int) bool
 // silently trimmed. This unifies parseAnthropicUsage (shared by the Chat and
 // Responses rows) and its identical Gemini-row copy with neutral
 // diagnostics.
+//
+// Gateway billing metadata (cost, opencode) is strict by default; see
+// parseAnthropicIRUsageWithPolicy for the lossy exclusion.
 func parseAnthropicIRUsage(raw json.RawMessage) (anthropicIRUsage, *RouterError) {
+	return parseAnthropicIRUsageWithPolicy(raw, false)
+}
+
+// parseAnthropicIRUsageWithPolicy validates one Anthropic usage object with
+// narrow gateway-billing policy: allowDrop drops validated cost/opencode,
+// false keeps the strict 502. Authoritative counters are unchanged.
+func parseAnthropicIRUsageWithPolicy(raw json.RawMessage, allowDrop bool) (anthropicIRUsage, *RouterError) {
 	var u anthropicIRUsage
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
@@ -441,8 +470,12 @@ func parseAnthropicIRUsage(raw json.RawMessage) (anthropicIRUsage, *RouterError)
 		"cache_creation": true, "output_tokens_details": true,
 		"server_tool_use": true, "service_tier": true,
 		"speed": true, "inference_geo": true,
+		"cost": true, "opencode": true,
 	}, "response.usage")
 	if rerr != nil {
+		return u, rerr
+	}
+	if rerr := validateGatewayBillingMetadata(obj, "response.usage", allowDrop); rerr != nil {
 		return u, rerr
 	}
 	for _, k := range []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {

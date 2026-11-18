@@ -100,7 +100,7 @@ func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, 
 	}()
 	lossHeader := protocol.EncodeLosses(kept)
 	if !gen.Stream {
-		translated, rerr := protocol.TranslateAnthropicJSONToGemini(res.Body, call.name, lim)
+		translated, rerr := protocol.TranslateAnthropicJSONToGeminiWithPolicy(res.Body, call.name, lim, p.IsLossy())
 		if rerr != nil {
 			s.writeIngressError(w, config.DialectGemini, *rerr)
 			return rerr.Status
@@ -118,21 +118,21 @@ func (s *Server) serveGeminiToAnthropic(w http.ResponseWriter, r *http.Request, 
 		s.writeJSON(w, 200, translated)
 		return 200
 	}
-	return s.copyGeminiToAnthropicStream(w, r, res, call.name, alt == "sse", lossHeader)
+	return s.copyGeminiToAnthropicStream(w, r, res, call.name, alt == "sse", lossHeader, p.IsLossy())
 }
 
 // copyGeminiToAnthropicStream translates an upstream Anthropic SSE stream
 // into the requested Gemini downstream framing via the canonical shared
 // copy flow. The Anthropic upstream is always SSE, so the client framing
 // selects the translator: SSE (?alt=sse) or the incremental JSON array.
-func (s *Server) copyGeminiToAnthropicStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string) int {
+func (s *Server) copyGeminiToAnthropicStream(w http.ResponseWriter, r *http.Request, res *transport.Result, publicModel string, sse bool, lossHeader string, allowGatewayDrop bool) int {
 	lim := protocol.DefaultLimits()
 	var translate func(io.Reader, io.Writer, func()) *protocol.RouterError
 	if sse {
-		tr := &protocol.AnthropicToGeminiSSETranslator{PublicModel: publicModel, Limits: lim}
+		tr := &protocol.AnthropicToGeminiSSETranslator{PublicModel: publicModel, Limits: lim, AllowGatewayBillingDrop: allowGatewayDrop}
 		translate = tr.Translate
 	} else {
-		tr := &protocol.AnthropicToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim}
+		tr := &protocol.AnthropicToGeminiJSONArrayTranslator{PublicModel: publicModel, Limits: lim, AllowGatewayBillingDrop: allowGatewayDrop}
 		translate = tr.Translate
 	}
 	return s.copyGeminiDownstream(w, r, res, sse, lossHeader, translate)

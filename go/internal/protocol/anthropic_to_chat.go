@@ -76,9 +76,16 @@ func responseString(obj map[string]json.RawMessage, key string) (string, *Router
 // TranslateAnthropicJSON converts one Anthropic Messages response into a Chat
 // Completions response for the public model name. Compatibility wrapper
 // selecting (Anthropic source decoder, Chat target encoder); it retains no
-// pair semantics of its own.
+// pair semantics of its own. Strict: gateway billing metadata fails closed.
 func TranslateAnthropicJSON(raw []byte, publicModel string, lim Limits) ([]byte, *RouterError) {
-	resp, rerr := DecodeAnthropicResponse(raw, lim)
+	return TranslateAnthropicJSONWithPolicy(raw, publicModel, lim, false)
+}
+
+// TranslateAnthropicJSONWithPolicy converts one Anthropic response with
+// narrow gateway-billing policy: allowDrop drops validated
+// usage.cost/usage.opencode, false keeps the strict 502.
+func TranslateAnthropicJSONWithPolicy(raw []byte, publicModel string, lim Limits, allowDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeAnthropicResponseWithPolicy(raw, lim, allowDrop)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -106,6 +113,10 @@ type SSETranslator struct {
 	// Plan restores emulated Chat customs on tool blocks. Nil or empty
 	// restores nothing; native streams stay raw.
 	Plan *ToolPlan
+	// AllowGatewayBillingDrop drops validated gateway billing metadata
+	// (usage.cost, usage.opencode) when true (lossy compatibility).
+	// False keeps the strict 502.
+	AllowGatewayBillingDrop bool
 }
 
 // Translate reads Anthropic SSE from r and writes Chat SSE frames to w,
@@ -114,7 +125,7 @@ type SSETranslator struct {
 // event is an error.
 func (t *SSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	var dec StreamDecoder = NewAnthropicStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewAnthropicStreamDecoderWithPolicy(t.Limits, t.AllowGatewayBillingDrop)
 	if t.Plan != nil {
 		dec = t.Plan.WrapDecoder(dec, t.Limits)
 	}
