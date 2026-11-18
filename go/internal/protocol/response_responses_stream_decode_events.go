@@ -123,7 +123,11 @@ func (d *ResponsesStreamDecoder) onPartAdded(body map[string]json.RawMessage) ([
 
 // onTextDelta validates one output_text/refusal delta and returns its
 // immediate TextFragment event. Text is never retained: bytes fold into
-// the per-block hash and length only.
+// the per-block hash and length only. output_text.delta carries an
+// optional protocol `obfuscation` string padding (absent/null is exact):
+// validated as a bounded string and discarded after validation, never
+// folded into text, events, or terminal identity. Malformed or oversized
+// padding fails closed. refusal.delta owns no obfuscation member.
 func (d *ResponsesStreamDecoder) onTextDelta(body map[string]json.RawMessage, isRefusal bool) ([]ResponseEvent, *RouterError) {
 	ev := "response.output_text.delta"
 	wantKind := "text"
@@ -131,11 +135,15 @@ func (d *ResponsesStreamDecoder) onTextDelta(body map[string]json.RawMessage, is
 		ev = "response.refusal.delta"
 		wantKind = "refusal"
 	}
-	if _, rerr := responsesStreamObject(mustRaw(body), map[string]bool{
+	allowed := map[string]bool{
 		"type": true, "sequence_number": true, "output_index": true,
 		"content_index": true, "item_id": true, "delta": true,
 		"logprobs": true, "annotations": true,
-	}, ev); rerr != nil {
+	}
+	if !isRefusal {
+		allowed["obfuscation"] = true
+	}
+	if _, rerr := responsesStreamObject(mustRaw(body), allowed, ev); rerr != nil {
 		return nil, rerr
 	}
 	if rerr := d.checkSequence(body); rerr != nil {
@@ -146,6 +154,17 @@ func (d *ResponsesStreamDecoder) onTextDelta(body map[string]json.RawMessage, is
 			var arr []json.RawMessage
 			if err := json.Unmarshal(rawV, &arr); err != nil || len(arr) > 0 {
 				return nil, rsUnrep(ev + "." + k)
+			}
+		}
+	}
+	if !isRefusal {
+		if rawObf, ok := body["obfuscation"]; ok && !isNull(rawObf) {
+			var pad string
+			if err := json.Unmarshal(rawObf, &pad); err != nil {
+				return nil, rsBad()
+			}
+			if len(pad) > d.lim.MaxArgsChars {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
 			}
 		}
 	}
