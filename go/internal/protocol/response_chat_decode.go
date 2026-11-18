@@ -480,6 +480,7 @@ func parseChatUsageBucketsWithPolicy(raw json.RawMessage, allowLossy bool) (chat
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"prompt_tokens": true, "completion_tokens": true, "total_tokens": true,
 		"prompt_tokens_details": true, "completion_tokens_details": true,
+		"prompt_cache_hit_tokens": true, "prompt_cache_miss_tokens": true,
 		"cost": true, "opencode": true,
 	}, "response.usage")
 	if rerr != nil {
@@ -539,6 +540,25 @@ func parseChatUsageBucketsWithPolicy(raw json.RawMessage, allowLossy bool) (chat
 				}
 			}
 		}
+	}
+	// DeepSeek exposes the same cache partition as top-level hit/miss
+	// counters. Reconcile each representation against the prompt total.
+	for _, k := range []string{"prompt_cache_hit_tokens", "prompt_cache_miss_tokens"} {
+		rawCount, ok := obj[k]
+		if !ok || isNull(rawCount) {
+			continue
+		}
+		cached, rerr := responseInt(rawCount)
+		if rerr != nil || cached > b.prompt {
+			return b, bad
+		}
+		if k == "prompt_cache_miss_tokens" {
+			cached = b.prompt - cached
+		}
+		if b.cached != nil && *b.cached != cached {
+			return b, bad
+		}
+		b.cached = &cached
 	}
 	if rawDet, ok := obj["completion_tokens_details"]; ok && !isNull(rawDet) {
 		det, rerr := chatResponseObject(rawDet, map[string]bool{

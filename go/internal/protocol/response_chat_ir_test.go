@@ -24,6 +24,30 @@ func chatIRUsage(prompt, completion int) string {
 		`,"total_tokens":` + g2cItoa(prompt+completion) + `}`
 }
 
+func TestChatDeepSeekCacheAccounting(t *testing.T) {
+	const base = `{"prompt_tokens":36,"completion_tokens":18,"total_tokens":54,`
+	for _, fields := range []string{
+		`"prompt_cache_hit_tokens":6,"prompt_cache_miss_tokens":30`,
+		`"prompt_cache_miss_tokens":30`,
+		`"prompt_tokens_details":{"cached_tokens":6},"prompt_cache_hit_tokens":6,"prompt_cache_miss_tokens":30`,
+	} {
+		buckets, rerr := parseChatUsageBuckets(json.RawMessage(base + fields + "}"))
+		if rerr != nil || buckets.cached == nil || *buckets.cached != 6 || buckets.prompt != 36 || buckets.total != 54 {
+			t.Fatalf("cache partition changed authoritative accounting: %+v, %v", buckets, rerr)
+		}
+	}
+	for _, fields := range []string{
+		`"prompt_cache_hit_tokens":6,"prompt_cache_miss_tokens":29`,
+		`"prompt_tokens_details":{"cached_tokens":5},"prompt_cache_hit_tokens":6`,
+		`"prompt_cache_hit_tokens":37`,
+		`"prompt_cache_miss_tokens":"30"`,
+	} {
+		if _, rerr := parseChatUsageBuckets(json.RawMessage(base + fields + "}")); rerr == nil || rerr.Status != 502 {
+			t.Fatalf("contradictory or malformed accounting accepted: %v", rerr)
+		}
+	}
+}
+
 func chatIRDecode(t *testing.T, raw string) Response {
 	t.Helper()
 	resp, rerr := DecodeChatResponse([]byte(raw), DefaultLimits())
