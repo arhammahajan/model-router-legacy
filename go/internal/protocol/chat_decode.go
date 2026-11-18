@@ -1246,10 +1246,7 @@ func decodeChatImageURLForGemini(prefix string, b map[string]json.RawMessage, lo
 			hasDetail = true
 		}
 	}
-	if hasDetail && detail != "auto" {
-		lose(prefix+".image_url.detail", "image detail has no Gemini equivalent")
-	}
-	mime, data, isData, malformed := SplitImageDataURL(urlStr)
+	mime, data, isData, malformed := splitImageDataURL(urlStr)
 	if !isData {
 		lose(prefix+".image_url", "no reviewed bridge mapping")
 		return nil, nil, nil
@@ -1258,13 +1255,17 @@ func decodeChatImageURLForGemini(prefix string, b map[string]json.RawMessage, lo
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: fmt.Sprintf("'%s.image_url.url' must be a base64 data URL", prefix)}
 	}
-	img, supported, rerr := ValidateImagePayload(prefix+".image_url", "url", mime, data, lim)
+	path := prefix + ".image_url.url"
+	img, rerr := validateImagePayload(path, path, mime, data, lim)
 	if rerr != nil {
 		return nil, nil, rerr
 	}
-	if !supported {
-		lose(prefix+".image_url", fmt.Sprintf("media type '%s' has no established equivalent on this destination", strings.ToLower(mime)))
+	if img == nil {
+		lose(prefix+".image_url", "media type has no established equivalent on this destination")
 		return nil, nil, nil
+	}
+	if hasDetail && detail != "auto" {
+		lose(prefix+".image_url.detail", "image detail has no Gemini equivalent")
 	}
 	return nil, &ContentBlock{IsImage: true, Image: *img}, nil
 }

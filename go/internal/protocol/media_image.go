@@ -37,11 +37,11 @@ var imageAllow = map[string]bool{
 // imageMIME is the shared media-type syntax rule.
 var imageMIME = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$`)
 
-// CanonicalImageBase64 validates base64 (padded or unpadded standard or
+// canonicalImageBase64 validates base64 (padded or unpadded standard or
 // URL-safe, matching ProtoJSON bytes) and returns the standard padded
 // encoding of the same bytes. Chat data URLs always use standard padded
 // base64, so both directions canonicalize to it without decoding pixels.
-func CanonicalImageBase64(data string) (string, bool) {
+func canonicalImageBase64(data string) (string, bool) {
 	if data == "" || strings.ContainsAny(data, "\r\n") {
 		return "", false
 	}
@@ -59,59 +59,58 @@ func CanonicalImageBase64(data string) (string, bool) {
 	return base64.StdEncoding.EncodeToString(decoded), true
 }
 
-// ValidateImagePayload checks a MIME/data pair already extracted from either
+// validateImagePayload checks a MIME/data pair already extracted from either
 // wire shape. Malformed MIME syntax, empty or invalid/unbounded base64 is a
-// 400; a well-formed but unlisted MIME returns (nil, false, nil) so the
+// 400; a well-formed but unlisted MIME returns (nil, nil) so the
 // caller records the existing diagnosed media loss. The returned ImageContent
 // carries lowercased MIME and standard padded base64.
-func ValidateImagePayload(path, field, mime, data string, lim Limits) (*ImageContent, bool, *RouterError) {
+func validateImagePayload(mimePath, dataPath, mime, data string, lim Limits) (*ImageContent, *RouterError) {
 	bad := func(msg string) *RouterError {
 		return &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: msg}
 	}
 	if !imageMIME.MatchString(mime) {
-		return nil, false, bad("'" + path + "." + field + "' must be a media type")
+		return nil, bad("'" + mimePath + "' must be a media type")
 	}
 	if len(data) > lim.MaxArgsChars {
-		return nil, false, bad("'" + path + "." + field + "' exceeds the size bound")
+		return nil, bad("'" + dataPath + "' exceeds the size bound")
 	}
-	canon, valid := CanonicalImageBase64(data)
+	canon, valid := canonicalImageBase64(data)
 	if !valid {
-		return nil, false, bad("'" + path + "." + field + "' must be base64")
+		return nil, bad("'" + dataPath + "' must be base64")
 	}
 	if len(canon) > lim.MaxArgsChars {
-		return nil, false, bad("'" + path + "." + field + "' exceeds the size bound")
+		return nil, bad("'" + dataPath + "' exceeds the size bound")
 	}
 	lower := strings.ToLower(mime)
 	if !imageAllow[lower] {
-		return nil, false, nil
+		return nil, nil
 	}
-	return &ImageContent{MIME: lower, Data: canon}, true, nil
+	return &ImageContent{MIME: lower, Data: canon}, nil
 }
 
-// SplitImageDataURL splits a data: URL into its MIME header and base64
+// splitImageDataURL splits a data: URL into its MIME header and base64
 // payload. isData is false for non-data (remote) URLs, which the caller
 // keeps as the existing diagnosed loss without fetching. A data: URL
 // without a comma separator, without a ;base64 marker, or with an empty
 // MIME header is malformed (true).
-func SplitImageDataURL(url string) (mime, data string, isData, malformed bool) {
-	if !strings.HasPrefix(url, "data:") {
+func splitImageDataURL(url string) (mime, data string, isData, malformed bool) {
+	const scheme = "data:"
+	const encoding = ";base64"
+	if len(url) < len(scheme) || !strings.EqualFold(url[:len(scheme)], scheme) {
 		return "", "", false, false
 	}
 	comma := strings.Index(url, ",")
 	if comma < 0 {
 		return "", "", true, true
 	}
-	header := url[len("data:"):comma]
+	header := url[len(scheme):comma]
 	payload := url[comma+1:]
 	if payload == "" {
 		return "", "", true, true
 	}
-	if !strings.HasSuffix(header, ";base64") {
+	if len(header) <= len(encoding) || !strings.EqualFold(header[len(header)-len(encoding):], encoding) {
 		return "", "", true, true
 	}
-	mime = header[:len(header)-len(";base64")]
-	if mime == "" {
-		return "", "", true, true
-	}
+	mime = header[:len(header)-len(encoding)]
 	return mime, payload, true, false
 }

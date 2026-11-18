@@ -30,7 +30,6 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // gdecValidateInlineImage validates inlineData before loss policy or I/O.
@@ -59,18 +58,9 @@ func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (imag
 	if err := json.Unmarshal(dataRaw, &data); err != nil || data == "" {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' must be a non-empty string", path))
 	}
-	if !imageMIME.MatchString(mime) {
-		return nil, false, bad(fmt.Sprintf("'%s.inlineData.mimeType' must be a media type", path))
-	}
-	if len(data) > lim.MaxArgsChars {
-		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
-	}
-	canon, valid := CanonicalImageBase64(data)
-	if !valid {
-		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' must be base64", path))
-	}
-	if len(canon) > lim.MaxArgsChars {
-		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
+	image, rerr = validateImagePayload(path+".inlineData.mimeType", path+".inlineData.data", mime, data, lim)
+	if rerr != nil {
+		return nil, false, rerr
 	}
 	if display, present := obj["displayName"]; present && !isNull(display) {
 		if name, valid := decodeUnicodeString(display); !valid || name == "" {
@@ -78,9 +68,5 @@ func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (imag
 		}
 		named = true
 	}
-	lower := strings.ToLower(mime)
-	if !imageAllow[lower] {
-		return nil, named, nil
-	}
-	return &ImageContent{MIME: lower, Data: canon}, named, nil
+	return image, named, nil
 }
