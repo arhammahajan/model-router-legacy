@@ -544,6 +544,42 @@ func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, g
 	}
 }
 
+// validateAnthropicCacheHint strictly validates one Anthropic cache_control
+// optimization hint where the reviewed bridge has no cache service: a
+// well-formed value (object with type:"ephemeral" and optional ttl:"5m"|"1h")
+// returns nil so the caller records a diagnosed dropped loss; a malformed
+// shape or unknown member returns a 400 in both modes before any loss.
+// what is the full field path including the trailing "cache_control"
+// (for example "cache_control", "tools[0].cache_control" or
+// "messages[1].content[0].cache_control").
+func validateAnthropicCacheHint(what string, raw json.RawMessage) *RouterError {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s' must be an object", what)}
+	}
+	for k, v := range obj {
+		switch k {
+		case "type":
+			var t string
+			if err := json.Unmarshal(v, &t); err != nil || t != "ephemeral" {
+				return &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.type' must be 'ephemeral'", what)}
+			}
+		case "ttl":
+			var ttl string
+			if err := json.Unmarshal(v, &ttl); err != nil || (ttl != "5m" && ttl != "1h") {
+				return &RouterError{Status: 400, Code: CodeInvalidRequest,
+					Msg: fmt.Sprintf("'%s.ttl' must be '5m' or '1h'", what)}
+			}
+		default:
+			return &RouterError{Status: 400, Code: CodeInvalidRequest,
+				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", what+"."+k)}
+		}
+	}
+	return nil
+}
+
 // validateAnthropicLossField strictly validates a known-but-unbridged field:
 // a well-formed value becomes a loss, a malformed one is a 400 in both
 // modes.
@@ -650,25 +686,8 @@ func validateAnthropicLossField(key string, raw json.RawMessage, lose func(strin
 		}
 		return loss("no reviewed bridge mapping")
 	case "cache_control":
-		obj, rerr := mustObj()
-		if rerr != nil {
+		if rerr := validateAnthropicCacheHint("cache_control", raw); rerr != nil {
 			return rerr
-		}
-		for k, v := range obj {
-			switch k {
-			case "type":
-				var t string
-				if err := json.Unmarshal(v, &t); err != nil || t != "ephemeral" {
-					return bad("'cache_control.type' must be 'ephemeral'")
-				}
-			case "ttl":
-				var ttl string
-				if err := json.Unmarshal(v, &ttl); err != nil || (ttl != "5m" && ttl != "1h") {
-					return bad("'cache_control.ttl' must be '5m' or '1h'")
-				}
-			default:
-				return bad(fmt.Sprintf("Unsupported or invalid request field for translation: %q", "cache_control."+k))
-			}
 		}
 		return loss("no reviewed bridge mapping")
 	case "output_config":
@@ -806,7 +825,7 @@ func decodeAnthropicAssistantBlocks(prefix string, blocks []map[string]json.RawM
 			m.Texts = append(m.Texts, *t)
 		case "tool_use":
 			seenTool = true
-			tc, rerr := decodeAnthropicToolUse(prefix, bi, b, lim)
+			tc, rerr := decodeAnthropicToolUse(prefix, bi, b, lim, lose)
 			if rerr != nil {
 				return nil, rerr
 			}
@@ -886,9 +905,11 @@ func anthropicBlockType(prefix string, bi int, b map[string]json.RawMessage) str
 	return typ
 }
 
-// decodeAnthropicTextBlock validates one text block. Cache-control hints
-// become a diagnosed loss; citations naming unmapped retrieval features are
-// refused rather than silently dropped.
+// decodeAnthropicTextBlock validates one text block. A validated
+// cache_control optimization hint becomes a diagnosed dropped loss (strict
+// refuses via EnforcePolicy, lossy drops); a malformed hint is a 400 before
+// any loss. Citations naming unmapped retrieval features are refused rather
+// than silently dropped.
 func decodeAnthropicTextBlock(what string, b map[string]json.RawMessage, lose func(string, string, bool)) (*TextContent, *RouterError) {
 	for k := range b {
 		switch k {
@@ -909,10 +930,8 @@ func decodeAnthropicTextBlock(what string, b map[string]json.RawMessage, lose fu
 			Msg: fmt.Sprintf("'%s.text' must be a non-empty string", what)}
 	}
 	if rawCC, ok := b["cache_control"]; ok && !isNull(rawCC) {
-		var cc map[string]json.RawMessage
-		if err := json.Unmarshal(rawCC, &cc); err != nil || cc == nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.cache_control' must be an object", what)}
+		if rerr := validateAnthropicCacheHint(what+".cache_control", rawCC); rerr != nil {
+			return nil, rerr
 		}
 		lose(what+".cache_control", "no reviewed bridge mapping", false)
 	}
@@ -938,12 +957,14 @@ func decodeAnthropicTextBlock(what string, b map[string]json.RawMessage, lose fu
 // cross-dialect 1-64 grammar, but a history tool_use id only needs to be
 // a bounded nonempty string so cross-provider handles (for example
 // OpenAI-style call ids echoed through an Anthropic-shaped history)
-// round-trip exactly.
+// round-trip exactly. A validated cache_control optimization hint becomes a
+// diagnosed dropped loss (strict refuses via EnforcePolicy, lossy drops);
+// a malformed hint is a 400 before any loss.
 // Reviewed contracts: Anthropic Messages tool_use block
 // (https://docs.anthropic.com/en/api/messages); Gemini FunctionCall id is
 // an optional free string echoed by the client
 // (https://ai.google.dev/api/generate-content).
-func decodeAnthropicToolUse(prefix string, bi int, b map[string]json.RawMessage, lim Limits) (*ToolCall, *RouterError) {
+func decodeAnthropicToolUse(prefix string, bi int, b map[string]json.RawMessage, lim Limits, lose func(string, string, bool)) (*ToolCall, *RouterError) {
 	what := fmt.Sprintf("%s.content[%d]", prefix, bi)
 	for k := range b {
 		switch k {
@@ -974,17 +995,10 @@ func decodeAnthropicToolUse(prefix string, bi int, b map[string]json.RawMessage,
 			Msg: fmt.Sprintf("'%s.name' %s", what, err.Error())}
 	}
 	if rawCC, ok := b["cache_control"]; ok && !isNull(rawCC) {
-		var cc map[string]json.RawMessage
-		if err := json.Unmarshal(rawCC, &cc); err != nil || cc == nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.cache_control' must be an object", what)}
+		if rerr := validateAnthropicCacheHint(what+".cache_control", rawCC); rerr != nil {
+			return nil, rerr
 		}
-		// Diagnosed by the caller through the shared lose channel is not
-		// available here; cache hints on history blocks are refused to keep
-		// history exact. (Top-level and text-block hints are losses; history
-		// tool blocks must round-trip exactly.)
-		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("'%s.cache_control' requires a same-protocol route", what)}
+		lose(what+".cache_control", "no reviewed bridge mapping", false)
 	}
 	args := json.RawMessage("{}")
 	if rawInput, ok := b["input"]; ok && !isNull(rawInput) {
@@ -1022,9 +1036,11 @@ func compactAnthropicInput(what string, raw json.RawMessage, lim Limits) (json.R
 // is plain text: a string is exact, an array of text blocks is concatenated
 // in order as an approximation, and anything else requires a
 // same-protocol route. is_error has no Chat representation and becomes an
-// explicit loss. The tool_use_id echoes the paired tool_use id verbatim, so
-// it follows the same opaque-handle rule as tool_use id (bounded nonempty
-// string), not the tool-name grammar.
+// explicit loss. A validated cache_control optimization hint becomes a
+// diagnosed dropped loss (strict refuses via EnforcePolicy, lossy drops);
+// a malformed hint is a 400 before any loss. The tool_use_id echoes the
+// paired tool_use id verbatim, so it follows the same opaque-handle rule as
+// tool_use id (bounded nonempty string), not the tool-name grammar.
 func decodeAnthropicToolResult(prefix string, bi int, b map[string]json.RawMessage, lose func(string, string, bool), lim Limits) (*ToolResult, *RouterError) {
 	what := fmt.Sprintf("%s.content[%d]", prefix, bi)
 	for k := range b {
@@ -1097,13 +1113,10 @@ func decodeAnthropicToolResult(prefix string, bi int, b map[string]json.RawMessa
 		}
 	}
 	if rawCC, ok := b["cache_control"]; ok && !isNull(rawCC) {
-		var cc map[string]json.RawMessage
-		if err := json.Unmarshal(rawCC, &cc); err != nil || cc == nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.cache_control' must be an object", what)}
+		if rerr := validateAnthropicCacheHint(what+".cache_control", rawCC); rerr != nil {
+			return nil, rerr
 		}
-		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("'%s.cache_control' requires a same-protocol route", what)}
+		lose(what+".cache_control", "no reviewed bridge mapping", false)
 	}
 	return &ToolResult{CallID: callID, Content: content, IsError: false}, nil
 }
@@ -1238,10 +1251,8 @@ func decodeAnthropicToolForDest(i int, item map[string]json.RawMessage, lose fun
 		}
 	}
 	if rawCC, ok := item["cache_control"]; ok && !isNull(rawCC) {
-		var cc map[string]json.RawMessage
-		if err := json.Unmarshal(rawCC, &cc); err != nil || cc == nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-				Msg: fmt.Sprintf("'%s.cache_control' must be an object", prefix)}
+		if rerr := validateAnthropicCacheHint(prefix+".cache_control", rawCC); rerr != nil {
+			return nil, rerr
 		}
 		lose(prefix+".cache_control", "no reviewed bridge mapping", false)
 	}

@@ -316,6 +316,96 @@ func TestAnthropicDecodeToolStrictLoss(t *testing.T) {
 		"tools":[{"name":"a","input_schema":{"type":"object"},"strict":"yes"}]}`, 400)
 }
 
+func TestAnthropicDecodeToolHistoryCacheHintLoss(t *testing.T) {
+	// Validated cache_control optimization hints on tool_use/tool_result
+	// history are diagnosed dropped losses on translated routes (strict
+	// refuses via EnforcePolicy, lossy drops); malformed hints are 400 in
+	// both modes. IDs, args and results stay exact.
+	raw := `{"model":"m","max_tokens":8,"messages":[
+		{"role":"assistant","content":[
+			{"type":"text","text":"Checking."},
+			{"type":"tool_use","id":"call_1","name":"get_time","input":{"tz":"UTC"},"cache_control":{"type":"ephemeral"}}]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"call_1","content":"noon","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]}`
+	g, losses, rerr := DecodeAnthropicRequest([]byte(raw), DefaultLimits())
+	if rerr != nil {
+		t.Fatalf("well-formed history cache hints must decode: %v", rerr)
+	}
+	if len(losses) != 2 {
+		t.Fatalf("expected two cache hint losses, got %v", losses)
+	}
+	fields := map[string]bool{}
+	for _, l := range losses {
+		fields[l.Field] = true
+		if l.Action != "dropped" {
+			t.Fatalf("cache hint loss must be dropped: %+v", l)
+		}
+	}
+	if !fields["messages[0].content[1].cache_control"] || !fields["messages[1].content[0].cache_control"] {
+		t.Fatalf("block-specific cache fields wrong: %v", losses)
+	}
+	if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
+		t.Fatalf("strict must refuse cache hint losses, got %v", rerr)
+	}
+	if _, rerr := EnforcePolicy(losses, true); rerr != nil {
+		t.Fatalf("lossy must allow cache hint losses: %v", rerr)
+	}
+	// IDs, names, args and results are exact through the loss.
+	if len(g.Messages) != 2 || len(g.Messages[0].ToolCalls) != 1 || len(g.Messages[1].Results) != 1 {
+		t.Fatalf("history shape lost: %+v", g.Messages)
+	}
+	tc := g.Messages[0].ToolCalls[0]
+	if tc.ID != "call_1" || tc.Name != "get_time" || string(tc.Arguments) != `{"tz":"UTC"}` {
+		t.Fatalf("tool_use identity/args lost: %+v", tc)
+	}
+	res := g.Messages[1].Results[0]
+	if res.CallID != "call_1" || res.Content != "noon" {
+		t.Fatalf("tool_result identity/content lost: %+v", res)
+	}
+	if len(g.Messages[0].Texts) != 1 || g.Messages[0].Texts[0].Text != "Checking." {
+		t.Fatalf("assistant text lost: %+v", g.Messages[0].Texts)
+	}
+	// Optional TTL variant is well-formed.
+	mustDecodeAnthropic(t, `{"model":"m","max_tokens":8,"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"a","input":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"x"}]}]}`)
+	// Null means absent: no loss.
+	if _, losses := mustDecodeAnthropic(t, `{"model":"m","max_tokens":8,"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"a","input":{},"cache_control":null}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"x","cache_control":null}]}]}`); len(losses) != 0 {
+		t.Fatalf("null cache hints must mean absent, got %v", losses)
+	}
+	// Malformed and unknown hints stay 400, never losses.
+	for _, badCC := range []string{
+		`"oops"`, `[]`, `{"type":"bad"}`, `{"type":7}`,
+		`{"type":"ephemeral","ttl":"1d"}`, `{"type":"ephemeral","ttl":5}`,
+		`{"type":"ephemeral","unknown":1}`,
+	} {
+		decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[
+			{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"a","input":{},"cache_control":`+badCC+`}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"x"}]}]}`, 400)
+		decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[
+			{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"a","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"x","cache_control":`+badCC+`}]}]}`, 400)
+	}
+	// The shared validator also guards text-block, tool-definition and
+	// top-level hints: malformed shapes are 400, well-formed are losses.
+	decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[
+		{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"bad"}}]}]}`, 400)
+	decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"name":"a","input_schema":{"type":"object"},"cache_control":{"ttl":"1d"}}]}`, 400)
+	decodeAnthropicExpect(t, `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],
+		"cache_control":{"type":"ephemeral","ttl":"2h"}}`, 400)
+	g2, losses2 := mustDecodeAnthropic(t, `{"model":"m","max_tokens":8,
+		"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"name":"a","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}]}`)
+	if len(losses2) != 2 {
+		t.Fatalf("text/tool cache hints must be losses, got %v", losses2)
+	}
+	_ = g2
+}
+
 func TestAnthropicEncodeChatWire(t *testing.T) {
 	// Corrected: top_k has no portable Chat wire mapping (previously asserted
 	// extra_body.top_k forwarding); the lossless wire omits top_k. Named
