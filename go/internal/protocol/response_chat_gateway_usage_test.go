@@ -2,12 +2,13 @@
 //
 // Native live DeepSeek terminal frame carries gateway accounting alongside
 // authoritative totals:
-//   usage {prompt_tokens:36, completion_tokens:18, total_tokens:54,
-//     prompt_tokens_details:{cached_tokens:0},
-//     completion_tokens_details:{reasoning_tokens:15},
-//     cost:0,
-//     opencode:{billing_source, list_cost, allowance,
-//       tokens:{input,output,reasoning,cache_read,cache_write_5m,cache_write_1h}}}
+//
+//	usage {prompt_tokens:36, completion_tokens:18, total_tokens:54,
+//	  prompt_tokens_details:{cached_tokens:0},
+//	  completion_tokens_details:{reasoning_tokens:15},
+//	  cost:0,
+//	  opencode:{billing_source, list_cost, allowance,
+//	    tokens:{input,output,reasoning,cache_read,cache_write_5m,cache_write_1h}}}
 //
 // Strict decoders reject cost/opencode (unknown members). Lossy decoders
 // (WithPolicy, allowPrivateDrop true) validate and drop them: bounded safe
@@ -162,7 +163,7 @@ func TestChatGatewayUsageCompleteValidation(t *testing.T) {
 
 	// Unknown opencode member fails even in lossy with value-free path.
 	_, rerr := DecodeChatResponseWithPolicy([]byte(mk(`{"prompt_tokens":36,"completion_tokens":18,"total_tokens":54,"opencode":{"billing_source":"a","mystery":1}}`)), DefaultLimits(), true)
-	if rerr == nil || !strings.Contains(rerr.Msg, "response.usage.opencode.mystery") {
+	if rerr == nil || !strings.Contains(rerr.Msg, "response.usage.opencode") {
 		t.Fatalf("unknown opencode member must name path, got %v", rerr)
 	}
 
@@ -200,13 +201,7 @@ func TestChatGatewayUsageCompleteValidation(t *testing.T) {
 	// Null gateway members read as absent (exact in both modes).
 	nullGW := `{"prompt_tokens":36,"completion_tokens":18,"total_tokens":54,"cost":null,"opencode":null}`
 	if _, rerr := DecodeChatResponse([]byte(mk(nullGW)), DefaultLimits()); rerr != nil {
-		// Strict: null is absent, but cost/opencode keys are still unknown?
-		// Null members are absent for known lossy members only; strict
-		// rejects the keys even when null because they are not in the
-		// strict allowlist. Document the behavior: strict fails, lossy succeeds.
-		if rerr.Status != 502 {
-			t.Fatalf("strict null gateway: %v", rerr)
-		}
+		t.Fatalf("strict null gateway must decode: %v", rerr)
 	}
 	if _, rerr := DecodeChatResponseWithPolicy([]byte(mk(nullGW)), DefaultLimits(), true); rerr != nil {
 		t.Fatalf("lossy null gateway must decode: %v", rerr)

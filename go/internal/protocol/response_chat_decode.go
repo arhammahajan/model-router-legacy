@@ -128,7 +128,7 @@ func decodeChatResponse(raw []byte, lim Limits, allowPrivateDrop bool) (Response
 	if !ok || isNull(rawUsage) {
 		return Response{}, bad
 	}
-	buckets, rerr := parseChatUsageBucketsWithPolicy(rawUsage, lim, allowPrivateDrop)
+	buckets, rerr := parseChatUsageBucketsWithPolicy(rawUsage, allowPrivateDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -424,7 +424,7 @@ func decodeChatAssistantMessageWithPolicy(choiceRaw json.RawMessage, lim Limits,
 // two known gateway members after bounded validation; all other unknown
 // or nonzero unmapped members still fail.
 func parseChatUsageBuckets(raw json.RawMessage) (chatUsageBuckets, *RouterError) {
-	return parseChatUsageBucketsWithPolicy(raw, DefaultLimits(), false)
+	return parseChatUsageBucketsWithPolicy(raw, false)
 }
 
 // parseChatUsageBucketsWithPolicy validates one Chat usage object with
@@ -435,7 +435,7 @@ func parseChatUsageBuckets(raw json.RawMessage) (chatUsageBuckets, *RouterError)
 // still govern, with no reliance on optional gateway accounting. Nonzero
 // media shares and any other unknown members fail in both modes with
 // value-free paths.
-func parseChatUsageBucketsWithPolicy(raw json.RawMessage, lim Limits, allowLossy bool) (chatUsageBuckets, *RouterError) {
+func parseChatUsageBucketsWithPolicy(raw json.RawMessage, allowLossy bool) (chatUsageBuckets, *RouterError) {
 	var b chatUsageBuckets
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
@@ -445,26 +445,13 @@ func parseChatUsageBucketsWithPolicy(raw json.RawMessage, lim Limits, allowLossy
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"prompt_tokens": true, "completion_tokens": true, "total_tokens": true,
 		"prompt_tokens_details": true, "completion_tokens_details": true,
-		"cost": allowLossy, "opencode": allowLossy,
+		"cost": true, "opencode": true,
 	}, "response.usage")
 	if rerr != nil {
 		return b, rerr
 	}
-	// Lossy gateway drop: validated then discarded. Strict never reaches
-	// here because the allowlist above rejects the members.
-	if allowLossy {
-		var rawCost, rawOpencode json.RawMessage
-		if v, ok := obj["cost"]; ok {
-			rawCost = v
-		}
-		if v, ok := obj["opencode"]; ok {
-			rawOpencode = v
-		}
-		if len(rawCost) != 0 || len(rawOpencode) != 0 {
-			if rerr := validateChatGatewayUsage(rawCost, rawOpencode, lim); rerr != nil {
-				return b, rerr
-			}
-		}
+	if rerr := validateGatewayBillingMetadata(obj, "response.usage", allowLossy); rerr != nil {
+		return b, rerr
 	}
 	for _, k := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 		rawN, ok := obj[k]

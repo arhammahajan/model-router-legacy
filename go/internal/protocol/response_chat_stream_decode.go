@@ -376,7 +376,7 @@ func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage) *RouterError {
 	if d.hasUsage {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent duplicate usage"}
 	}
-	b, rerr := parseChatUsageBucketsWithPolicy(raw, d.lim, d.allowPrivateDrop)
+	b, rerr := parseChatUsageBucketsWithPolicy(raw, d.allowPrivateDrop)
 	if rerr != nil {
 		return rerr
 	}
