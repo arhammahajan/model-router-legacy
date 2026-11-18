@@ -173,13 +173,6 @@ type responsesStreamSlot struct {
 	argsLen  int
 	argsDone bool
 
-	// reasoning state (private, lossy-only): the encrypted blob is never
-	// retained; only its SHA256 fingerprint and length survive for
-	// terminal lineage. No public text, metadata, or continuation state
-	// is ever derived from it.
-	reasonHash [32]byte
-	reasonLen  int
-
 	// pendingIdentityBytes tracks this slot's contribution to the
 	// decoder's pending (pre-BlockOpen) identity budget. Message item
 	// IDs are withheld from the lifecycle until content_part.added

@@ -4,8 +4,9 @@
 // Wire contract (measured live Muse OpenCode Responses shape):
 //   - added:   {"id":<opaque>,"type":"reasoning","status":"in_progress","summary":[]}
 //   - done:    {"id":<same>,"type":"reasoning","status":"completed",
-//               "encrypted_content":<nonempty opaque>,"summary":[]}
-//   - terminal output repeats the reasoning item then the visible message.
+//     "encrypted_content":<nonempty opaque>,"summary":[]}
+//   - terminal output repeats the item identity with an independently emitted
+//     encrypted value, then the visible message.
 //
 // Policy (narrow, destination-independent, lossy-only):
 //   - Strict (default) refuses every reasoning OUTPUT item with a
@@ -13,7 +14,7 @@
 //     complete and stream contracts.
 //   - Lossy (allowPrivateDrop) admits ONLY the exact measured shape:
 //     closed safe metadata, empty summary, no new event families. It
-//     retains bounded identity/ordering/fingerprint facts to validate
+//     retains bounded identity and ordering facts to validate
 //     source lineage at the terminal, emits no public text/metadata from
 //     reasoning or encrypted blobs, and never returns reasoning as
 //     continuation input. Visible messages and authoritative
@@ -29,7 +30,6 @@
 package protocol
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 )
@@ -58,24 +58,23 @@ func validateResponsesReasoningSummary(raw json.RawMessage, what string) *Router
 // `encrypted_content` blob: a nonempty opaque bounded string. Missing,
 // null, empty, malformed, or oversized values are invalid (never
 // unrepresentable: the shape itself is the measured contract, not a
-// target-divergent feature). The value is returned for fingerprinting;
-// callers must hash it and never retain or emit it.
-func validateResponsesReasoningEncrypted(raw json.RawMessage, lim Limits) (string, *RouterError) {
+// target-divergent feature). The value is discarded after validation.
+func validateResponsesReasoningEncrypted(raw json.RawMessage, lim Limits) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	if len(raw) == 0 || isNull(raw) {
-		return "", bad
+		return bad
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", bad
+		return bad
 	}
 	if !validOpaqueID(s) {
-		return "", bad
+		return bad
 	}
 	if len(s) > lim.MaxArgsChars {
-		return "", &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream response exceeds the size bound"}
 	}
-	return s, nil
+	return nil
 }
 
 // decodeResponsesReasoningCompleteItem validates one complete-response
@@ -84,10 +83,6 @@ func validateResponsesReasoningEncrypted(raw json.RawMessage, lim Limits) (strin
 // type in decodeResponsesOutput before this helper.
 func decodeResponsesReasoningCompleteItem(raw json.RawMessage, oi int, lim Limits, seenItem map[string]bool) *RouterError {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
-	unrep := func(what string) *RouterError {
-		return &RouterError{Status: 502, Code: CodeUpstreamBad,
-			Msg: fmt.Sprintf("Upstream response feature %q has no representation", what)}
-	}
 	what := fmt.Sprintf("response.output[%d]", oi)
 	item, rerr := chatResponseObject(raw, map[string]bool{
 		"type": true, "id": true, "status": true, "summary": true,
@@ -123,19 +118,7 @@ func decodeResponsesReasoningCompleteItem(raw json.RawMessage, oi int, lim Limit
 			return rerr
 		}
 	}
-	rawEnc, ok := item["encrypted_content"]
-	if !ok {
-		return bad
-	}
-	enc, rerr := validateResponsesReasoningEncrypted(rawEnc, lim)
-	if rerr != nil {
-		return rerr
-	}
-	// Fingerprint only: the blob is never retained or emitted. Hash here
-	// to prove bounded handling without retention in the complete row.
-	_ = sha256.Sum256([]byte(enc))
-	_ = unrep
-	return nil
+	return validateResponsesReasoningEncrypted(item["encrypted_content"], lim)
 }
 
 // onReasoningAdded validates one lossy reasoning output_item.added item:
@@ -197,9 +180,8 @@ func (d *ResponsesStreamDecoder) onReasoningAdded(outIdx int, rawItem json.RawMe
 
 // validateReasoningDoneItem validates one lossy reasoning
 // output_item.done payload: identity coherence, completed/incomplete
-// status, empty summary, and a required nonempty encrypted blob whose
-// SHA256 fingerprint is retained (never the blob itself). It emits no
-// events.
+// status, empty summary, and a required nonempty encrypted blob. It
+// discards the opaque value and emits no events.
 func (d *ResponsesStreamDecoder) validateReasoningDoneItem(rawItem json.RawMessage, s *responsesStreamSlot) *RouterError {
 	item, rerr := responsesStreamObject(rawItem, map[string]bool{
 		"type": true, "id": true, "status": true, "summary": true,
@@ -233,22 +215,20 @@ func (d *ResponsesStreamDecoder) validateReasoningDoneItem(rawItem json.RawMessa
 	if !ok {
 		return rsBad()
 	}
-	enc, rerr := validateResponsesReasoningEncrypted(rawEnc, d.lim)
+	rerr = validateResponsesReasoningEncrypted(rawEnc, d.lim)
 	if rerr != nil {
 		if rerr.Msg == "Upstream response exceeds the size bound" {
 			return rerr
 		}
 		return rsBad()
 	}
-	h := sha256.Sum256([]byte(enc))
-	s.reasonHash, s.reasonLen = h, len(enc)
 	return nil
 }
 
 // checkRawReasoningLineage validates one raw terminal reasoning item
-// against its streamed slot: provider id, done status, empty summary,
-// and encrypted fingerprint agreement. Unknown non-null members fail
-// as unrepresentable; malformed shapes fail as invalid.
+// against its streamed slot: provider id, done status, and empty summary.
+// The gateway can emit different ciphertext for the same private item in
+// the terminal envelope. The shared complete decoder validates that value.
 func checkRawReasoningLineage(raw json.RawMessage, s *responsesStreamSlot) *RouterError {
 	contradictory := &RouterError{Status: 502, Code: CodeUpstreamBad,
 		Msg: "Upstream stream sent contradictory terminal output"}
@@ -287,18 +267,6 @@ func checkRawReasoningLineage(raw json.RawMessage, s *responsesStreamSlot) *Rout
 			}
 			return rerr
 		}
-	}
-	rawEnc, ok := item["encrypted_content"]
-	if !ok || isNull(rawEnc) {
-		return rsBad()
-	}
-	var enc string
-	if err := json.Unmarshal(rawEnc, &enc); err != nil || !validOpaqueID(enc) {
-		return rsBad()
-	}
-	h := sha256.Sum256([]byte(enc))
-	if h != s.reasonHash || len(enc) != s.reasonLen {
-		return contradictory
 	}
 	return nil
 }

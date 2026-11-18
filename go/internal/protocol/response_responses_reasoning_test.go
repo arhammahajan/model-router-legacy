@@ -235,7 +235,7 @@ func reasonMeasuredFrames(t *testing.T, enc string) []Frame {
 		"cost":                  0, "opencode": json.RawMessage(gatewayValidOpencode()),
 	}
 	resp := rsRespID(t, "resp_7", "gpt-4o", "completed",
-		[]any{reasonOut("rs_1", enc), rsMsgOut("msg_1", "hi")}, usage, "")
+		[]any{reasonOut("rs_1", enc+"-terminal"), rsMsgOut("msg_1", "hi")}, usage, "")
 	return []Frame{
 		rsF("response.created", rsCreatedRaw(t, 0, "resp_7", "gpt-4o")),
 		reasonAddedFrame(t, 1, 0, "rs_1"),
@@ -337,7 +337,7 @@ func TestResponsesReasoningStreamMeasured(t *testing.T) {
 func TestResponsesReasoningStreamForgedTerminal(t *testing.T) {
 	secret := "real-blob-forge-test"
 	frames := reasonMeasuredFrames(t, secret)
-	// Forge the terminal encrypted blob.
+	// Forge the terminal item identity.
 	last := frames[len(frames)-1]
 	var body map[string]any
 	if err := jsonUnmarshalForTest(t, last.Data, &body); err != nil {
@@ -345,7 +345,7 @@ func TestResponsesReasoningStreamForgedTerminal(t *testing.T) {
 	}
 	respObj, _ := body["response"].(map[string]any)
 	outs, _ := respObj["output"].([]any)
-	outs[0].(map[string]any)["encrypted_content"] = "forged-blob-xyz"
+	outs[0].(map[string]any)["id"] = "forged-item-id"
 	forgedResp := rsJ(t, respObj)
 	frames[len(frames)-1] = rsF("response.completed", rsJ(t, map[string]any{
 		"type": "response.completed", "sequence_number": 9, "response": mustRawJSON(t, forgedResp),
