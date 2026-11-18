@@ -94,9 +94,12 @@ func checkRawMessageLineage(raw json.RawMessage, s *responsesStreamSlot) *Router
 	contradictory := &RouterError{Status: 502, Code: CodeUpstreamBad,
 		Msg: "Upstream stream sent contradictory terminal output"}
 	item, rerr := responsesStreamObject(raw, map[string]bool{
-		"type": true, "id": true, "status": true, "role": true, "content": true,
+		"type": true, "id": true, "status": true, "role": true, "content": true, "phase": true,
 	}, "response.output")
 	if rerr != nil {
+		return rerr
+	}
+	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output.phase"); rerr != nil {
 		return rerr
 	}
 	var id string

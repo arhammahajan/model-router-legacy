@@ -150,9 +150,12 @@ func (d *ResponsesStreamDecoder) onItemDone(body map[string]json.RawMessage) ([]
 func (d *ResponsesStreamDecoder) validateMessageDoneItem(rawItem json.RawMessage, s *responsesStreamSlot) *RouterError {
 	_ = d
 	item, rerr := responsesStreamObject(rawItem, map[string]bool{
-		"type": true, "id": true, "status": true, "role": true, "content": true,
+		"type": true, "id": true, "status": true, "role": true, "content": true, "phase": true,
 	}, "response.output_item.done.item")
 	if rerr != nil {
+		return rerr
+	}
+	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output_item.done.item.phase"); rerr != nil {
 		return rerr
 	}
 	var typ string

@@ -437,6 +437,24 @@ func decodeResponsesOutput(items []json.RawMessage, lim Limits) ([]ResponseItem,
 	return decodeResponsesOutputWithPolicy(items, lim, false)
 }
 
+// validateResponsesFinalAnswerPhase accepts the ordinary assistant answer
+// label on GPT-5.6 replies. Commentary and future phases require a
+// separate mapping so their text cannot be mistaken for the final answer.
+func validateResponsesFinalAnswerPhase(raw json.RawMessage, path string) *RouterError {
+	if len(raw) == 0 || isNull(raw) {
+		return nil
+	}
+	var phase string
+	if json.Unmarshal(raw, &phase) != nil {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	}
+	if phase != "final_answer" {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response feature %q has no representation", path)}
+	}
+	return nil
+}
+
 func decodeResponsesOutputWithPolicy(items []json.RawMessage, lim Limits, allowPrivateDrop bool) ([]ResponseItem, int, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
@@ -458,9 +476,12 @@ func decodeResponsesOutputWithPolicy(items []json.RawMessage, lim Limits, allowP
 		switch probe.Type {
 		case "message":
 			msg, rerr := chatResponseObject(raw, map[string]bool{
-				"id": true, "type": true, "role": true, "content": true, "status": true,
+				"id": true, "type": true, "role": true, "content": true, "status": true, "phase": true,
 			}, fmt.Sprintf("response.output[%d]", oi))
 			if rerr != nil {
+				return nil, 0, rerr
+			}
+			if rerr := validateResponsesFinalAnswerPhase(msg["phase"], fmt.Sprintf("response.output[%d].phase", oi)); rerr != nil {
 				return nil, 0, rerr
 			}
 			var role string

@@ -14,9 +14,12 @@ import (
 
 func (d *ResponsesStreamDecoder) onMessageAdded(outIdx int, rawItem json.RawMessage) *RouterError {
 	item, rerr := responsesStreamObject(rawItem, map[string]bool{
-		"type": true, "id": true, "status": true, "role": true, "content": true,
+		"type": true, "id": true, "status": true, "role": true, "content": true, "phase": true,
 	}, "response.output_item.added.item")
 	if rerr != nil {
+		return rerr
+	}
+	if rerr := validateResponsesFinalAnswerPhase(item["phase"], "response.output_item.added.item.phase"); rerr != nil {
 		return rerr
 	}
 	var itemID string
