@@ -299,6 +299,24 @@ func TestChatStreamIRTerminalGate(t *testing.T) {
 	}
 }
 
+func TestChatStreamRepeatedFinishUsage(t *testing.T) {
+	usage := csUsage(9, 2)
+	finish := strings.TrimSuffix(csChunk(`{}`, "stop"), "}") + `,"usage":` + usage + "}"
+	echo := csUsageChunk(usage)
+	events := csFullSuccess(t, []string{csChunk(`{"content":"ok"}`, ""), finish, echo, "[DONE]"})
+	count := 0
+	for _, event := range events {
+		if u, ok := event.(UsageEvent); ok && u.Terminal() {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want one terminal usage event, got %d", count)
+	}
+	csMustFailAt(t, []string{finish, csUsageChunk(csUsage(9, 3)), "[DONE]"}, 1)
+	csMustFailAt(t, []string{finish, echo, echo, "[DONE]"}, 2)
+}
+
 // --- Unmapped content fails: refusal / function_call / audio / logprobs ------
 
 func TestChatStreamIRUnmappedContentFails(t *testing.T) {

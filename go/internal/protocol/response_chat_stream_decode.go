@@ -100,8 +100,9 @@ type ChatStreamDecoder struct {
 	sawFinish bool
 	finish    Finish
 
-	hasUsage bool
-	usage    ResponseUsage
+	hasUsage      bool
+	usageOnFinish bool
+	usage         ResponseUsage
 
 	done bool
 
@@ -286,18 +287,19 @@ func (d *ChatStreamDecoder) handleChunk(data string) ([]ResponseEvent, *RouterEr
 		if !hasUsage || isNull(rawUsage) {
 			return nil, chatStreamBad()
 		}
-		if rerr := d.handleUsage(rawUsage); rerr != nil {
+		if rerr := d.handleUsage(rawUsage, false, true); rerr != nil {
 			return nil, rerr
 		}
 		return evs, nil
 	}
+	hadFinish := d.sawFinish
 	choiceEvs, rerr := d.handleChoice(choices[0])
 	if rerr != nil {
 		return nil, rerr
 	}
 	evs = append(evs, choiceEvs...)
 	if hasUsage && !isNull(rawUsage) {
-		if rerr := d.handleUsage(rawUsage); rerr != nil {
+		if rerr := d.handleUsage(rawUsage, !hadFinish && d.sawFinish, false); rerr != nil {
 			return nil, rerr
 		}
 	}
@@ -365,15 +367,14 @@ func (d *ChatStreamDecoder) observeEnvelope(top map[string]json.RawMessage) *Rou
 	return nil
 }
 
-// handleUsage validates terminal accounting exactly once, after the finish
-// marker. Buckets are carried with Chat provenance for the target gate; no
-// target-specific refusal lives here. Lossy gateway extensions are dropped
-// per the decoder policy (d.allowPrivateDrop).
-func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage) *RouterError {
+// handleUsage validates terminal accounting after the finish marker. Some
+// gateways repeat counters from the finishing choice in one separate usage
+// frame. Allow that echo only when its validated counters agree.
+func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage, finishingChoice, usageOnly bool) *RouterError {
 	if !d.sawFinish {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent usage before completion"}
 	}
-	if d.hasUsage {
+	if d.hasUsage && !(d.usageOnFinish && usageOnly) {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent duplicate usage"}
 	}
 	b, rerr := parseChatUsageBucketsWithPolicy(raw, d.allowPrivateDrop)
@@ -394,8 +395,23 @@ func (d *ChatStreamDecoder) handleUsage(raw json.RawMessage) *RouterError {
 	if rerr := usage.ValidateAuthoritative(); rerr != nil {
 		return rerr
 	}
+	if d.hasUsage {
+		for _, pair := range [][2]*int{
+			{d.usage.Prompt, usage.Prompt}, {d.usage.Completion, usage.Completion}, {d.usage.Total, usage.Total},
+			{d.usage.CacheCreation, usage.CacheCreation}, {d.usage.CacheRead, usage.CacheRead},
+			{d.usage.Reasoning, usage.Reasoning}, {d.usage.TextTokens, usage.TextTokens},
+		} {
+			a, b := pair[0], pair[1]
+			if (a == nil) != (b == nil) || (a != nil && *a != *b) {
+				return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream sent conflicting usage"}
+			}
+		}
+		d.usageOnFinish = false
+		return nil
+	}
 	d.usage = usage
 	d.hasUsage = true
+	d.usageOnFinish = finishingChoice
 	return nil
 }
 
