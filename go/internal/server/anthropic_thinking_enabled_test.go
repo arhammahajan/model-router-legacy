@@ -9,10 +9,8 @@ import (
 
 // Bounded Anthropic thinking enabled HTTP wire: exact llama budget,
 // strict-loss policy before I/O, Responses/Gemini refusal, native bypass.
-// Gemini exact mapping is NOT claimed: no verified native thinkingBudget
-// wire in this slice (Python plans an adapter param; live primary docs
-// https://ai.google.dev/api/generate-content unverified offline), so the
-// Gemini bridge keeps the hard same-protocol refusal. No live creds/cache.
+// Gemini keeps the same-protocol refusal until the bridge can verify a
+// destination's native numeric budget support.
 
 func TestAnthEnabledLlamaExactWire(t *testing.T) {
 	up, rsrv, _ := llamaVerticalServer(t, capability.RuntimeLlamaCpp, "")
@@ -108,7 +106,7 @@ func TestAnthEnabledResponsesGeminiRefusalNoIO(t *testing.T) {
 	if got := anthDisabledCalls(h); got != 0 {
 		t.Fatalf("responses refusal must precede I/O, got %d", got)
 	}
-	// Gemini: no verified exact wire in this slice, hard refusal, no I/O.
+	// Gemini without a numeric-budget mapping refuses before I/O.
 	gh := newA2GHarness(t, a2gBridgeCfg(t))
 	post := func(url, body string) (int, []byte) {
 		s, _, d := postA2G(t, url, body, nil)
@@ -117,7 +115,7 @@ func TestAnthEnabledResponsesGeminiRefusalNoIO(t *testing.T) {
 	status, _ = post(gh.router.URL+"/v1/messages",
 		`{"model":"anth-gem","max_tokens":16,"messages":[{"role":"user","content":"Hi"}],"thinking":{"type":"enabled","budget_tokens":1024}}`)
 	if status != 400 {
-		t.Fatalf("gemini enabled must refuse (no verified wire), got %d", status)
+		t.Fatalf("gemini enabled without a budget mapping must refuse, got %d", status)
 	}
 	if got := a2gCalls(gh); got != 0 {
 		t.Fatalf("gemini refusal must precede I/O, got %d", got)

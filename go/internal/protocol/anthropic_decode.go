@@ -514,10 +514,8 @@ func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, g
 		if dest == anthropicDestResponses || dest == anthropicDestGemini {
 			// Retain the existing hard same-protocol refusal. Responses
 			// has no budget control (no guessed budget-to-level table);
-			// Gemini has no verified exact native thinkingBudget wire
-			// mapping in this slice (Python plans a LiteLLM adapter
-			// param, not native wire; live primary docs unverified
-			// offline), so inventing one would be a model-name heuristic.
+			// Gemini support requires a trusted capability and a native
+			// budget mapping. This slice only plans numeric Chat budgets.
 			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: "Anthropic thinking requires a same-protocol route"}
 		}
