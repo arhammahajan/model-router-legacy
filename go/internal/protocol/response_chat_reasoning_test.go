@@ -270,7 +270,7 @@ func TestChatReasoningContentStreamStrictForeignMalformed(t *testing.T) {
 	// Foreign private field stays unrepresentable in both modes.
 	for _, policy := range []bool{false, true} {
 		dec := NewChatStreamDecoderWithPolicy(DefaultLimits(), policy)
-		first := csReasonChunk(`{"reasoning":"x"}`, "")
+		first := csReasonChunk(`{"reasoning_extra":"x"}`, "")
 		if _, rerr := dec.DecodeFrame(Frame{Data: first}); rerr == nil || rerr.Status != 502 {
 			t.Fatalf("policy=%v foreign must 502, got %v", policy, rerr)
 		} else if !strings.Contains(rerr.Msg, "has no representation") {

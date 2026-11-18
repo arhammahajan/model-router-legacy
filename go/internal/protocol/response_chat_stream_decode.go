@@ -87,8 +87,8 @@ import (
 type ChatStreamDecoder struct {
 	lim Limits
 	// allowPrivateDrop drops substantive provider-private
-	// delta.reasoning_content (lossy compatibility). False keeps the
-	// strict 502. Absent/null/empty is exact in both modes.
+	// delta.reasoning_content and delta.reasoning (lossy compatibility).
+	// False keeps the strict 502. Absent/null/empty is exact in both modes.
 	allowPrivateDrop bool
 
 	started bool
@@ -119,14 +119,16 @@ type ChatStreamDecoder struct {
 }
 
 // NewChatStreamDecoder creates the Chat source stream decoder for one
-// generation (strict: substantive delta.reasoning_content is 502).
+// generation (strict: substantive delta.reasoning_content/delta.reasoning
+// is 502).
 func NewChatStreamDecoder(lim Limits) *ChatStreamDecoder {
 	return &ChatStreamDecoder{lim: lim, slots: map[int]*chatStreamSlot{}}
 }
 
 // NewChatStreamDecoderWithPolicy creates the Chat source stream decoder
 // with narrow lossy compatibility policy: allowPrivateDrop drops
-// substantive delta.reasoning_content and, when true, also drops the known
+// substantive delta.reasoning_content/delta.reasoning and, when true,
+// also drops the known
 // gateway usage extensions (usage.cost, usage.opencode) after bounded
 // validation. False keeps the strict 502 for both.
 func NewChatStreamDecoderWithPolicy(lim Limits, allowPrivateDrop bool) *ChatStreamDecoder {
@@ -460,6 +462,7 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 	delta, rerr := chatStreamObject(rawDelta, "chunk.choices[0].delta", map[string]bool{
 		"role": true, "content": true, "tool_calls": true, "refusal": true,
 		"function_call": true, "audio": true, "reasoning_content": true,
+		"reasoning": true,
 	})
 	if rerr != nil {
 		return nil, rerr
@@ -487,7 +490,9 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 	}
 	// Provider-private reasoning: absent/null/empty is exact and emits
 	// nothing; substantive is strict-502 unless the policy drop applies.
-	// Dropped bytes never become TextFragment and never affect finish.
+	// Covers both delta.reasoning_content and the native kimi-class
+	// delta.reasoning variant. Dropped bytes never become TextFragment
+	// and never affect finish.
 	reasoningNonempty := false
 	if rawRC, ok := delta["reasoning_content"]; ok && !isNull(rawRC) {
 		_, nonempty, rerr := validateChatReasoningContent(rawRC, "chunk.choices[0].delta.reasoning_content")
@@ -497,6 +502,18 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 		reasoningNonempty = nonempty
 		if nonempty && !d.allowPrivateDrop {
 			return nil, chatStreamUnrep("chunk.choices[0].delta.reasoning_content")
+		}
+	}
+	if rawR, ok := delta["reasoning"]; ok && !isNull(rawR) {
+		_, nonempty, rerr := validateChatReasoningContent(rawR, "chunk.choices[0].delta.reasoning")
+		if rerr != nil {
+			return nil, rerr
+		}
+		if nonempty {
+			reasoningNonempty = true
+			if !d.allowPrivateDrop {
+				return nil, chatStreamUnrep("chunk.choices[0].delta.reasoning")
+			}
 		}
 	}
 	var evs []ResponseEvent
