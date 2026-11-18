@@ -422,15 +422,26 @@ func knownAnthropicField(key string) bool {
 // refuses via EnforcePolicy, lossy drops and reports), never silently
 // dropped and never inferred as model capability. For the Chat and
 // Responses destinations the same well-formed disabled shape decodes to the
-// closed Off intent (origin "thinking") for the shared planner. Any
-// reasoning configuration requires a same-protocol route.
+// closed Off intent (origin "thinking") for the shared planner. Enabled
+// with a positive budget decodes to the closed Budget intent (origin
+// "thinking") for the Chat destination only, reusing the shared planner's
+// Budget gates (llama.cpp Chat exact, otherwise diagnosed drop, no
+// budget-to-level table). Enabled for Responses/Gemini and
+// adaptive/between_tools keep the existing hard same-protocol refusal:
+// no verified exact Gemini thinkingBudget wire mapping is established in
+// this slice (Python plans an adapter param, not native wire; live primary
+// docs unverified offline), and Responses has no budget control.
 // Provider-private thinking state must never be silently dropped.
 //
 // Reviewed contract (https://docs.anthropic.com/en/api/messages):
 // thinking = {"type":"disabled"} | {"type":"enabled","budget_tokens":N[,display]}
 // | {"type":"adaptive"[,display]} | {"type":"between_tools"}.
 // budget_tokens/display are not allowed on disabled: a present non-null
-// value there is malformed (400), including wrong types.
+// value there is malformed (400), including wrong types. For enabled,
+// budget_tokens is required positive int and display, when present
+// non-null, must be summarized/omitted (malformed otherwise, 400 before
+// any loss); a well-formed admitted display is an independent diagnosed
+// dropped loss (field "thinking.display") alongside the Budget intent.
 func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, gen *Generation, lose func(string, string)) *RouterError {
 	if isNull(raw) {
 		return nil
@@ -473,7 +484,56 @@ func validateAnthropicThinking(raw json.RawMessage, dest anthropicDestination, g
 		}
 		gen.Reasoning = NewAnthropicDisabled()
 		return nil
-	case "enabled", "adaptive", "between_tools":
+	case "enabled":
+		// Enabled requires a positive integer budget_tokens. Null,
+		// missing, non-integer, float, bool, string and <1 are malformed
+		// (400) before any loss, in both modes. Unknown nested keys were
+		// already rejected above (summary included: no new private-output
+		// control is admitted here).
+		rawB, hasB := obj["budget_tokens"]
+		if !hasB || isNull(rawB) {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"thinking\""}
+		}
+		budget, rerr := jsonInt(rawB, "Unsupported or invalid request field for translation: \"thinking\"")
+		if rerr != nil || budget < 1 {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"thinking\""}
+		}
+		// Display, when present non-null, must be a reviewed literal;
+		// otherwise malformed (400) before any loss. Null means absent.
+		hasDisplay := false
+		if rawD, ok := obj["display"]; ok && !isNull(rawD) {
+			var d string
+			if err := json.Unmarshal(rawD, &d); err != nil || (d != "summarized" && d != "omitted") {
+				return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+					Msg: "Unsupported or invalid request field for translation: \"thinking\""}
+			}
+			hasDisplay = true
+		}
+		if dest == anthropicDestResponses || dest == anthropicDestGemini {
+			// Retain the existing hard same-protocol refusal. Responses
+			// has no budget control (no guessed budget-to-level table);
+			// Gemini has no verified exact native thinkingBudget wire
+			// mapping in this slice (Python plans a LiteLLM adapter
+			// param, not native wire; live primary docs unverified
+			// offline), so inventing one would be a model-name heuristic.
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Anthropic thinking requires a same-protocol route"}
+		}
+		// Chat destination: independent display loss does not block the
+		// exact budget intent (mirrors Python's separate display gate).
+		if hasDisplay {
+			lose("thinking.display", "thinking display has no equivalent control; the destination's default applies")
+		}
+		intent, ok := NewAnthropicThinkingEnabled(budget)
+		if !ok {
+			return &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: "Unsupported or invalid request field for translation: \"thinking\""}
+		}
+		gen.Reasoning = intent
+		return nil
+	case "adaptive", "between_tools":
 		return &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: "Anthropic thinking requires a same-protocol route"}
 	default:

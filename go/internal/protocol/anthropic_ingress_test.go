@@ -194,7 +194,6 @@ func TestAnthropicDecodeLossyRejectsMalformed(t *testing.T) {
 	decodeAnthropicExpect(t, base+`,"metadata":{"user_id":7}}`, 400)
 	decodeAnthropicExpect(t, base+`,"metadata":{"unknown":{}}}`, 400)
 	decodeAnthropicExpect(t, base+`,"output_config":{"format":{"type":"json_object"}}}`, 400)
-	decodeAnthropicExpect(t, base+`,"thinking":{"type":"enabled","budget_tokens":1024}}`, 400)
 	decodeAnthropicExpect(t, base+`,"thinking":{"type":"mystery"}}`, 400)
 	// Well-formed unbridged fields are diagnosed losses, not errors.
 	// Disabled thinking is a typed Off intent; the other unbridged fields still lose.

@@ -148,6 +148,17 @@ func NewAnthropicDisabled() ReasoningIntent {
 	return ReasoningIntent{kind: KindOff, level: "none", origin: AnthropicThinkingOrigin}
 }
 
+// NewAnthropicThinkingEnabled validates an Anthropic thinking enabled
+// positive budget into the existing Budget variant with the thinking origin.
+// Non-positive budgets never reach here (decode rejects them as malformed);
+// the constructor guards the bound for typed-encoder ownership.
+func NewAnthropicThinkingEnabled(budget int64) (ReasoningIntent, bool) {
+	if budget < 1 {
+		return ReasoningIntent{}, false
+	}
+	return ReasoningIntent{kind: KindBudget, budget: budget, origin: AnthropicThinkingOrigin}, true
+}
+
 // IsPresent reports whether an effort was supplied.
 func (r ReasoningIntent) IsPresent() bool { return r.kind != KindAbsent }
 
