@@ -72,6 +72,10 @@ installed launchers against the staging listener.
 
 The fake-upstream suite covers these request shapes. Run it from `go/` with
 `python3 conformance/run.py --backend go --go-bin /path/to/model-router-go`.
+For live staging, run `python3 scripts/check_live_routes.py --origin
+http://127.0.0.1:18080 --route responses=YOUR_CHAT_MODEL --route
+chat=YOUR_RESPONSES_MODEL`. This sends one small JSON request and one stream
+per selected route and checks for visible output and successful completion.
 Then verify your installed launcher, selected provider and streaming workflow
 on the staging listener. OAuth, Vertex, and Antigravity account-based routing
 are outside this release profile.

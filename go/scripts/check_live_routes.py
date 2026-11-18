@@ -28,21 +28,21 @@ def parse_route(value: str) -> tuple[str, str]:
     return dialect, model
 
 
-def request_body(dialect: str, model: str, stream: bool) -> tuple[str, dict]:
+def request_body(dialect: str, model: str, stream: bool, max_tokens: int) -> tuple[str, dict]:
     messages = [{"role": "user", "content": PROMPT}]
     if dialect == "responses":
         return "/v1/responses", {
             "model": model, "input": PROMPT, "store": False,
-            "stream": stream, "max_output_tokens": 128,
+            "stream": stream, "max_output_tokens": max_tokens,
         }
     if dialect == "gemini":
         method = "streamGenerateContent?alt=sse" if stream else "generateContent"
         model_path = urllib.parse.quote(model, safe="")
         return f"/v1beta/models/{model_path}:{method}", {
             "contents": [{"role": "user", "parts": [{"text": PROMPT}]}],
-            "generationConfig": {"maxOutputTokens": 128},
+            "generationConfig": {"maxOutputTokens": max_tokens},
         }
-    body = {"model": model, "messages": messages, "stream": stream, "max_tokens": 128}
+    body = {"model": model, "messages": messages, "stream": stream, "max_tokens": max_tokens}
     if dialect == "anthropic":
         return "/v1/messages", body
     if stream:
@@ -121,7 +121,7 @@ def safe_error_code(raw: bytes) -> str:
 
 
 def probe(opener, args, dialect: str, model: str, stream: bool, key: str) -> str | None:
-    path, body = request_body(dialect, model, stream)
+    path, body = request_body(dialect, model, stream, args.max_tokens)
     headers = {
         "Content-Type": "application/json",
         "x-session-id": str(uuid.uuid4()),
@@ -161,6 +161,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=("json", "sse", "both"), default="both")
     parser.add_argument("--key-env", help="read the router API key from this environment variable")
     parser.add_argument("--timeout", type=float, default=60, help="socket timeout, in seconds")
+    parser.add_argument("--max-tokens", type=int, default=256, help="output token cap per request")
     args = parser.parse_args()
     origin = urllib.parse.urlsplit(args.origin)
     if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username is not None
@@ -168,6 +169,8 @@ def main() -> int:
         parser.error("--origin must be an HTTP(S) origin")
     if not 0 < args.timeout <= 120:
         parser.error("--timeout must be in (0, 120]")
+    if not 1 <= args.max_tokens <= 1024:
+        parser.error("--max-tokens must be between 1 and 1024")
     args.origin = args.origin.rstrip("/")
     key = os.environ.get(args.key_env, "") if args.key_env else ""
     if args.key_env and not key:
