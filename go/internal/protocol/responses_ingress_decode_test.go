@@ -276,11 +276,15 @@ func TestResponsesStatefulCode(t *testing.T) {
 	}
 }
 
-func TestResponsesDecodeDeveloperRoleRejected(t *testing.T) {
-	_, _, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":[
+func TestResponsesDeveloperRoleRequiresLossyBridge(t *testing.T) {
+	gen, losses, err := DecodeResponsesRequest([]byte(`{"model":"m","input":[
 		{"type":"message","role":"developer","content":"Be terse"}]}`), DefaultLimits())
-	if rerr == nil || !strings.Contains(rerr.Msg, "same-protocol") {
-		t.Fatalf("developer role should be rejected with routing guidance, got %v", rerr)
+	if err != nil || len(gen.Messages) != 1 || gen.Messages[0].Role != RoleSystem ||
+		len(losses) != 1 || losses[0].Field != "input[0].role" || losses[0].Action != "approximated" {
+		t.Fatalf("developer instruction and role loss must be preserved: %v %v %v", gen, losses, err)
+	}
+	if _, err := EnforcePolicy(losses, false); err == nil || err.Code != CodeTranslationLoss {
+		t.Fatalf("developer role requires lossy policy, got %v", err)
 	}
 }
 

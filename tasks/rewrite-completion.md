@@ -79,7 +79,9 @@ in `todo.md`; the current work is tracked here and in
   carried over. Antigravity passed with `gemini-4-argon`. Its saved default,
   `gemini-3.8-flash`, was missing from both catalogs.
 
-The local `model-router.service` uses a systemd drop-in to select Go. The
-original Python unit and configuration remain available for rollback. Remove
-the Go drop-in, reload the user manager, and restart the service to restore
-the previous launcher.
+- [ ] Reverify live model coverage before another Go cutover. The user service
+  was restored to Python after broader launcher failures. Go staging reproduced
+  two request failures on `developer` messages that Python accepted. The staged
+  lossy translation covers those requests. Live upstream responses still hit
+  unsupported `stop_details` and `reasoning_content` fields, and one translated
+  Anthropic stream ended without `message_stop`.

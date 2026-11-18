@@ -455,7 +455,7 @@ func decodeChatSource(raw []byte, lim Limits, pol chatSourcePolicy) (*Generation
 		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: "'messages' must be an array"}
 	}
-	msgs, rerr := decodeChatMessages(rawMsgs, loseDrop, lim, pol.dest)
+	msgs, rerr := decodeChatMessages(rawMsgs, lose, lim, pol.dest)
 	if rerr != nil {
 		return nil, nil, rerr
 	}
@@ -963,7 +963,7 @@ func knownChatField(key string) bool {
 	return false
 }
 
-func decodeChatMessages(raw json.RawMessage, lose func(string, string), lim Limits, dest chatDest) ([]Message, *RouterError) {
+func decodeChatMessages(raw json.RawMessage, lose func(string, string, bool), lim Limits, dest chatDest) ([]Message, *RouterError) {
 	var arr []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &arr); err != nil {
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest, Msg: "'messages' must be an array"}
@@ -996,7 +996,7 @@ func chatStringField(item map[string]json.RawMessage, key string) (string, bool,
 	return s, true, nil
 }
 
-func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string, string), lim Limits, dest chatDest) (*Message, *RouterError) {
+func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string, string, bool), lim Limits, dest chatDest) (*Message, *RouterError) {
 	role, ok, rerr := chatStringField(item, "role")
 	if rerr != nil {
 		return nil, rerr
@@ -1023,7 +1023,14 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 		m.Role = RoleAssistant
 	case "tool":
 		m.Role = RoleTool
-	case "developer", "function":
+	case "developer":
+		if dest != chatDestAnthropic {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("messages[%d].role %q requires a same-protocol route", i, role)}
+		}
+		m.Role = RoleSystem
+		lose(fmt.Sprintf("messages[%d].role", i), "Anthropic system instructions cannot preserve developer role precedence", true)
+	case "function":
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("messages[%d].role %q requires a same-protocol route", i, role)}
 	default:
@@ -1038,7 +1045,7 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 			return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 				Msg: fmt.Sprintf("'messages[%d].name' must be a string", i)}
 		}
-		lose(fmt.Sprintf("messages[%d].name", i), "no reviewed bridge mapping")
+		lose(fmt.Sprintf("messages[%d].name", i), "no reviewed bridge mapping", false)
 	}
 
 	// content: string | array of blocks | null.
@@ -1063,7 +1070,7 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: "'messages.content' must contain content block objects"}
 				}
-				t, img, rerr := decodeChatContentBlock(i, bi, b, m.Role, lose, lim, dest)
+				t, img, rerr := decodeChatContentBlock(i, bi, b, m.Role, func(field, reason string) { lose(field, reason, false) }, lim, dest)
 				if rerr != nil {
 					return nil, rerr
 				}

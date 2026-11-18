@@ -293,7 +293,7 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: fmt.Sprintf("'input[%d]' must be an input item object", i)}
 				}
-				m, rerr := decodeResponsesInputItem(i, item, lose, lim, nsPlan, customResults)
+				m, rerr := decodeResponsesInputItem(i, item, lose, lim, nsPlan, customResults, dest)
 				if rerr != nil {
 					return nil, nil, rerr
 				}
@@ -1102,7 +1102,7 @@ func validateResponsesImagePart(prefix string, p map[string]json.RawMessage) *Ro
 // exactly one IR message, preserving the caller's item order. Namespaced
 // function_call history flattens through the request plan; custom history
 // decodes to typed freeform calls with emulated bindings.
-func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits, plan *ToolPlan, customResults map[string]bool) (*Message, *RouterError) {
+func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, string, bool), lim Limits, plan *ToolPlan, customResults map[string]bool, dest responsesDestination) (*Message, *RouterError) {
 	prefix := fmt.Sprintf("input[%d]", i)
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
@@ -1118,7 +1118,7 @@ func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, stri
 	}
 	switch typ {
 	case "", "message":
-		return decodeResponsesMessageItem(prefix, obj, lose)
+		return decodeResponsesMessageItem(prefix, obj, lose, dest)
 	case "function_call":
 		return decodeResponsesFunctionCall(prefix, obj, lim, plan)
 	case "function_call_output":
@@ -1133,10 +1133,8 @@ func decodeResponsesInputItem(i int, raw json.RawMessage, lose func(string, stri
 	}
 }
 
-// decodeResponsesMessageItem decodes a text message input. The Chat IR
-// carries no developer role, so developer inputs are rejected with routing
-// guidance rather than silently relabeled.
-func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool)) (*Message, *RouterError) {
+// decodeResponsesMessageItem decodes a text message input.
+func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, lose func(string, string, bool), dest responsesDestination) (*Message, *RouterError) {
 	for k := range obj {
 		switch k {
 		case "type", "role", "content", "status", "phase", "id":
@@ -1188,8 +1186,12 @@ func decodeResponsesMessageItem(prefix string, obj map[string]json.RawMessage, l
 	case "assistant":
 		m.Role = RoleAssistant
 	case "developer":
-		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-			Msg: fmt.Sprintf("'%s.role' %q requires a same-protocol route", prefix, role)}
+		if dest != responsesDestChat {
+			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+				Msg: fmt.Sprintf("'%s.role' %q requires a same-protocol route", prefix, role)}
+		}
+		m.Role = RoleSystem
+		lose(prefix+".role", "using Chat system instructions cannot preserve developer role precedence", true)
 	default:
 		return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 			Msg: fmt.Sprintf("'%s.role' must be 'user', 'system', 'developer' or 'assistant'", prefix)}
