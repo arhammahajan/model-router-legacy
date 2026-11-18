@@ -494,27 +494,20 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 	// delta.reasoning variant. Dropped bytes never become TextFragment
 	// and never affect finish.
 	reasoningNonempty := false
-	if rawRC, ok := delta["reasoning_content"]; ok && !isNull(rawRC) {
-		_, nonempty, rerr := validateChatReasoningContent(rawRC, "chunk.choices[0].delta.reasoning_content")
+	for _, key := range []string{"reasoning_content", "reasoning"} {
+		raw, ok := delta[key]
+		if !ok || isNull(raw) {
+			continue
+		}
+		path := "chunk.choices[0].delta." + key
+		_, nonempty, rerr := validateChatReasoningContent(raw, path)
 		if rerr != nil {
 			return nil, rerr
 		}
-		reasoningNonempty = nonempty
 		if nonempty && !d.allowPrivateDrop {
-			return nil, chatStreamUnrep("chunk.choices[0].delta.reasoning_content")
+			return nil, chatStreamUnrep(path)
 		}
-	}
-	if rawR, ok := delta["reasoning"]; ok && !isNull(rawR) {
-		_, nonempty, rerr := validateChatReasoningContent(rawR, "chunk.choices[0].delta.reasoning")
-		if rerr != nil {
-			return nil, rerr
-		}
-		if nonempty {
-			reasoningNonempty = true
-			if !d.allowPrivateDrop {
-				return nil, chatStreamUnrep("chunk.choices[0].delta.reasoning")
-			}
-		}
+		reasoningNonempty = reasoningNonempty || nonempty
 	}
 	var evs []ResponseEvent
 	if d.sawFinish {
