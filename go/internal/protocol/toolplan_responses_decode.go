@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // ToolDeclaration retains source declaration boundaries separately from flat
@@ -21,6 +22,22 @@ func (p *ToolPlan) Declarations() []ToolDeclaration {
 		return nil
 	}
 	return append([]ToolDeclaration(nil), p.declarations...)
+}
+
+// dropPlainDeclaration removes a rejected top-level tool before the plan is
+// attached to Generation. Later declarations index the admitted tools, while
+// their diagnostic origins still refer to the source request.
+func (p *ToolPlan) dropPlainDeclaration(origin string) {
+	for i, d := range p.declarations {
+		if d.Origin != origin {
+			continue
+		}
+		for j := i + 1; j < len(p.declarations); j++ {
+			p.declarations[j].Start--
+		}
+		p.declarations = slices.Delete(p.declarations, i, i+1)
+		return
+	}
 }
 
 func (p *ToolPlan) hasNamespaceDeclarations() bool {

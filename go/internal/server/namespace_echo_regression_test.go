@@ -39,3 +39,29 @@ func TestNamespaceEchoRestoresDeclarationsAndChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespaceEchoSkipsDroppedCachedSearch(t *testing.T) {
+	body := []byte(`{"model":"m","input":"Hi","tool_choice":"auto","tools":[
+		{"type":"namespace","name":"empty","tools":[]},
+		{"type":"web_search","external_web_access":false},
+		{"type":"namespace","name":"group","tools":[{"type":"function","name":"lookup","strict":false}]},
+		{"type":"function","name":"plain","strict":false}
+	]}`)
+	gen, losses, rerr := protocol.DecodeResponsesRequest(body, protocol.DefaultLimits())
+	if rerr != nil || len(losses) != 1 || losses[0].Field != "tools[1]" {
+		t.Fatalf("unexpected decode: %v, %v", rerr, losses)
+	}
+	tools, _ := responsesRequestEcho(gen)
+	var got []struct {
+		Name  string
+		Tools []struct{ Name string }
+	}
+	if err := json.Unmarshal(tools, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Name != "empty" || len(got[0].Tools) != 0 ||
+		got[1].Name != "group" || len(got[1].Tools) != 1 || got[1].Tools[0].Name != "lookup" ||
+		got[2].Name != "plain" {
+		t.Fatalf("incorrect echo after tool drop: %s", tools)
+	}
+}

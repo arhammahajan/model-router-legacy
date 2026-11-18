@@ -337,6 +337,7 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 						Msg: "Cached web search requires a native route when tool use is forced or restricted"}
 				}
 				droppedOptionalSearch = true
+				nsPlan.dropPlainDeclaration(origin)
 				loseDrop(origin, "optional cached web search has no Chat mapping")
 				continue
 			}
