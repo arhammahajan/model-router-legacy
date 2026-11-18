@@ -57,6 +57,24 @@ Offline fake-upstream conformance does not establish real-provider acceptance.
 Enable a search backend only after its binding and limits are configured and
 its deployment smoke checks pass.
 
+### Harness checks
+
+Exercise the relevant wire contracts against fake upstreams before running the
+installed launchers against the staging listener.
+
+| Harness flow | Wire contract to verify |
+| --- | --- |
+| pi adapter | Send `x-session-id` with generation requests and verify the configured upstream session header. |
+| Muse | Read `/v1/muse-code/models`, then generate through `/v1/responses` using a listed model. |
+| Cline keyless Chat | Send the launch affinity token as `Authorization: Bearer …`. Verify the selected session and the provider credential on Chat generation. |
+| Antigravity Gemini API-key or ACP gateway | For API-key mode, send the launch affinity token on Gemini generation. For ACP, verify top-level `sessionId` is consumed and its stable identity takes precedence over the launch token. |
+
+The fake-upstream suite covers these request shapes. Run it from `go/` with
+`python3 conformance/run.py --backend go --go-bin /path/to/model-router-go`.
+Then verify your installed launcher, selected provider and streaming workflow
+on the staging listener. OAuth, Vertex, and Antigravity account-based routing
+are outside this release profile.
+
 Once those checks pass, stop the old listener and change the harness base URL
 or launcher to the Go listener. Never run duplicate paid generations to compare
 implementations. SIGTERM gives Go a bounded ten-second drain.
