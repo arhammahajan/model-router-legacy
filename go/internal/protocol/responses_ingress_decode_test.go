@@ -163,6 +163,36 @@ func TestResponsesDecodeLosses(t *testing.T) {
 	}
 }
 
+func TestResponsesOptionalCachedWebSearch(t *testing.T) {
+	const cachedSearch = `{"type":"web_search","external_web_access":false}`
+	const function = `{"type":"function","name":"lookup","strict":false}`
+	for _, tools := range []string{cachedSearch, cachedSearch + "," + function} {
+		raw := `{"model":"m","input":"Hi","tool_choice":"auto","tools":[` + tools + `]}`
+		gen, losses := mustDecodeResponses(t, raw)
+		if len(losses) != 1 || losses[0].Field != "tools[0]" || losses[0].Action != "dropped" {
+			t.Fatalf("unexpected search losses: %v", losses)
+		}
+		if _, rerr := EnforcePolicy(losses, false); rerr == nil || rerr.Code != CodeTranslationLoss {
+			t.Fatalf("strict route must reject the search loss: %v", rerr)
+		}
+		body, rerr := EncodeChatRequest(gen, AbsentEffort(), "upstream")
+		if rerr != nil || strings.Contains(string(body), "web_search") ||
+			strings.Contains(string(body), "lookup") != (tools != cachedSearch) {
+			t.Fatalf("wrong set of upstream tools: %s, %v", body, rerr)
+		}
+	}
+	for _, raw := range []string{
+		`{"model":"m","input":"Hi","tool_choice":"required","tools":[` + cachedSearch + `,` + function + `]}`,
+		`{"model":"m","input":"Hi","tools":[{"type":"web_search","external_web_access":true}]}`,
+		`{"model":"m","input":"Hi","tools":[{"type":"web_search","external_web_access":"false"}]}`,
+		`{"model":"m","input":"Hi","tools":[{"type":"web_search","external_web_access":false,"filters":{}}]}`,
+	} {
+		if _, _, rerr := DecodeResponsesRequest([]byte(raw), DefaultLimits()); rerr == nil || rerr.Status != 400 {
+			t.Fatalf("unexpected admission: %v", rerr)
+		}
+	}
+}
+
 func TestResponsesDecodeImageLossAndFileRefusal(t *testing.T) {
 	_, losses, rerr := DecodeResponsesRequest([]byte(`{"model":"m","input":[
 		{"type":"message","role":"user","content":[

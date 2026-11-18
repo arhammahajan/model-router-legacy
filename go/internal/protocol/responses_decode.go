@@ -309,9 +309,9 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 	// tools: ordinary JSON-schema function tools plus emulated freeform
 	// custom tools, flattened from Responses namespace groups
 	// (tools[i].tools[j]) into collision-safe aliases. Origins retain
-	// tools[i] vs tools[i].tools[j] for losses. Hosted and versioned tools
-	// have no bridge mapping and are rejected specifically, in both modes.
+	// tools[i] vs tools[i].tools[j] for losses.
 	names := make(map[string]bool, len(flatTools))
+	droppedOptionalSearch := false
 	if rawTools, ok := top["tools"]; ok && !isNull(rawTools) {
 		for i, item := range flatTools {
 			if item == nil {
@@ -326,6 +326,19 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 			var typ string
 			if rawT, ok := item["type"]; ok && !isNull(rawT) {
 				_ = json.Unmarshal(rawT, &typ)
+			}
+			if dest == responsesDestChat && typ == "web_search" && len(item) == 2 &&
+				bytes.Equal(bytes.TrimSpace(item["external_web_access"]), []byte("false")) {
+				var choice string
+				rawChoice := top["tool_choice"]
+				if droppedOptionalSearch || (len(rawChoice) != 0 && !isNull(rawChoice) &&
+					(json.Unmarshal(rawChoice, &choice) != nil || (choice != "auto" && choice != "none"))) {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+						Msg: "Cached web search requires a native route when tool use is forced or restricted"}
+				}
+				droppedOptionalSearch = true
+				loseDrop(origin, "optional cached web search has no Chat mapping")
+				continue
 			}
 			if typ == "custom" {
 				name, desc, format, rerr := parseResponsesCustomSpec(origin, item, lim)
@@ -367,7 +380,7 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 			names[def.Name] = true
 			g.Tools = append(g.Tools, *def)
 		}
-		g.HasTools = true
+		g.HasTools = !droppedOptionalSearch || len(g.Tools) > 0
 	}
 	// A function definition sharing an alias with an emulated custom is an
 	// ambiguous binding (custom history vs function tool, or vice versa).
@@ -387,7 +400,7 @@ func decodeResponsesObject(top map[string]json.RawMessage, lim Limits, dest resp
 		if rerr != nil {
 			return nil, nil, rerr
 		}
-		if !dropped {
+		if !dropped && (!droppedOptionalSearch || g.HasTools) {
 			g.Choice = choice
 		}
 	}
