@@ -365,6 +365,35 @@ Serve/runtime failures retain exit 1. Gemini/Muse model views and the supported
 TOML/JSON/env-file CLI paths are integrated; remaining protocol and enrichment
 work is tracked in the completion checklist.
 
+## Opt-in search replacement
+
+An explicit search binding allows complete Responses requests to use SearXNG
+on a configured lossy Chat route. The router waits for the upstream model to
+request the search, sends one search request, and resumes the same model with
+the result. The response reports the substitution as a translation loss and
+accounts for both model rounds when search runs.
+
+Configure a backend and bind it to the canonical public model name. The
+optional backend `headers` table is separate from the model provider's headers
+and credentials.
+
+```toml
+[search.backends.internal]
+endpoint = "https://search.example.invalid/searxng"
+count = 5
+
+[search.bindings."public-search-model"]
+tool = "web_search_preview"
+backend = "internal"
+```
+
+The translated path accepts one `web_search_preview` tool without options.
+Use `include: ["web_search_call.action.sources"]` to return the consulted
+result URLs. Inline annotations refer to actual result labels in the answer.
+Streaming, additional tools, search filters, and stateful requests are
+refused on this path. Native Responses routes pass hosted search through to
+their provider. See the [search contract](../docs/go-search-runtime-contract.md).
+
 ## Translation scope (Chat ↔ Anthropic)
 
 Typed IR only (`internal/protocol`); no `map[string]any` semantic model.
