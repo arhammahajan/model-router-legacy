@@ -399,7 +399,7 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 	if !ok || isNull(rawDelta) {
 		return nil, anthropicStreamBad()
 	}
-	delta, rerr := chatResponseObject(rawDelta, map[string]bool{"stop_reason": true, "stop_sequence": true}, "message_delta.delta")
+	delta, rerr := chatResponseObject(rawDelta, map[string]bool{"stop_reason": true, "stop_sequence": true, "stop_details": true}, "message_delta.delta")
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -415,6 +415,18 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 		var ss string
 		if err := json.Unmarshal(rawSS, &ss); err != nil {
 			return nil, anthropicStreamBad()
+		}
+	}
+	if rawDetails, ok := delta["stop_details"]; ok && !isNull(rawDetails) {
+		if rerr := anthropicStreamStopDetails(rawDetails); rerr != nil {
+			return nil, rerr
+		}
+		d.sawStopDetails = true
+		// Same-delta mismatch fails immediately: non-null refusal details
+		// cannot accompany a non-refusal stop in one update. Split-delta
+		// mismatches wait for message_stop (see handleMessageStop).
+		if d.stop != "" && d.stop != "refusal" {
+			return nil, anthropicStreamUnrep("message_delta.delta.stop_details")
 		}
 	}
 	rawUsage, ok := body["usage"]
@@ -473,6 +485,12 @@ func (d *AnthropicStreamDecoder) handleMessageStop(data string) ([]ResponseEvent
 	if len(d.blocks) > 0 {
 		return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream stream ended with unfinished blocks"}
 	}
+	// Split-delta safety gate: non-null refusal details seen in any
+	// message_delta require a refusal terminal. Otherwise a safety signal
+	// would be silently downgraded to a normal stop.
+	if d.sawStopDetails && d.stop != "refusal" {
+		return nil, anthropicStreamUnrep("message_delta.delta.stop_details")
+	}
 	finish, rerr := decodeAnthropicFinish(d.stop)
 	if rerr != nil {
 		return nil, rerr
@@ -510,6 +528,48 @@ func (d *AnthropicStreamDecoder) handleMessageStop(data string) ([]ResponseEvent
 	}
 	d.done = true
 	return []ResponseEvent{UsageEvent{Usage: usage}, complete}, nil
+}
+
+// anthropicStreamStopDetails validates one non-null message_delta.delta
+// stop_details object for shape only (finish consistency waits for
+// message_stop so split deltas stay safe). Accepted shape mirrors the
+// complete decoder: {type:"refusal", category in the reviewed set or null,
+// explanation string or null}, closed members, value-free diagnostics, never
+// carried into the IR.
+func anthropicStreamStopDetails(raw json.RawMessage) *RouterError {
+	obj, rerr := chatResponseObject(raw, map[string]bool{
+		"type": true, "category": true, "explanation": true,
+	}, "message_delta.delta.stop_details")
+	if rerr != nil {
+		return rerr
+	}
+	rawType, ok := obj["type"]
+	if !ok || isNull(rawType) {
+		return anthropicStreamBad()
+	}
+	var typ string
+	if err := json.Unmarshal(rawType, &typ); err != nil || typ != "refusal" {
+		return anthropicStreamUnrep("message_delta.delta.stop_details.type")
+	}
+	if rawCat, ok := obj["category"]; ok && !isNull(rawCat) {
+		var cat string
+		if err := json.Unmarshal(rawCat, &cat); err != nil {
+			return anthropicStreamBad()
+		}
+		switch cat {
+		case "cyber", "bio", "frontier_llm", "reasoning_extraction", "general_harms":
+		default:
+			return anthropicStreamUnrep("message_delta.delta.stop_details.category")
+		}
+	}
+	if rawExp, ok := obj["explanation"]; ok && !isNull(rawExp) {
+		var exp string
+		if err := json.Unmarshal(rawExp, &exp); err != nil {
+			return anthropicStreamBad()
+		}
+		_ = exp
+	}
+	return nil
 }
 
 // handlePing accepts the documented keepalive. An empty payload is the

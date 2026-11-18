@@ -94,7 +94,7 @@ func DecodeAnthropicResponse(raw []byte, lim Limits) (Response, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"id": true, "type": true, "role": true, "model": true,
-		"content": true, "stop_reason": true, "stop_sequence": true, "usage": true,
+		"content": true, "stop_reason": true, "stop_sequence": true, "stop_details": true, "usage": true,
 	}, "response")
 	if rerr != nil {
 		return Response{}, rerr
@@ -137,6 +137,9 @@ func DecodeAnthropicResponse(raw []byte, lim Limits) (Response, *RouterError) {
 		if err := json.Unmarshal(rawSS, &ss); err != nil {
 			return Response{}, bad
 		}
+	}
+	if rerr := decodeAnthropicStopDetails(obj["stop_details"], stop); rerr != nil {
+		return Response{}, rerr
 	}
 	rawUsage, ok := obj["usage"]
 	if !ok || isNull(rawUsage) {
@@ -197,6 +200,74 @@ func decodeAnthropicFinish(stop string) (Finish, *RouterError) {
 		return Finish{}, &RouterError{Status: 502, Code: CodeUpstreamBad,
 			Msg: "Upstream stop reason has no representation"}
 	}
+}
+
+// decodeAnthropicStopDetails validates the optional Messages `stop_details`
+// member without carrying it into the IR.
+//
+// Official schema (Messages API reference; anthropic-sdk-python
+// types/message.py + types/refusal_stop_details.py; handling-stop-reasons;
+// handle-streaming-refusals):
+//   - `stop_details` is present on every Message, null when the stop carries
+//     no additional detail. A refusal always carries an object
+//     {type:"refusal", category, explanation}, where category is one of
+//     cyber/bio/frontier_llm/reasoning_extraction/general_harms or null and
+//     explanation is a human-readable string or null (both null are normal,
+//     permanent values, never placeholders).
+//   - Absent/null is accepted as absent for every stop.
+//   - A non-null object is evidence-supported only on a `refusal` stop with
+//     type "refusal". Any non-null details on a non-refusal stop fail closed
+//     (no silent downgrade of a safety signal to a normal stop).
+//   - The object is validated for shape (closed members, typed category and
+//     explanation) but never forwarded: category/explanation text is upstream
+//     safety metadata with no downstream slot, so it is dropped after
+//     validation. Diagnostics stay value-free; upstream strings are never
+//     echoed.
+func decodeAnthropicStopDetails(raw json.RawMessage, stop string) *RouterError {
+	if len(raw) == 0 || isNull(raw) {
+		return nil
+	}
+	unrep := func(what string) *RouterError {
+		return &RouterError{Status: 502, Code: CodeUpstreamBad,
+			Msg: fmt.Sprintf("Upstream response feature %q has no representation", what)}
+	}
+	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
+	obj, rerr := chatResponseObject(raw, map[string]bool{
+		"type": true, "category": true, "explanation": true,
+	}, "response.stop_details")
+	if rerr != nil {
+		return rerr
+	}
+	rawType, ok := obj["type"]
+	if !ok || isNull(rawType) {
+		return bad
+	}
+	var typ string
+	if err := json.Unmarshal(rawType, &typ); err != nil || typ != "refusal" {
+		return unrep("response.stop_details.type")
+	}
+	if rawCat, ok := obj["category"]; ok && !isNull(rawCat) {
+		var cat string
+		if err := json.Unmarshal(rawCat, &cat); err != nil {
+			return bad
+		}
+		switch cat {
+		case "cyber", "bio", "frontier_llm", "reasoning_extraction", "general_harms":
+		default:
+			return unrep("response.stop_details.category")
+		}
+	}
+	if rawExp, ok := obj["explanation"]; ok && !isNull(rawExp) {
+		var exp string
+		if err := json.Unmarshal(rawExp, &exp); err != nil {
+			return bad
+		}
+		_ = exp
+	}
+	if stop != "refusal" {
+		return unrep("response.stop_details")
+	}
+	return nil
 }
 
 // decodeAnthropicContent validates Anthropic content blocks in order and

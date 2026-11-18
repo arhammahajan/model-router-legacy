@@ -92,6 +92,11 @@ type AnthropicStreamDecoder struct {
 	done     bool
 	sawDelta bool
 	stop     string
+	// sawStopDetails records whether any message_delta carried a non-null
+	// stop_details object. The terminal consistency check (details require a
+	// refusal stop) waits for message_stop so split deltas cannot downgrade
+	// a safety signal.
+	sawStopDetails bool
 
 	inputBase   int
 	cacheCreate int
@@ -313,7 +318,7 @@ func (d *AnthropicStreamDecoder) handleStart(data string) ([]ResponseEvent, *Rou
 	}
 	msg, rerr := chatResponseObject(rawMsg, map[string]bool{
 		"id": true, "type": true, "role": true, "model": true,
-		"content": true, "stop_reason": true, "stop_sequence": true, "usage": true,
+		"content": true, "stop_reason": true, "stop_sequence": true, "stop_details": true, "usage": true,
 	}, "message_start.message")
 	if rerr != nil {
 		return nil, rerr
@@ -355,7 +360,7 @@ func (d *AnthropicStreamDecoder) handleStart(data string) ([]ResponseEvent, *Rou
 			return nil, anthropicStreamBad()
 		}
 	}
-	for _, k := range []string{"stop_reason", "stop_sequence"} {
+	for _, k := range []string{"stop_reason", "stop_sequence", "stop_details"} {
 		if rawS, ok := msg[k]; ok && !isNull(rawS) {
 			return nil, anthropicStreamBad()
 		}
