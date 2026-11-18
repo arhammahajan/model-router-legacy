@@ -87,7 +87,11 @@ func responsesResponseOutput(resp Response, itemStatus string, trace *ResponsesS
 		if joinedText != "" {
 			var annotations any = []any{}
 			if trace != nil {
-				if cited := BuildSearchAnnotations(joinedText, trace.Results); len(cited) != 0 {
+				cited, rerr := buildSearchAnnotations(joinedText, trace.Results)
+				if rerr != nil {
+					return nil, rerr
+				}
+				if len(cited) != 0 {
 					annotations = cited
 				}
 			}

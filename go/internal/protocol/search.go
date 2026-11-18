@@ -13,7 +13,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"sort"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -191,13 +191,13 @@ func DecodeSearchAdmission(raw []byte, lim Limits) (*SearchPlan, *Generation, []
 // object with one nonblank UTF-8 query of at most 500 runes. It refuses
 // duplicate keys, unexpected calls, malformed wrappers, mixed answer/tool
 // output and incompatible finish reasons before search I/O.
-func ExtractSearchQuery(resp Response, funcName string, lim Limits) (query string, callID string, rerr *RouterError) {
+func ExtractSearchQuery(resp Response, funcName string, lim Limits) (string, ToolCallItem, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	if resp.MalformedTools > 0 {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	if resp.Finish.Kind != FinishToolCalls {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	var calls []ToolCallItem
 	var texts, refusals int
@@ -211,29 +211,29 @@ func ExtractSearchQuery(resp Response, funcName string, lim Limits) (query strin
 		case ToolCallItem:
 			calls = append(calls, v)
 		case CustomCallItem:
-			return "", "", bad
+			return "", ToolCallItem{}, bad
 		default:
-			return "", "", bad
+			return "", ToolCallItem{}, bad
 		}
 	}
 	if texts > 0 || refusals > 0 {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	if len(calls) != 1 {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	call := calls[0]
 	if call.Name != funcName {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	if err := validateCallID(string(call.CallID), lim); err != nil {
-		return "", "", bad
+		return "", ToolCallItem{}, bad
 	}
 	q, rerr := decodeSearchArgs(call.Arguments)
 	if rerr != nil {
-		return "", "", rerr
+		return "", ToolCallItem{}, rerr
 	}
-	return q, string(call.CallID), nil
+	return q, call, nil
 }
 
 // decodeSearchArgs enforces the closed single-query object: exactly one
@@ -445,59 +445,42 @@ func SubtractBudget(budget, used int) (int, *RouterError) {
 	return budget - used, nil
 }
 
-// BuildSearchAnnotations emits inline annotations only for visible
-// markers that identify an actual result transferred to the model. Indices
-// are rune offsets in the actual emitted text; URL/title come from the
-// result record. Unknown markers and model-written URLs never acquire
-// provenance.
-func BuildSearchAnnotations(text string, results []SearchResultView) []map[string]any {
-	if len(results) == 0 || text == "" {
-		return nil
+var searchCitationMarker = regexp.MustCompile(`\[S(?:[1-9]|10)\]`)
+
+const maxSearchAnnotations = 128
+
+// buildSearchAnnotations uses rune offsets in the exact rendered text.
+// Only markers for results transferred to the model acquire provenance.
+func buildSearchAnnotations(text string, results []SearchResultView) ([]map[string]any, *RouterError) {
+	if len(results) == 0 {
+		return nil, nil
 	}
-	runes := []rune(text)
-	// Map byte offsets of markers to rune indices via rune slice search.
-	// Markers are ASCII, so a simple string scan plus rune conversion is exact.
-	type span struct{ start, end, idx int }
-	var spans []span
-	for i := 0; i < len(results); i++ {
-		label := results[i].Label // "[S1]" form
-		searchFrom := 0
-		for {
-			pos := strings.Index(text[searchFrom:], label)
-			if pos < 0 {
-				break
-			}
-			absByte := searchFrom + pos
-			startRune := utf8.RuneCountInString(text[:absByte])
-			endRune := startRune + len([]rune(label))
-			// Bounds sanity: end must fit in rune length.
-			if endRune <= len(runes) {
-				spans = append(spans, span{start: startRune, end: endRune, idx: i})
-			}
-			searchFrom = absByte + len(label)
-			if searchFrom >= len(text) {
-				break
-			}
+	byLabel := make(map[string]SearchResultView, len(results))
+	for _, result := range results {
+		byLabel[result.Label] = result
+	}
+	var out []map[string]any
+	offset := 0
+	for text != "" {
+		span := searchCitationMarker.FindStringIndex(text)
+		if span == nil {
+			break
 		}
-	}
-	if len(spans) == 0 {
-		return nil
-	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].start == spans[j].start {
-			return spans[i].end < spans[j].end
+		offset += utf8.RuneCountInString(text[:span[0]])
+		marker := text[span[0]:span[1]]
+		end := offset + len(marker) // markers are ASCII
+		if result, known := byLabel[marker]; known {
+			if len(out) == maxSearchAnnotations {
+				return nil, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream exceeded the search citation bound"}
+			}
+			out = append(out, map[string]any{
+				"type": "url_citation", "start_index": offset, "end_index": end,
+				"url": result.URL, "title": result.Title,
+			})
 		}
-		return spans[i].start < spans[j].start
-	})
-	out := make([]map[string]any, 0, len(spans))
-	for _, sp := range spans {
-		r := results[sp.idx]
-		out = append(out, map[string]any{
-			"type": "url_citation", "start_index": sp.start, "end_index": sp.end,
-			"url": r.URL, "title": r.Title,
-		})
+		text, offset = text[span[1]:], end
 	}
-	return out
+	return out, nil
 }
 
 // RenderWebSearchCall prepends one completed web_search_call with a
@@ -508,7 +491,7 @@ func RenderWebSearchCall(query string, results []SearchResultView, includeSource
 	if includeSources {
 		srcs := make([]any, 0, len(results))
 		for _, r := range results {
-			srcs = append(srcs, map[string]any{"url": r.URL})
+			srcs = append(srcs, map[string]any{"type": "url", "url": r.URL})
 		}
 		action["sources"] = srcs
 	}

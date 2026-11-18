@@ -89,7 +89,7 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
 	}
-	query, callID, qerr := protocol.ExtractSearchQuery(resp1, plan.FuncName, lim)
+	query, call, qerr := protocol.ExtractSearchQuery(resp1, plan.FuncName, lim)
 	if qerr != nil {
 		// Ordinary model text returns without a search: one model round,
 		// source echo, public model, loss header, no web_search_call.
@@ -164,10 +164,9 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 
 	// Continuation: original assistant call plus its bounded tool result.
 	// Same provider credential/session/endpoint; further calls disabled.
-	argsObj, _ := json.Marshal(map[string]string{"query": query})
 	gen2 := &protocol.Generation{
 		Model:             gen.Model,
-		Messages:          appendSearchContinuationMessages(gen.Messages, callID, plan.FuncName, string(argsObj), toolContent),
+		Messages:          appendSearchContinuationMessages(gen.Messages, call, toolContent),
 		Tools:             []protocol.ToolDef{protocol.SearchContinuationTool()},
 		HasTools:          true,
 		Choice:            &protocol.ToolChoice{Mode: "none"},
@@ -277,19 +276,19 @@ func searchSourceChoiceRaw() json.RawMessage {
 	return json.RawMessage(`"auto"`)
 }
 
-func appendSearchContinuationMessages(base []protocol.Message, callID, funcName, argsJSON, toolContent string) []protocol.Message {
+func appendSearchContinuationMessages(base []protocol.Message, call protocol.ToolCallItem, toolContent string) []protocol.Message {
 	out := append([]protocol.Message(nil), base...)
 	out = append(out, protocol.Message{
 		Role: protocol.RoleAssistant,
 		ToolCalls: []protocol.ToolCall{{
-			ID:        callID,
-			Name:      funcName,
-			Arguments: json.RawMessage(argsJSON),
+			ID:        string(call.CallID),
+			Name:      call.Name,
+			Arguments: call.Arguments,
 		}},
 	})
 	out = append(out, protocol.Message{
 		Role:    protocol.RoleTool,
-		Results: []protocol.ToolResult{{CallID: callID, Content: toolContent}},
+		Results: []protocol.ToolResult{{CallID: string(call.CallID), Content: toolContent}},
 	})
 	return out
 }
