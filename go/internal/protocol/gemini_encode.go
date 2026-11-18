@@ -198,7 +198,7 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 	for i, m := range msgs {
 		switch m.Role {
 		case RoleSystem:
-			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
+			if len(m.ToolCalls) > 0 || len(m.Results) > 0 || len(m.Blocks) > 0 {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries tools on a system message", i)}
 			}
@@ -211,6 +211,26 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a user message", i)}
 			}
 			flushFR()
+			if len(m.Blocks) > 0 {
+				parts := make([]any, 0, len(m.Blocks))
+				for _, b := range m.Blocks {
+					if b.IsImage {
+						parts = append(parts, map[string]any{"inlineData": map[string]any{
+							"mimeType": b.Image.MIME, "data": b.Image.Data,
+						}})
+						continue
+					}
+					if b.Text != "" {
+						parts = append(parts, map[string]any{"text": b.Text})
+					}
+				}
+				if len(parts) == 0 {
+					return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+						Msg: fmt.Sprintf("'messages[%d]' carries no translatable content", i)}
+				}
+				contents = append(contents, map[string]any{"role": "user", "parts": parts})
+				break
+			}
 			var sb strings.Builder
 			for _, t := range m.Texts {
 				sb.WriteString(t.Text)
@@ -219,7 +239,7 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 				"role": "user", "parts": []any{map[string]any{"text": sb.String()}},
 			})
 		case RoleAssistant:
-			if len(m.Results) > 0 {
+			if len(m.Results) > 0 || len(m.Blocks) > 0 {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries tool results on an assistant message", i)}
 			}
@@ -266,7 +286,7 @@ func c2gEncodeContents(msgs []Message) ([]any, map[string]any, *RouterError) {
 			}
 			contents = append(contents, map[string]any{"role": "model", "parts": parts})
 		case RoleTool:
-			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 {
+			if len(m.Texts) > 0 || len(m.ToolCalls) > 0 || len(m.Blocks) > 0 {
 				return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: fmt.Sprintf("'messages[%d]' carries non-result state on a tool message", i)}
 			}

@@ -1055,18 +1055,30 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 					Msg: "'messages.content' must be a string, array or null"}
 			}
+			var ordered []ContentBlock
+			hasImage := false
 			for bi, b := range blocks {
 				if b == nil {
 					return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
 						Msg: "'messages.content' must contain content block objects"}
 				}
-				t, rerr := decodeChatContentBlock(i, bi, b, m.Role, lose)
+				t, img, rerr := decodeChatContentBlock(i, bi, b, m.Role, lose, lim, dest)
 				if rerr != nil {
 					return nil, rerr
 				}
 				if t != nil {
 					m.Texts = append(m.Texts, *t)
+					if t.Text != "" {
+						ordered = append(ordered, ContentBlock{Text: t.Text})
+					}
 				}
+				if img != nil {
+					hasImage = true
+					ordered = append(ordered, *img)
+				}
+			}
+			if hasImage && m.Role == RoleUser {
+				m.Blocks = ordered
 			}
 		}
 	}
@@ -1124,12 +1136,12 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 	return m, nil
 }
 
-func decodeChatContentBlock(mi, bi int, b map[string]json.RawMessage, role Role, lose func(string, string)) (*TextContent, *RouterError) {
+func decodeChatContentBlock(mi, bi int, b map[string]json.RawMessage, role Role, lose func(string, string), lim Limits, dest chatDest) (*TextContent, *ContentBlock, *RouterError) {
 	prefix := fmt.Sprintf("messages[%d].content[%d]", mi, bi)
 	var typ string
 	if raw, ok := b["type"]; ok && !isNull(raw) {
 		if err := json.Unmarshal(raw, &typ); err != nil {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
 		}
 	}
@@ -1137,7 +1149,7 @@ func decodeChatContentBlock(mi, bi int, b map[string]json.RawMessage, role Role,
 		switch k {
 		case "type", "text", "image_url", "input_audio", "file", "refusal":
 		default:
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+"."+k)}
 		}
 	}
@@ -1148,53 +1160,113 @@ func decodeChatContentBlock(mi, bi int, b map[string]json.RawMessage, role Role,
 	case "text":
 		raw, ok := b["text"]
 		if !ok || isNull(raw) {
-			return nil, invalid("'messages.content' text blocks require a string 'text'")
+			return nil, nil, invalid("'messages.content' text blocks require a string 'text'")
 		}
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
 			// Structured text parts have no reviewed mapping: refuse.
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+			return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 				Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".text")}
 		}
 		if s == "" && role != RoleUser {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return &TextContent{Text: s}, nil
+		return &TextContent{Text: s}, nil, nil
 	case "refusal":
 		// Refusal text is assistant text; it has an exact representation.
 		raw, ok := b["refusal"]
 		if !ok || isNull(raw) {
-			return nil, invalid("'messages.content' refusal blocks require a string 'refusal'")
+			return nil, nil, invalid("'messages.content' refusal blocks require a string 'refusal'")
 		}
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, invalid("'messages.content' refusal blocks require a string 'refusal'")
+			return nil, nil, invalid("'messages.content' refusal blocks require a string 'refusal'")
 		}
 		if s == "" {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return &TextContent{Text: s}, nil
+		return &TextContent{Text: s}, nil, nil
 	case "image_url":
 		if rerr := validateMediaBlock(prefix, b, "image_url", map[string]bool{"url": true, "detail": true}); rerr != nil {
-			return nil, rerr
+			return nil, nil, rerr
+		}
+		if dest == chatDestGemini && role == RoleUser {
+			return decodeChatImageURLForGemini(prefix, b, lose, lim)
 		}
 		lose(prefix+"."+typ, "no reviewed bridge mapping")
-		return nil, nil
+		return nil, nil, nil
 	case "input_audio":
 		if rerr := validateMediaBlock(prefix, b, "input_audio", map[string]bool{"data": true, "format": true}); rerr != nil {
-			return nil, rerr
+			return nil, nil, rerr
 		}
 		lose(prefix+"."+typ, "no reviewed bridge mapping")
-		return nil, nil
+		return nil, nil, nil
 	case "file":
 		// The file-block schema varies by harness and is not reviewed:
 		// refuse rather than silently drop it.
-		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("messages[%d].content[%d].file requires a same-protocol route", mi, bi)}
 	default:
-		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("Unsupported or invalid request field for translation: %q", prefix+".type")}
 	}
+}
+
+// decodeChatImageURLForGemini bridges one user-role Chat image_url block to
+// a Gemini inlineData image, preserving order via ContentBlock. It reuses
+// the shared neutral MIME allowlist and base64 canonicalization (media_image.go),
+// so the finite PNG/JPEG/WebP/GIF policy matches the Gemini->Chat direction
+// exactly. No URI is fetched and no pixels are decoded.
+//
+//   - data: URLs with a listed MIME bridge with exact bytes (lowercased MIME,
+//     standard padded base64).
+//   - Remote http(s) URLs keep the existing reviewed loss
+//     (messages[i].content[j].image_url, "no reviewed bridge mapping"), never
+//     fetched.
+//   - Well-formed but unlisted data-URL MIMEs are a diagnosed media loss,
+//     never a silent drop.
+//   - Malformed shape (bad MIME syntax, missing ;base64, empty/invalid or
+//     unbounded base64) is 400 pre-I/O in both modes.
+//   - detail "auto"/absent is exact; any other explicit detail has no Gemini
+//     equivalent and is diagnosed as a dropped loss while the image still
+//     bridges (strict refuses pre-I/O, lossy bridges with a header).
+func decodeChatImageURLForGemini(prefix string, b map[string]json.RawMessage, lose func(string, string), lim Limits) (*TextContent, *ContentBlock, *RouterError) {
+	raw := b["image_url"]
+	var urlStr, detail string
+	hasDetail := false
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		urlStr = s
+	} else {
+		var obj map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &obj)
+		_ = json.Unmarshal(obj["url"], &urlStr)
+		if dRaw, ok := obj["detail"]; ok && !isNull(dRaw) {
+			_ = json.Unmarshal(dRaw, &detail)
+			hasDetail = true
+		}
+	}
+	if hasDetail && detail != "auto" {
+		lose(prefix+".image_url.detail", "image detail has no Gemini equivalent")
+	}
+	mime, data, isData, malformed := SplitImageDataURL(urlStr)
+	if !isData {
+		lose(prefix+".image_url", "no reviewed bridge mapping")
+		return nil, nil, nil
+	}
+	if malformed {
+		return nil, nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
+			Msg: fmt.Sprintf("'%s.image_url.url' must be a base64 data URL", prefix)}
+	}
+	img, supported, rerr := ValidateImagePayload(prefix+".image_url", "url", mime, data, lim)
+	if rerr != nil {
+		return nil, nil, rerr
+	}
+	if !supported {
+		lose(prefix+".image_url", fmt.Sprintf("media type '%s' has no established equivalent on this destination", strings.ToLower(mime)))
+		return nil, nil, nil
+	}
+	return nil, &ContentBlock{IsImage: true, Image: *img}, nil
 }
 
 // validateMediaBlock checks a reviewed media wrapper: the member must be a

@@ -28,21 +28,10 @@
 package protocol
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 )
-
-var gdecImageAllow = map[string]bool{
-	"image/png":  true,
-	"image/jpeg": true,
-	"image/webp": true,
-	"image/gif":  true,
-}
-
-var gdecMIME = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$`)
 
 // gdecValidateInlineImage validates inlineData before loss policy or I/O.
 // A nil image with no error is a well-formed but unsupported media type.
@@ -70,17 +59,17 @@ func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (imag
 	if err := json.Unmarshal(dataRaw, &data); err != nil || data == "" {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' must be a non-empty string", path))
 	}
-	if !gdecMIME.MatchString(mime) {
+	if !imageMIME.MatchString(mime) {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.mimeType' must be a media type", path))
 	}
 	if len(data) > lim.MaxArgsChars {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
 	}
-	data, valid := canonicalGeminiBase64(data)
+	canon, valid := CanonicalImageBase64(data)
 	if !valid {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' must be base64", path))
 	}
-	if len(data) > lim.MaxArgsChars {
+	if len(canon) > lim.MaxArgsChars {
 		return nil, false, bad(fmt.Sprintf("'%s.inlineData.data' exceeds the size bound", path))
 	}
 	if display, present := obj["displayName"]; present && !isNull(display) {
@@ -90,30 +79,8 @@ func gdecValidateInlineImage(path string, raw json.RawMessage, lim Limits) (imag
 		named = true
 	}
 	lower := strings.ToLower(mime)
-	if !gdecImageAllow[lower] {
+	if !imageAllow[lower] {
 		return nil, named, nil
 	}
-	return &ImageContent{MIME: lower, Data: data}, named, nil
-}
-
-// ProtoJSON bytes can use padded or unpadded standard or URL-safe base64.
-// Chat data URLs use standard padded base64.
-// https://protobuf.dev/programming-guides/json/
-// https://www.rfc-editor.org/rfc/rfc2397
-func canonicalGeminiBase64(data string) (string, bool) {
-	if data == "" || strings.ContainsAny(data, "\r\n") {
-		return "", false
-	}
-	encoding := base64.StdEncoding
-	if strings.ContainsAny(data, "-_") {
-		encoding = base64.URLEncoding
-	}
-	if !strings.ContainsRune(data, '=') {
-		encoding = encoding.WithPadding(base64.NoPadding)
-	}
-	decoded, err := encoding.Strict().DecodeString(data)
-	if err != nil {
-		return "", false
-	}
-	return base64.StdEncoding.EncodeToString(decoded), true
+	return &ImageContent{MIME: lower, Data: canon}, named, nil
 }
