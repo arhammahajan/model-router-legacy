@@ -243,3 +243,14 @@ func TranslateChatJSONToResponses(raw []byte, publicModel string, lim Limits) ([
 	}
 	return EncodeResponsesResponse(resp, publicModel)
 }
+
+// TranslateChatJSONToResponsesWithPolicy converts one Chat response
+// with narrow private-reasoning policy: allowPrivateDrop drops
+// substantive reasoning_content, false keeps the strict 502.
+func TranslateChatJSONToResponsesWithPolicy(raw []byte, publicModel string, lim Limits, allowPrivateDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeChatResponseWithPolicy(raw, lim, allowPrivateDrop)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return EncodeResponsesResponse(resp, publicModel)
+}

@@ -23,6 +23,10 @@ import (
 type ChatToGeminiSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops substantive provider-private
+	// delta.reasoning_content (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Chat SSE from r and writes Gemini SSE frames to w,
@@ -34,7 +38,7 @@ type ChatToGeminiSSETranslator struct {
 // A downstream write failure stops upstream reads immediately.
 func (t *ChatToGeminiSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewChatStreamDecoder(t.Limits)
+	dec := NewChatStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, true)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
 }

@@ -193,3 +193,14 @@ func TranslateChatJSONToAnthropic(raw []byte, publicModel string, lim Limits) ([
 	}
 	return EncodeAnthropicResponse(resp, publicModel)
 }
+
+// TranslateChatJSONToAnthropicWithPolicy converts one Chat response
+// with narrow private-reasoning policy: allowPrivateDrop drops
+// substantive reasoning_content, false keeps the strict 502.
+func TranslateChatJSONToAnthropicWithPolicy(raw []byte, publicModel string, lim Limits, allowPrivateDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeChatResponseWithPolicy(raw, lim, allowPrivateDrop)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return EncodeAnthropicResponse(resp, publicModel)
+}

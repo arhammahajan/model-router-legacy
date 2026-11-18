@@ -25,6 +25,10 @@ import (
 type ChatToGeminiJSONArrayTranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops substantive provider-private
+	// delta.reasoning_content (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Chat SSE from r and writes the incremental JSON array to
@@ -36,7 +40,7 @@ type ChatToGeminiJSONArrayTranslator struct {
 // error with no success marker and no closing `]`.
 func (t *ChatToGeminiJSONArrayTranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewChatStreamDecoder(t.Limits)
+	dec := NewChatStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewGeminiEventEncoder(t.PublicModel, t.Limits, false)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
 }

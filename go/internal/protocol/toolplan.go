@@ -299,7 +299,14 @@ func (p *ToolPlan) RestoreResponse(resp Response, lim Limits) (Response, *Router
 // Responses envelope. A nil/empty plan behaves exactly like
 // TranslateChatJSONToResponses.
 func TranslateChatJSONToResponsesWithPlan(raw []byte, publicModel string, lim Limits, plan *ToolPlan) ([]byte, *RouterError) {
-	resp, rerr := DecodeChatResponse(raw, lim)
+	return TranslateChatJSONToResponsesWithPlanAndPolicy(raw, publicModel, lim, plan, false)
+}
+
+// TranslateChatJSONToResponsesWithPlanAndPolicy decodes one Chat
+// response with narrow private-reasoning policy (allowPrivateDrop drops
+// substantive reasoning_content) and renders the Responses envelope.
+func TranslateChatJSONToResponsesWithPlanAndPolicy(raw []byte, publicModel string, lim Limits, plan *ToolPlan, allowPrivateDrop bool) ([]byte, *RouterError) {
+	resp, rerr := DecodeChatResponseWithPolicy(raw, lim, allowPrivateDrop)
 	if rerr != nil {
 		return nil, rerr
 	}

@@ -48,7 +48,24 @@ type chatUsageBuckets struct {
 // unmapped nonzero accounting fail closed here for every target.
 // Known target-divergent features (refusal text, malformed tool calls,
 // text accounting) are carried as IR provenance for CheckRepresentable.
+//
+// Strict default: substantive provider-private reasoning_content fails
+// closed with a value-free path; absent/null/empty decodes exactly.
+// Use DecodeChatResponseWithPolicy with allowPrivateDrop for the lossy
+// compatibility drop (documented in response_chat_reasoning.go).
 func DecodeChatResponse(raw []byte, lim Limits) (Response, *RouterError) {
+	return decodeChatResponse(raw, lim, false)
+}
+
+// DecodeChatResponseWithPolicy parses one Chat complete response with
+// narrow private-reasoning policy: allowPrivateDrop drops substantive
+// reasoning_content, false keeps the strict 502. Absent/null/empty is
+// exact in both modes; malformed is 502 in both modes.
+func DecodeChatResponseWithPolicy(raw []byte, lim Limits, allowPrivateDrop bool) (Response, *RouterError) {
+	return decodeChatResponse(raw, lim, allowPrivateDrop)
+}
+
+func decodeChatResponse(raw []byte, lim Limits, allowPrivateDrop bool) (Response, *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	obj, rerr := chatResponseObject(raw, map[string]bool{
 		"id": true, "object": true, "created": true, "model": true,
@@ -97,7 +114,7 @@ func DecodeChatResponse(raw []byte, lim Limits) (Response, *RouterError) {
 		// any target; all three former decoders failed these closed.
 		return Response{}, &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned multiple choices with no representation"}
 	}
-	text, refusal, calls, malformed, rerr := decodeChatAssistantMessage(choices[0], lim)
+	text, refusal, calls, malformed, rerr := decodeChatAssistantMessageWithPolicy(choices[0], lim, allowPrivateDrop)
 	if rerr != nil {
 		return Response{}, rerr
 	}
@@ -207,6 +224,15 @@ func decodeChatFinish(choiceRaw json.RawMessage) (Finish, *RouterError) {
 // MALFORMED_FUNCTION_CALL, Anthropic/Responses refuse), so they are
 // carried as provenance, never silently dropped nor failed here.
 func decodeChatAssistantMessage(choiceRaw json.RawMessage, lim Limits) (text, refusal string, calls []ResponseItem, malformed int, rerr *RouterError) {
+	return decodeChatAssistantMessageWithPolicy(choiceRaw, lim, false)
+}
+
+// decodeChatAssistantMessageWithPolicy validates one Chat assistant
+// message with narrow private-reasoning policy. reasoning_content is
+// provider-private: absent/null/"" is exact, malformed is 502 in both
+// modes, substantive is strict-502 unless allowPrivateDrop drops it.
+// Dropped bytes never become text, refusal, or tool state.
+func decodeChatAssistantMessageWithPolicy(choiceRaw json.RawMessage, lim Limits, allowPrivateDrop bool) (text, refusal string, calls []ResponseItem, malformed int, rerr *RouterError) {
 	bad := &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream returned an invalid response"}
 	unrep := func(what string) *RouterError {
 		return &RouterError{Status: 502, Code: CodeUpstreamBad,
@@ -234,6 +260,7 @@ func decodeChatAssistantMessage(choiceRaw json.RawMessage, lim Limits) (text, re
 	msg, rerr := chatResponseObject(rawMsg, map[string]bool{
 		"role": true, "content": true, "tool_calls": true, "refusal": true,
 		"audio": true, "function_call": true, "annotations": true, "name": true,
+		"reasoning_content": true,
 	}, "response.choices[0].message")
 	if rerr != nil {
 		return "", "", nil, 0, rerr
@@ -259,6 +286,17 @@ func decodeChatAssistantMessage(choiceRaw json.RawMessage, lim Limits) (text, re
 		if err := json.Unmarshal(rawAnn, &anns); err != nil || len(anns) > 0 {
 			return "", "", nil, 0, unrep("response.choices[0].message.annotations")
 		}
+	}
+	if rawRC, ok := msg["reasoning_content"]; ok && !isNull(rawRC) {
+		_, nonempty, rerr := validateChatReasoningContent(rawRC, "response.choices[0].message.reasoning_content")
+		if rerr != nil {
+			return "", "", nil, 0, rerr
+		}
+		if nonempty && !allowPrivateDrop {
+			return "", "", nil, 0, unrep("response.choices[0].message.reasoning_content")
+		}
+		// Empty string is exact; substantive is dropped when allowed.
+		// Never projected to text, never retained.
 	}
 	if rawC, ok := msg["content"]; ok && !isNull(rawC) {
 		var s string

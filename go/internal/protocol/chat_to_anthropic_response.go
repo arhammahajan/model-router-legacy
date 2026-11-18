@@ -37,6 +37,10 @@ func newAnthropicMessageID() string {
 type ChatToAnthropicSSETranslator struct {
 	PublicModel string
 	Limits      Limits
+	// AllowPrivateReasoningDrop drops substantive provider-private
+	// delta.reasoning_content (lossy compatibility). False keeps the
+	// strict 502. Absent/null/empty is exact in both modes.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Chat SSE from r and writes Anthropic SSE events to w,
@@ -44,7 +48,7 @@ type ChatToAnthropicSSETranslator struct {
 // truncation behavior.
 func (t *ChatToAnthropicSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	dec := NewChatStreamDecoder(t.Limits)
+	dec := NewChatStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	enc := NewAnthropicEventEncoder(t.PublicModel, t.Limits)
 	return TranslateStream(frames, dec, enc, w, flush, t.Limits, DialectChat)
 }

@@ -86,6 +86,10 @@ import (
 // with NewSSEFrameReader and TranslateStream.
 type ChatStreamDecoder struct {
 	lim Limits
+	// allowPrivateDrop drops substantive provider-private
+	// delta.reasoning_content (lossy compatibility). False keeps the
+	// strict 502. Absent/null/empty is exact in both modes.
+	allowPrivateDrop bool
 
 	started bool
 	respID  string
@@ -114,9 +118,16 @@ type ChatStreamDecoder struct {
 }
 
 // NewChatStreamDecoder creates the Chat source stream decoder for one
-// generation.
+// generation (strict: substantive delta.reasoning_content is 502).
 func NewChatStreamDecoder(lim Limits) *ChatStreamDecoder {
 	return &ChatStreamDecoder{lim: lim, slots: map[int]*chatStreamSlot{}}
+}
+
+// NewChatStreamDecoderWithPolicy creates the Chat source stream decoder
+// with narrow private-reasoning policy: allowPrivateDrop drops
+// substantive delta.reasoning_content, false keeps the strict 502.
+func NewChatStreamDecoderWithPolicy(lim Limits, allowPrivateDrop bool) *ChatStreamDecoder {
+	return &ChatStreamDecoder{lim: lim, allowPrivateDrop: allowPrivateDrop, slots: map[int]*chatStreamSlot{}}
 }
 
 // DecodeFrame decodes one typed SSE frame into semantic events in wire
@@ -429,7 +440,7 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 	}
 	delta, rerr := chatStreamObject(rawDelta, "chunk.choices[0].delta", map[string]bool{
 		"role": true, "content": true, "tool_calls": true, "refusal": true,
-		"function_call": true, "audio": true,
+		"function_call": true, "audio": true, "reasoning_content": true,
 	})
 	if rerr != nil {
 		return nil, rerr
@@ -455,10 +466,27 @@ func (d *ChatStreamDecoder) handleChoice(raw json.RawMessage) ([]ResponseEvent, 
 	if rawAudio, ok := delta["audio"]; ok && !isNull(rawAudio) {
 		return nil, chatStreamUnrep("chunk.choices[0].delta.audio")
 	}
+	// Provider-private reasoning: absent/null/empty is exact and emits
+	// nothing; substantive is strict-502 unless the policy drop applies.
+	// Dropped bytes never become TextFragment and never affect finish.
+	reasoningNonempty := false
+	if rawRC, ok := delta["reasoning_content"]; ok && !isNull(rawRC) {
+		_, nonempty, rerr := validateChatReasoningContent(rawRC, "chunk.choices[0].delta.reasoning_content")
+		if rerr != nil {
+			return nil, rerr
+		}
+		reasoningNonempty = nonempty
+		if nonempty && !d.allowPrivateDrop {
+			return nil, chatStreamUnrep("chunk.choices[0].delta.reasoning_content")
+		}
+	}
 	var evs []ResponseEvent
 	if d.sawFinish {
 		// Terminal content is closed: only empty deltas may follow; usage
 		// arrives in its own chunk.
+		if reasoningNonempty {
+			return nil, chatStreamBad()
+		}
 		for _, k := range []string{"content", "tool_calls"} {
 			rawV, ok := delta[k]
 			if !ok || isNull(rawV) {

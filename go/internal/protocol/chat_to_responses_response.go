@@ -73,6 +73,10 @@ type ChatToResponsesSSETranslator struct {
 	// Plan restores Responses namespace identities on tool blocks. Nil or
 	// empty restores nothing; native streams stay raw.
 	Plan *ToolPlan
+	// AllowPrivateReasoningDrop drops substantive provider-private
+	// delta.reasoning_content (lossy compatibility). False keeps the
+	// strict 502.
+	AllowPrivateReasoningDrop bool
 }
 
 // Translate reads Chat SSE from r and writes Responses SSE events to w,
@@ -85,7 +89,7 @@ type ChatToResponsesSSETranslator struct {
 // unrepresentable event is an error with no synthetic success marker.
 func (t *ChatToResponsesSSETranslator) Translate(r io.Reader, w io.Writer, flush func()) *RouterError {
 	frames := NewSSEFrameReader(r, t.Limits)
-	var dec StreamDecoder = NewChatStreamDecoder(t.Limits)
+	var dec StreamDecoder = NewChatStreamDecoderWithPolicy(t.Limits, t.AllowPrivateReasoningDrop)
 	if t.Plan != nil {
 		dec = t.Plan.WrapDecoder(dec, t.Limits)
 	}
