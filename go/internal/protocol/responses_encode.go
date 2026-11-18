@@ -169,20 +169,12 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 			return nil, &RouterError{Status: 500, Code: "encoding_error", Msg: "Ordered media requires a user message"}
 		}
 		switch m.Role {
-		case RoleSystem, RoleUser:
+		case RoleSystem, RoleDeveloper, RoleUser:
 			if len(m.ToolCalls) > 0 || len(m.Results) > 0 {
-				role := "system"
-				if m.Role == RoleUser {
-					role = "user"
-				}
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,
-					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a %s message", i, role)}
+					Msg: fmt.Sprintf("'messages[%d]' carries tool state on a %s message", i, m.Role)}
 			}
 			parts := make([]any, 0, len(m.Texts))
-			role := "system"
-			if m.Role == RoleUser {
-				role = "user"
-			}
 			if len(m.Blocks) > 0 {
 				for _, b := range m.Blocks {
 					switch b.Kind {
@@ -203,7 +195,7 @@ func rencBuildInput(gen *Generation) ([]any, *RouterError) {
 					parts = append(parts, map[string]any{"type": "input_text", "text": t.Text})
 				}
 			}
-			out = append(out, map[string]any{"role": role, "content": parts})
+			out = append(out, map[string]any{"role": m.Role, "content": parts})
 		case RoleAssistant:
 			if len(m.Results) > 0 {
 				return nil, &RouterError{Status: 400, Code: CodeInvalidRequest,

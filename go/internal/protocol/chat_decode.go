@@ -1024,12 +1024,12 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 	case "tool":
 		m.Role = RoleTool
 	case "developer":
-		if dest != chatDestAnthropic {
-			return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
-				Msg: fmt.Sprintf("messages[%d].role %q requires a same-protocol route", i, role)}
+		if dest == chatDestResponses {
+			m.Role = RoleDeveloper
+		} else {
+			m.Role = RoleSystem
+			lose(fmt.Sprintf("messages[%d].role", i), "target system instructions cannot preserve developer role precedence", true)
 		}
-		m.Role = RoleSystem
-		lose(fmt.Sprintf("messages[%d].role", i), "Anthropic system instructions cannot preserve developer role precedence", true)
 	case "function":
 		return nil, &RouterError{Status: 400, Code: CodeInvalidGeneration,
 			Msg: fmt.Sprintf("messages[%d].role %q requires a same-protocol route", i, role)}
@@ -1052,7 +1052,7 @@ func decodeChatMessage(i int, item map[string]json.RawMessage, lose func(string,
 	if rawC, ok := item["content"]; ok && !isNull(rawC) {
 		var s string
 		if err := json.Unmarshal(rawC, &s); err == nil {
-			if s != "" || m.Role == RoleUser || m.Role == RoleSystem {
+			if s != "" || m.Role == RoleUser || m.Role == RoleSystem || m.Role == RoleDeveloper {
 				m.Texts = append(m.Texts, TextContent{Text: s})
 			} else if m.Role == RoleAssistant && s != "" {
 				m.Texts = append(m.Texts, TextContent{Text: s})

@@ -86,7 +86,7 @@ func TestCFRRejectsUnknownAndMalformed(t *testing.T) {
 	must400(`{"model":"m","messages":[],"nonsense_field":1}`)
 	must400(`{"model":"m","messages":[],"metadata":{"a":"b"}}`)
 	must400(`{"model":"m","messages":[{"role":"user","content":"hi"}],"seed":"7"}`)
-	must400(`{"model":"m","messages":[{"role":"developer","content":"hi"}]}`)
+	must400(`{"model":"m","messages":[{"role":"developer","content":42}]}`)
 	must400(`{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"a":1}}]}]}`)
 	// Well-formed unmapped controls are losses, not errors.
 	_, losses := mustDecodeForResponses(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"seed":7,"stop":"END"}`)

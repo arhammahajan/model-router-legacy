@@ -260,8 +260,8 @@ func TestC2GMalformedAndUnknown(t *testing.T) {
 	if rerr := c2gDecodeErr(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":{"a":1}}`); rerr.Status != 400 {
 		t.Fatalf("metadata must require same-protocol route, got %v", rerr)
 	}
-	if rerr := c2gDecodeErr(t, `{"model":"m","messages":[{"role":"developer","content":"hi"}]}`); rerr.Status != 400 {
-		t.Fatalf("developer role must be 400, got %v", rerr)
+	if rerr := c2gDecodeErr(t, `{"model":"m","messages":[{"role":"developer","content":42}]}`); rerr.Status != 400 {
+		t.Fatalf("malformed developer content must be 400, got %v", rerr)
 	}
 	// Null store/metadata mean absent.
 	if _, losses := c2gDecode(t, `{"model":"m","messages":[{"role":"user","content":"hi"}],"store":null,"metadata":null}`); len(losses) != 0 {
