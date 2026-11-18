@@ -47,7 +47,12 @@ async function discover(signal?: AbortSignal): Promise<any[]> {
   return (body.data ?? []).map((m) => {
     const md = m.metadata ?? {};
     const caps = md.router ?? {};
-    const dialect: string = md.dialect ?? "openai-chat";
+    const native = caps.protocols?.native ?? {};
+    const configuredDialect = Object.keys(native).find((key) => {
+      const fact = native[key];
+      return fact.value === true && fact.kind === "configured" && fact.source === "routing.dialect";
+    });
+    const dialect: string = md.dialect ?? configuredDialect ?? "openai-chat";
     const isLlama = !!md.llama_cpp;
     const isStrata = md.engine === "strata";
     const name = m.display_name ?? md.display_name ?? (isLlama && !isStrata ? `${m.id} (llama.cpp)` : m.id);
