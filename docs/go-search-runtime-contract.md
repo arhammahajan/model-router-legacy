@@ -87,7 +87,8 @@ or generation slot. Keep the adapter confined to search HTTP and wire validation
    indices in the actual emitted text and URL/title from the result record.
    Unknown markers and model-written URLs never create annotations.
 
-A normal no-call first response accounts for one model round. A search response
+A normal no-call first response accounts for one model round and must remain
+within the requested output budget. A search response
 accounts for two model rounds and at most one backend call. With streaming, the
 first model round still requests a complete response. A search triggers an SSE
 continuation with terminal usage requested from the model.

@@ -98,6 +98,10 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 		// Ordinary model text returns without a search: one model round,
 		// source echo, public model, loss header, no web_search_call.
 		if isSearchNoCall(resp1) {
+			if rerr := protocol.CheckSearchOutputBudget(resp1.Usage, gen.MaxTokens); rerr != nil {
+				s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+				return true, rerr.Status
+			}
 			if gen.Stream {
 				// Streaming no-call renders the already-decoded complete
 				// typed first answer via typed events through the
@@ -246,9 +250,9 @@ func (s *Server) maybeServeResponsesSearch(w http.ResponseWriter, r *http.Reques
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
 		return true, rerr.Status
 	}
-	if gen.MaxTokens != nil && (agg.Completion == nil || *agg.Completion > *gen.MaxTokens) {
-		s.writeIngressError(w, config.DialectOpenAIResponses, protocol.RouterError{Status: 502, Code: protocol.CodeUpstreamBad, Msg: "Upstream exceeded the search generation budget"})
-		return true, 502
+	if rerr := protocol.CheckSearchOutputBudget(agg, gen.MaxTokens); rerr != nil {
+		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)
+		return true, rerr.Status
 	}
 	respFinal := resp2
 	respFinal.Usage = agg

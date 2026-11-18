@@ -6,9 +6,30 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestSearchNoCallRespectsOutputBudget(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprint(stream), func(t *testing.T) {
+			h := newSearchHarness(t, searchTestCfg(t))
+			h.chatHandler = func(_ int, w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(chatCompletionText("over cap", 7, 3)))
+			}
+			body := fmt.Sprintf(`{"model":"search-bound","input":"Hi","tools":[{"type":"web_search_preview"}],"stream":%t,"max_output_tokens":2}`, stream)
+			status, headers, reply := postSearch(t, h.router.URL+"/v1/responses", body, nil)
+			if status != http.StatusBadGateway || strings.HasPrefix(headers.Get("Content-Type"), "text/event-stream") {
+				t.Fatalf("uncalled search above cap must fail before commitment: %d %s", status, reply)
+			}
+			if h.chatCalls != 1 || atomic.LoadInt64(&h.searchCalls) != 0 {
+				t.Fatal("no-call branch must use only one model request")
+			}
+		})
+	}
+}
 
 func TestSearchStreamDeliversBeforeUpstreamTerminalAndClosesOnDone(t *testing.T) {
 	h := newSearchHarness(t, searchTestCfg(t))

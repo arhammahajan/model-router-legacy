@@ -475,8 +475,8 @@ func (e *ResponsesEventEncoder) encodeUsage(v UsageEvent) *EncodeError {
 	if rerr != nil {
 		return &EncodeError{Err: rerr, WriteFailed: false}
 	}
-	if e.search.budget != nil && *agg.Completion > *e.search.budget {
-		return &EncodeError{Err: &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream exceeded the search generation budget"}, WriteFailed: false}
+	if rerr := CheckSearchOutputBudget(agg, e.search.budget); rerr != nil {
+		return &EncodeError{Err: rerr}
 	}
 	e.usage = &agg
 	return nil

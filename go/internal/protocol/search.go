@@ -427,6 +427,14 @@ func AddSearchUsage(a, b ResponseUsage) (ResponseUsage, *RouterError) {
 	return out, nil
 }
 
+// CheckSearchOutputBudget applies the source's output limit to final usage.
+func CheckSearchOutputBudget(usage ResponseUsage, budget *int) *RouterError {
+	if budget == nil || usage.Completion != nil && *usage.Completion <= *budget {
+		return nil
+	}
+	return &RouterError{Status: 502, Code: CodeUpstreamBad, Msg: "Upstream exceeded the search generation budget"}
+}
+
 // SubtractBudget subtracts authoritative first-round output usage from the
 // request output budget. Exhausted or unrepresentable accounting fails.
 func SubtractBudget(budget, used int) (int, *RouterError) {

@@ -55,11 +55,12 @@ in `todo.md`; the current work is tracked here and in
   Twenty-six HTTP cases cover native forwarding and strict and lossy pre-I/O
   refusal for eight tool contracts, plus translated refusal for an unknown
   editor version. [Tool matrix](../docs/g9-g10-tool-boundary-matrix.md)
-- [ ] Implement one explicitly bound search backend, bounded continuation,
+- [x] Implement one explicitly bound search backend, bounded continuation,
   usage aggregation, real-result provenance and source-facing streaming.
   Both reply modes pass fake-service tests for binding, continuation, usage,
   and citations. The streamed path also proves early delivery and upstream
-  closure after the terminal marker. Independent stream review is in progress.
+  closure after the terminal marker. Independent review covers deadline expiry,
+  invalid first events, and a valid empty final answer.
 
 ## Release and acceptance
 
