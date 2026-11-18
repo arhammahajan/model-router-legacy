@@ -35,6 +35,9 @@ import (
 // error.
 func (s *Server) serveResponsesTranslated(w http.ResponseWriter, r *http.Request, p *config.Provider, model *config.Model, body []byte, sess router.Session, snap *router.Snapshot) int {
 	lim := protocol.DefaultLimits()
+	if handled, status := s.maybeServeResponsesSearch(w, r, p, model, body, sess, snap); handled {
+		return status
+	}
 	gen, losses, rerr := protocol.DecodeResponsesRequest(body, lim)
 	if rerr != nil {
 		s.writeIngressError(w, config.DialectOpenAIResponses, *rerr)

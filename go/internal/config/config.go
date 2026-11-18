@@ -177,6 +177,8 @@ type Config struct {
 	// closed typed facts; the snapshot deep-copies this table at build so
 	// later config mutation cannot alter pinned snapshots.
 	CapabilityOverrides map[string]capability.Overrides
+	// Search is nil when [search] is absent: no search vertical, no overhead.
+	Search *SearchConfig
 	// modelIndex resolves public name or alias -> model entry.
 	modelIndex map[string]*Model
 }
@@ -408,7 +410,7 @@ func isReservedSessionHeader(name, sessionHeader string) bool {
 // --- top-level build ---
 
 func buildConfig(doc map[string]any) (*Config, error) {
-	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true, "discovery_cache": true, "capabilities": true}
+	topKeys := map[string]bool{"server": true, "retry": true, "providers": true, "models": true, "catalog": true, "llama_cpp": true, "discovery_cache": true, "capabilities": true, "search": true}
 	for k := range doc {
 		if !topKeys[k] {
 			return nil, fmt.Errorf("unsupported table [%s] in this build (%s)", k, migrationHint(k))
@@ -533,6 +535,18 @@ func buildConfig(doc map[string]any) (*Config, error) {
 		return nil, err
 	}
 	cfg.CapabilityOverrides = overrides
+	// search (optional; absent means disabled).
+	if raw, ok := doc["search"]; ok {
+		tab, ok := asTable(raw)
+		if !ok {
+			return nil, fmt.Errorf("search: must be a table")
+		}
+		sc, err := fillSearch(tab, cfg.Providers, cfg.Models)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Search = sc
+	}
 	cfg.modelIndex = map[string]*Model{}
 	for i := range cfg.Models {
 		m := &cfg.Models[i]
