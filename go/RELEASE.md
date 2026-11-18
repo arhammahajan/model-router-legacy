@@ -35,8 +35,9 @@ the configuration to a separate private TOML or JSON file. Convert YAML and
 replace SDK-only provider options with the documented portable settings. The
 [configuration reference](README.md) lists accepted options and route behavior.
 Use `--no-default-env` with an explicit `--env-file` when staging requires an
-isolated credential set. Keep ingress keys separate from provider credentials,
-and omit ingress keys on routes that require keyless bearer session compatibility.
+isolated credential set. Keep ingress keys separate from provider credentials.
+Keyless bearer session compatibility requires a configuration with zero
+effective ingress keys.
 
 If you enable `[discovery_cache]`, give Go its own cache path before starting
 either the readiness check or the listener. Keep the Python cache path in the
