@@ -143,6 +143,19 @@ func TestAnthropicStreamStopDetailsStart(t *testing.T) {
 	})
 }
 
+func TestAnthropicStreamContainerEcho(t *testing.T) {
+	frames := []Frame{
+		asFr("message_start", asStartData(asMinMsg(`"m1"`, `{"input_tokens":9}`))),
+		asFr("message_delta", asMsgDelta(`{"stop_reason":"end_turn","container":null}`, `{"output_tokens":1}`)),
+		asFr("message_stop", `{"type":"message_stop"}`),
+	}
+	asFullSuccess(t, frames)
+	frames[1] = asFr("message_delta", asMsgDelta(`{"stop_reason":"end_turn","container":{"id":"container_1"}}`, `{"output_tokens":1}`))
+	if rerr := asFail(t, frames); !strings.Contains(rerr.Msg, "message_delta.delta.container") {
+		t.Fatalf("active container must remain unrepresentable: %v", rerr)
+	}
+}
+
 func TestAnthropicStreamStopDetailsDeltaRefusal(t *testing.T) {
 	frames := []Frame{
 		asFr("message_start", asStartData(asMinMsg(`"m1"`, `{"input_tokens":9}`))),

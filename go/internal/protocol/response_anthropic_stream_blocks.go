@@ -399,9 +399,14 @@ func (d *AnthropicStreamDecoder) handleMessageDelta(data string) ([]ResponseEven
 	if !ok || isNull(rawDelta) {
 		return nil, anthropicStreamBad()
 	}
-	delta, rerr := chatResponseObject(rawDelta, map[string]bool{"stop_reason": true, "stop_sequence": true, "stop_details": true}, "message_delta.delta")
+	delta, rerr := chatResponseObject(rawDelta, map[string]bool{
+		"stop_reason": true, "stop_sequence": true, "stop_details": true, "container": true,
+	}, "message_delta.delta")
 	if rerr != nil {
 		return nil, rerr
+	}
+	if rawContainer, ok := delta["container"]; ok && !isNull(rawContainer) {
+		return nil, anthropicStreamUnrep("message_delta.delta.container")
 	}
 	if rawStop, ok := delta["stop_reason"]; ok && !isNull(rawStop) {
 		var stop string
