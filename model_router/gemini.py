@@ -908,7 +908,8 @@ def gemini_frames(chunks: Iterable[Mapping[str, Any]], translation: Translation,
                 index = fragment.get("index")
                 if not isinstance(index, int):
                     index = max(calls) if calls and not fragment.get("id") else len(calls)
-                entry = calls.setdefault(index, {"id": None, "function": {"name": "", "arguments": ""}})
+                entry = calls.setdefault(
+                    index, {"id": None, "function": {"name": "", "arguments": ""}, "fragments": []})
                 if fragment.get("id"):
                     entry["id"] = fragment["id"]
                 function = _map(fragment.get("function"))
@@ -916,6 +917,7 @@ def gemini_frames(chunks: Iterable[Mapping[str, Any]], translation: Translation,
                     entry["function"]["name"] = function["name"]
                 if isinstance(function.get("arguments"), str):
                     entry["function"]["arguments"] += function["arguments"]
+                    entry["fragments"].append(function["arguments"])
             if parts:
                 yield frame(parts)
             if choice.get("finish_reason"):
@@ -923,7 +925,27 @@ def gemini_frames(chunks: Iterable[Mapping[str, Any]], translation: Translation,
 
     parts, malformed = [], False
     for index in sorted(calls):
-        part = _function_call(calls[index])
+        entry = calls[index]
+        part = _function_call(entry)
+        if part is None:
+            # Some Responses->Chat bridges emit the full arguments in the first
+            # chunk and then repeat the same arguments fragmented (full + full).
+            # Concatenated this is invalid JSON (A+A), but either half alone is
+            # valid. Try dropping the first fragment before giving up.
+            fragments = entry.get("fragments") or []
+            first = fragments[0] if fragments else ""
+            if first:
+                full = entry["function"]["arguments"]
+                alt = full[len(first):] if full.startswith(first) else full
+                alt_entry = {"id": entry.get("id"),
+                             "function": {"name": entry["function"]["name"], "arguments": alt}}
+                part = _function_call(alt_entry)
+                if part is None:
+                    # Fall back to the first fragment alone when the suffix does
+                    # not parse (covers full + duplicate noise).
+                    part = _function_call({"id": entry.get("id"),
+                                           "function": {"name": entry["function"]["name"],
+                                                        "arguments": first}})
         if part is None:
             malformed = True
         else:
